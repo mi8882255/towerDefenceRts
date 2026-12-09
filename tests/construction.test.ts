@@ -111,6 +111,45 @@ describe('construction: materials', () => {
     expect(factoryOf(sim).ammo.mats).toBe(200);
   });
 
+  it('several trucks deliver materials to one site in parallel', () => {
+    const run = (trucks: number) => {
+      const sim = new Simulation(quietWorld((w) => {
+        withMaterials(w);
+        w.towers[0].materials = 300;
+        w.towers[0].buildTime = 2;
+        w.buildings.find((b) => b.id === 'fac')!.truckCount = trucks;
+        w.units.find((u) => u.id === 'truck')!.speed = 0.5;
+      }));
+      sim.step();
+      factoryOf(sim).ammo = { mats: 1000 };
+      sim.enqueue({ type: 'build', side: 'player', defId: 'mg', x: 7, y: 8 });
+      sim.step();
+      const site = byDef(sim, 'mg')[0];
+      sim.run(1);
+      const assigned = Object.values(sim.state.entities).filter((e) => e.defId === 'truck' && e.deliverToId === site.id);
+      const t0 = sim.state.time;
+      const deliveredAt: number[] = [];
+      let built = false;
+      for (let i = 0; i < 2400 && !built; i++) {
+        const ev = sim.step();
+        for (const x of ev) if (x.type === 'delivered' && x.toId === site.id) deliveredAt.push(sim.state.time);
+        built = ev.some((x) => x.type === 'built' && x.entityId === site.id);
+      }
+      expect(built).toBe(true);
+      return { assigned: assigned.length, time: sim.state.time - t0, left: factoryOf(sim).ammo.mats, deliveredAt };
+    };
+    const one = run(1);
+    const three = run(3);
+    expect(one.assigned).toBe(1);
+    expect(three.assigned).toBe(3);
+    // one truck: three round trips; three trucks: all 300 arrive together
+    expect(one.deliveredAt).toHaveLength(3);
+    expect(three.deliveredAt).toHaveLength(3);
+    expect(new Set(three.deliveredAt).size).toBe(1);
+    expect(three.time).toBeLessThan(one.time - 5);
+    expect(three.left).toBe(700);
+  });
+
   it('construction sites are served before ammo consumers', () => {
     const sim = new Simulation(quietWorld((w) => {
       withMaterials(w);

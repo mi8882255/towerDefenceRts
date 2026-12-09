@@ -24,8 +24,7 @@
  * Presence rule (one rule, by movement): edge distance ≤ ENGINEER_RADIUS (1.5 tiles), except
  * road engineers, which cannot leave the road: ≤ ENGINEER_ROAD_RADIUS (3 tiles, = SUPPLY_RADIUS).
  *
- * All bookkeeping lives on entities, so saves are exact. Two fields are not in types.ts yet
- * (proposed contract change): `stalled` and `repairedHp`, see ConstructionEntity.
+ * All bookkeeping lives on entities (stalled, repairedHp, materials, engineers...), so saves are exact.
  */
 import type { Movement } from './schema';
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
@@ -49,14 +48,6 @@ export const REPAIR_MATERIALS_PER_SEC = 100 / 1.5;
 const EPS = 1e-9;
 /** Tolerance for accumulated float error in materials bookkeeping. */
 const MAT_EPS = 1e-6;
-
-/** Serialisable bookkeeping not (yet) in the Entity contract. */
-export interface ConstructionEntity extends Entity {
-  /** reason of the stall already reported by 'constructionStalled'; cleared when progress resumes */
-  stalled?: 'materials' | 'engineer';
-  /** hp restored since the last 'repaired' event */
-  repairedHp?: number;
-}
 
 // ---------------------------------------------------------------- queries (also used by logistics)
 
@@ -123,20 +114,20 @@ export function updateConstruction(ctx: SimContext): void {
     }
   }
   const crews = rules.requireEngineers ? engineerCrews(ctx) : null;
-  for (const e of Object.values(ctx.state.entities) as ConstructionEntity[]) {
+  for (const e of Object.values(ctx.state.entities)) {
     if (e.kind === 'unit' || e.hp <= 0) continue;
     if (e.buildRemaining > 0) progress(ctx, e, crews);
     else if ((e.materials ?? 0) > 0) repair(ctx, e);
   }
 }
 
-function stall(ctx: SimContext, e: ConstructionEntity, reason: 'materials' | 'engineer'): void {
+function stall(ctx: SimContext, e: Entity, reason: 'materials' | 'engineer'): void {
   if (e.stalled === reason) return;
   e.stalled = reason;
   ctx.events.push({ type: 'constructionStalled', entityId: e.id, reason });
 }
 
-function progress(ctx: SimContext, e: ConstructionEntity, crews: Map<EntityId, { present: number; assigned: number }> | null): void {
+function progress(ctx: SimContext, e: Entity, crews: Map<EntityId, { present: number; assigned: number }> | null): void {
   const def = structureDef(ctx, e);
   if (!def || def.buildTime <= 0) { e.buildRemaining = 0; ctx.events.push({ type: 'built', entityId: e.id }); return; }
   let dtBuild = ctx.dt;
@@ -172,7 +163,7 @@ function progress(ctx: SimContext, e: ConstructionEntity, crews: Map<EntityId, {
   }
 }
 
-function repair(ctx: SimContext, e: ConstructionEntity): void {
+function repair(ctx: SimContext, e: Entity): void {
   const c = ctx.world.rules.construction;
   const have = e.materials ?? 0;
   const maxHp = entityStat(ctx, e, 'hp');
