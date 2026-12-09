@@ -8,12 +8,12 @@
   "rules": {
     "tickRate": 20,
     "startMoney": {
-      "player": 600,
-      "enemy": 0
+      "player": 500,
+      "enemy": 300
     },
     "income": {
       "player": 3,
-      "enemy": 0
+      "enemy": 3
     },
     "sellRefund": 0.5,
     "resupplyThreshold": 0.5,
@@ -48,13 +48,13 @@
       "damage": 6,
       "vsArmor": {
         "infantry": 1.5,
-        "light": 0.6,
-        "armored": 0.15,
-        "structure": 0.1,
+        "light": 0.8,
+        "armored": 0.1,
+        "structure": 0.15,
         "air": 0.3
       },
       "splashRadius": 0,
-      "cost": 0.2,
+      "cost": 0.1,
       "color": "#f2d16b"
     },
     {
@@ -65,11 +65,11 @@
         "infantry": 0.4,
         "light": 0.9,
         "armored": 1.6,
-        "structure": 1.3,
+        "structure": 1,
         "air": 0.05
       },
       "splashRadius": 0,
-      "cost": 1.2,
+      "cost": 0.6,
       "color": "#c0c8d4"
     },
     {
@@ -80,11 +80,11 @@
         "infantry": 1.5,
         "light": 1.4,
         "armored": 0.5,
-        "structure": 0.8,
-        "air": 0.05
+        "structure": 0.6,
+        "air": 0.6
       },
       "splashRadius": 1.2,
-      "cost": 1,
+      "cost": 0.5,
       "color": "#ff8a3d"
     },
     {
@@ -99,7 +99,7 @@
         "air": 1.8
       },
       "splashRadius": 0.8,
-      "cost": 0.8,
+      "cost": 0.4,
       "color": "#7ee0ff"
     },
     {
@@ -114,7 +114,7 @@
         "air": 1.6
       },
       "splashRadius": 0.3,
-      "cost": 3,
+      "cost": 1.5,
       "color": "#ff4d6d"
     }
   ],
@@ -123,7 +123,7 @@
       "id": "mg",
       "name": "Machine Gun",
       "range": 4,
-      "reloadTime": 0.15,
+      "reloadTime": 0.25,
       "projectileSpeed": 0,
       "accuracy": 0.85,
       "ammoPerShot": 1,
@@ -138,8 +138,8 @@
     {
       "id": "autocannon",
       "name": "Autocannon",
-      "range": 5,
-      "reloadTime": 0.6,
+      "range": 4,
+      "reloadTime": 0.8,
       "projectileSpeed": 25,
       "accuracy": 0.8,
       "ammoPerShot": 1,
@@ -150,13 +150,14 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "damageMul": 0.4
     },
     {
       "id": "cannon_heavy",
       "name": "Heavy Cannon",
-      "range": 7,
-      "reloadTime": 2.5,
+      "range": 7.5,
+      "reloadTime": 1.8,
       "projectileSpeed": 12,
       "accuracy": 0.75,
       "ammoPerShot": 1,
@@ -167,7 +168,8 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "damageMul": 1.6
     },
     {
       "id": "flak_gun",
@@ -175,7 +177,7 @@
       "range": 6,
       "reloadTime": 0.4,
       "projectileSpeed": 30,
-      "accuracy": 0.7,
+      "accuracy": 0.8,
       "ammoPerShot": 1,
       "ammoTypes": [
         "aa_flak"
@@ -265,15 +267,16 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "damageMul": 2.5
     }
   ],
   "towers": [
     {
       "id": "mg_nest",
       "name": "MG Nest",
-      "cost": 120,
-      "hp": 250,
+      "cost": 100,
+      "hp": 400,
       "armorClass": "structure",
       "turnRate": 180,
       "detectionRange": 4.5,
@@ -281,7 +284,7 @@
       "weapons": [
         "mg"
       ],
-      "ammoCapacity": 400,
+      "ammoCapacity": 300,
       "buildTime": 3,
       "upgrades": [
         "up_turret_motor",
@@ -294,16 +297,16 @@
     {
       "id": "cannon_tower",
       "name": "Cannon Tower",
-      "cost": 320,
-      "hp": 600,
+      "cost": 260,
+      "hp": 700,
       "armorClass": "structure",
       "turnRate": 45,
-      "detectionRange": 6,
+      "detectionRange": 8,
       "detectionAccuracy": 0.6,
       "weapons": [
         "cannon_heavy"
       ],
-      "ammoCapacity": 40,
+      "ammoCapacity": 30,
       "buildTime": 6,
       "upgrades": [
         "up_turret_motor",
@@ -316,7 +319,7 @@
     {
       "id": "flak_tower",
       "name": "Flak Tower",
-      "cost": 260,
+      "cost": 200,
       "hp": 400,
       "armorClass": "structure",
       "turnRate": 120,
@@ -325,7 +328,7 @@
       "weapons": [
         "flak_gun"
       ],
-      "ammoCapacity": 120,
+      "ammoCapacity": 100,
       "buildTime": 5,
       "upgrades": [
         "up_turret_motor",
@@ -360,7 +363,7 @@
     {
       "id": "infantry",
       "name": "Infantry",
-      "cost": 40,
+      "cost": 30,
       "hp": 60,
       "armorClass": "infantry",
       "turnRate": 180,
@@ -380,8 +383,8 @@
     {
       "id": "apc",
       "name": "APC",
-      "cost": 140,
-      "hp": 220,
+      "cost": 110,
+      "hp": 170,
       "armorClass": "light",
       "turnRate": 120,
       "detectionRange": 4.5,
@@ -400,8 +403,8 @@
     {
       "id": "tank",
       "name": "Tank",
-      "cost": 380,
-      "hp": 650,
+      "cost": 260,
+      "hp": 550,
       "armorClass": "armored",
       "turnRate": 60,
       "detectionRange": 5,
@@ -413,9 +416,10 @@
       "movement": "road",
       "speed": 1,
       "behavior": "entrench",
-      "bounty": 60,
+      "bounty": 80,
       "radius": 0.5,
-      "color": "#4f5d4f"
+      "color": "#4f5d4f",
+      "entrenchedDamageTaken": 0.75
     },
     {
       "id": "buggy",
@@ -435,7 +439,8 @@
       "behavior": "raider",
       "bounty": 18,
       "radius": 0.3,
-      "color": "#c2a24a"
+      "color": "#c2a24a",
+      "evasion": 0.25
     },
     {
       "id": "attack_plane",
@@ -449,10 +454,10 @@
       "weapons": [
         "rocket_pod"
       ],
-      "ammoCapacity": 24,
+      "ammoCapacity": 12,
       "movement": "air",
       "speed": 3,
-      "evasion": 0.3,
+      "evasion": 0.2,
       "behavior": "assault",
       "bounty": 70,
       "radius": 0.5,
@@ -495,7 +500,7 @@
       "movement": "air",
       "speed": 2.2,
       "evasion": 0.4,
-      "stealth": 0.7,
+      "stealth": 0.75,
       "behavior": "raider",
       "bounty": 50,
       "radius": 0.35,
@@ -541,7 +546,7 @@
   "buildings": [
     {
       "id": "hq",
-      "name": "hq",
+      "name": "Headquarters",
       "kind": "hq",
       "w": 3,
       "h": 3,
@@ -557,7 +562,7 @@
     },
     {
       "id": "ammo_factory",
-      "name": "ammo_factory",
+      "name": "Ammo Factory",
       "kind": "factory",
       "w": 2,
       "h": 2,
@@ -581,7 +586,7 @@
     },
     {
       "id": "depot",
-      "name": "depot",
+      "name": "Supply Depot",
       "kind": "depot",
       "cost": 120,
       "storage": 400,
@@ -592,7 +597,7 @@
     },
     {
       "id": "barracks",
-      "name": "barracks",
+      "name": "Barracks",
       "kind": "barracks",
       "cost": 200,
       "armorClass": "structure",
@@ -602,7 +607,7 @@
     },
     {
       "id": "airfield",
-      "name": "airfield",
+      "name": "Airfield",
       "kind": "airfield",
       "locked": true,
       "cost": 400,
@@ -613,19 +618,42 @@
     },
     {
       "id": "lab",
-      "name": "lab",
+      "name": "Research Lab",
       "kind": "lab",
       "cost": 300,
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
       "hp": 600
+    },
+    {
+      "id": "munitions_plant",
+      "name": "Shell Works",
+      "kind": "factory",
+      "w": 2,
+      "h": 2,
+      "hp": 700,
+      "cost": 220,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "productionRate": 2,
+      "produces": [
+        "he_shells",
+        "ap_shells",
+        "aa_flak",
+        "missiles"
+      ],
+      "storage": 300,
+      "truckUnit": "supply_truck",
+      "truckCount": 1,
+      "truckRebuildTime": 15
     }
   ],
   "upgrades": [
     {
       "id": "up_turret_motor",
-      "name": "up_turret_motor",
+      "name": "Turret Motor",
       "scope": "local",
       "cost": 100,
       "researchTime": 15,
@@ -640,11 +668,12 @@
           "op": "mul",
           "value": 1.6
         }
-      ]
+      ],
+      "description": "Turret turns 60% faster."
     },
     {
       "id": "up_radar",
-      "name": "up_radar",
+      "name": "Radar",
       "scope": "local",
       "cost": 150,
       "researchTime": 20,
@@ -665,11 +694,12 @@
           "op": "add",
           "value": 0.3
         }
-      ]
+      ],
+      "description": "+2 detection range and +0.3 detection accuracy: reveals stealth units."
     },
     {
       "id": "up_ammo_rack",
-      "name": "up_ammo_rack",
+      "name": "Ammo Rack",
       "scope": "local",
       "cost": 150,
       "researchTime": 20,
@@ -684,11 +714,12 @@
           "op": "mul",
           "value": 1.5
         }
-      ]
+      ],
+      "description": "+50% ammo capacity: longer between resupplies."
     },
     {
       "id": "up_coax_mg",
-      "name": "up_coax_mg",
+      "name": "Coaxial MG",
       "scope": "local",
       "cost": 200,
       "researchTime": 25,
@@ -701,11 +732,12 @@
           "type": "addWeapon",
           "weaponId": "mg"
         }
-      ]
+      ],
+      "description": "Adds a machine gun to fend off infantry."
     },
     {
       "id": "research_aa_shells",
-      "name": "research_aa_shells",
+      "name": "AA Shells",
       "scope": "global",
       "cost": 300,
       "researchTime": 30,
@@ -720,11 +752,12 @@
           "type": "addTargetLayer",
           "layer": "air"
         }
-      ]
+      ],
+      "description": "Cannon towers can also fire at aircraft."
     },
     {
       "id": "research_missiles",
-      "name": "research_missiles",
+      "name": "Missile Technology",
       "scope": "global",
       "cost": 400,
       "researchTime": 40,
@@ -737,11 +770,12 @@
           "type": "unlock",
           "defId": "missile_tower"
         }
-      ]
+      ],
+      "description": "Unlocks the Missile Tower (long-range, hits air and ground)."
     },
     {
       "id": "research_airfield",
-      "name": "research_airfield",
+      "name": "Airfield",
       "scope": "global",
       "cost": 450,
       "researchTime": 45,
@@ -757,11 +791,12 @@
           "type": "unlock",
           "defId": "airfield"
         }
-      ]
+      ],
+      "description": "Unlocks the Airfield building."
     },
     {
       "id": "research_heli_logistics",
-      "name": "research_heli_logistics",
+      "name": "Helicopter Logistics",
       "scope": "global",
       "cost": 500,
       "researchTime": 50,
@@ -777,11 +812,12 @@
           "type": "unlock",
           "defId": "supply_heli"
         }
-      ]
+      ],
+      "description": "Unlocks the Supply Helicopter, which can resupply towers far from roads."
     },
     {
       "id": "research_better_optics",
-      "name": "research_better_optics",
+      "name": "Better Optics",
       "scope": "global",
       "cost": 250,
       "researchTime": 25,
@@ -796,11 +832,12 @@
           "op": "mul",
           "value": 1.15
         }
-      ]
+      ],
+      "description": "+15% accuracy for all towers."
     },
     {
       "id": "research_fast_factory",
-      "name": "research_fast_factory",
+      "name": "Fast Production",
       "scope": "global",
       "cost": 600,
       "researchTime": 60,
@@ -817,7 +854,8 @@
           "op": "mul",
           "value": 1.5
         }
-      ]
+      ],
+      "description": "Ammo factories produce 50% faster."
     }
   ],
   "terrainTypes": [
@@ -987,6 +1025,12 @@
         "y": 12
       },
       {
+        "defId": "munitions_plant",
+        "side": "enemy",
+        "x": 52,
+        "y": 19
+      },
+      {
         "defId": "mg_nest",
         "side": "enemy",
         "x": 42,
@@ -1049,7 +1093,7 @@
         },
         {
           "unitId": "apc",
-          "count": 2,
+          "count": 1,
           "interval": 3
         }
       ]
@@ -1060,13 +1104,29 @@
       "groups": [
         {
           "unitId": "buggy",
-          "count": 4,
+          "count": 3,
           "interval": 2
         }
       ]
     },
     {
       "at": 100,
+      "spawnId": "e_north",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 10,
+          "interval": 0.8
+        },
+        {
+          "unitId": "apc",
+          "count": 2,
+          "interval": 3
+        }
+      ]
+    },
+    {
+      "at": 130,
       "spawnId": "e_air",
       "groups": [
         {
@@ -1077,7 +1137,7 @@
       ]
     },
     {
-      "at": 130,
+      "at": 160,
       "spawnId": "e_north",
       "groups": [
         {
@@ -1093,7 +1153,7 @@
       ]
     },
     {
-      "at": 170,
+      "at": 200,
       "spawnId": "e_south",
       "groups": [
         {
@@ -1109,12 +1169,12 @@
       ]
     },
     {
-      "at": 210,
+      "at": 240,
       "spawnId": "e_air",
       "groups": [
         {
           "unitId": "stealth_drone",
-          "count": 4,
+          "count": 3,
           "interval": 2
         },
         {
@@ -1125,12 +1185,12 @@
       ]
     },
     {
-      "at": 250,
+      "at": 270,
       "spawnId": "e_main",
       "groups": [
         {
           "unitId": "tank",
-          "count": 4,
+          "count": 2,
           "interval": 3
         },
         {
@@ -1141,7 +1201,7 @@
       ]
     },
     {
-      "at": 300,
+      "at": 320,
       "spawnId": "e_north",
       "groups": [
         {
@@ -1151,13 +1211,13 @@
         },
         {
           "unitId": "tank",
-          "count": 3,
+          "count": 2,
           "interval": 3
         }
       ]
     },
     {
-      "at": 300,
+      "at": 320,
       "spawnId": "e_south",
       "groups": [
         {
@@ -1173,17 +1233,17 @@
       ]
     },
     {
-      "at": 360,
+      "at": 370,
       "spawnId": "e_air",
       "groups": [
         {
           "unitId": "bomber",
-          "count": 3,
+          "count": 2,
           "interval": 3
         },
         {
           "unitId": "attack_plane",
-          "count": 4,
+          "count": 3,
           "interval": 2
         }
       ]
@@ -1194,13 +1254,18 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 8,
+          "count": 5,
           "interval": 2
         },
         {
           "unitId": "infantry",
-          "count": 20,
+          "count": 24,
           "interval": 0.5
+        },
+        {
+          "unitId": "apc",
+          "count": 4,
+          "interval": 2
         }
       ]
     }
