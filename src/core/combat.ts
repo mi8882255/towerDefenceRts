@@ -12,6 +12,7 @@ import type { SpatialHash } from './spatial';
 import { getDef, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
+import { markDanger } from './danger';
 
 const MISS_MIN = 0.5;
 const MISS_MAX = 1.5;
@@ -272,7 +273,7 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
   const vs = (t: Entity) => ammo.vsArmor[getDef(ctx, t).armorClass] ?? 1;
 
   if (p.hit && target && isAlive(ctx, target)) {
-    applyDamage(ctx, target, p.damage * vs(target), p.side);
+    applyDamage(ctx, target, p.damage * vs(target), p.side, p.sourceId);
   }
   const R = ammo.splashRadius;
   if (R <= 0) return;
@@ -282,12 +283,15 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
     const d = distTo(p.tx, p.ty, v);
     if (d >= R) continue;
     const amount = p.damage * vs(v) * (1 - d / R);
-    if (amount > 0) applyDamage(ctx, v, amount, p.side);
+    if (amount > 0) applyDamage(ctx, v, amount, p.side, p.sourceId);
   }
 }
 
-/** Applies damage (entrenched multiplier included); on death: bounty, 'destroyed', removal. */
-export function applyDamage(ctx: SimContext, target: Entity, amount: number, sourceSide: Side): void {
+/**
+ * Applies damage (entrenched multiplier included); on death: bounty, 'destroyed', removal.
+ * `sourceId` (optional) = the shooter, used for supply danger marks (air attackers leave none).
+ */
+export function applyDamage(ctx: SimContext, target: Entity, amount: number, sourceSide: Side, sourceId?: number): void {
   if (ctx.state.entities[target.id] !== target || target.hp <= 0) return;
   if (target.kind === 'unit' && target.state === 'entrenched') {
     amount *= ctx.defs.units.get(target.defId)?.entrenchedDamageTaken ?? 1;
@@ -295,6 +299,14 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   if (amount <= 0) return;
   target.hp -= amount;
   ctx.events.push({ type: 'damage', entityId: target.id, amount });
+  // A supply unit destroyed or badly hit by a ground / structure shooter: its side remembers the
+  // spot (logistics routes around it). Aircraft move on, so the road spot says little about them.
+  if (target.kind === 'unit' && sourceSide !== target.side &&
+      ctx.defs.units.get(target.defId)?.behavior === 'supply' &&
+      (sourceId === undefined || ctx.state.entities[sourceId]?.layer !== 'air') &&
+      target.hp <= ctx.world.rules.logistics.dangerHpFraction * entityStat(ctx, target, 'hp') + 1e-9) {
+    markDanger(ctx, target.side, target.x, target.y);
+  }
   if (target.hp > 0) return;
   target.hp = 0;
   if (sourceSide !== target.side && target.kind === 'unit') {

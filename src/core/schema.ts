@@ -149,6 +149,8 @@ export const UnitSchema = z.object({
   radius: z.number().positive().default(0.3).describe('Collision / draw radius, tiles'),
   /** damage multiplier received while entrenched */
   entrenchedDamageTaken: z.number().nonnegative().default(0.6).describe('Damage multiplier received while entrenched'),
+  /** entrenched units dig out after this long without a target (or dry with no truck coming) */
+  entrenchReleaseTime: z.number().nonnegative().default(6).describe('Seconds an entrenched unit stays dug in with no valid target, or with every weapon out of ammo and no own truck coming, before it moves on (it may dig in again at the next structure)'),
   locked: z.boolean().default(false).describe('Must be unlocked by a global upgrade before it can be trained / sent'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
@@ -329,6 +331,15 @@ export const ConstructionRulesSchema = z.object({
 });
 export type ConstructionRules = z.infer<typeof ConstructionRulesSchema>;
 
+export const LogisticsRulesSchema = z.object({
+  maxServiceDistance: z.number().nonnegative().default(25).describe('Road / ground trucks only serve consumers within this path length (tiles) of a supply source (home factory or own depot); 0 = unlimited. Air supply ignores it'),
+  dangerMemory: z.number().nonnegative().default(45).describe('Seconds a side remembers the place where one of its supply units was destroyed or badly damaged (dangerHpFraction); trucks avoid routes through it. 0 = off'),
+  dangerHpFraction: Prob.default(0.5).describe('0..1: a hit marks a danger spot when it leaves the supply unit at or below this fraction of its max hp (1 = any damage, 0 = only when destroyed)'),
+  dangerRadius: z.number().nonnegative().default(3).describe('Radius of a remembered danger spot, tiles'),
+  avoidVisibleThreats: z.boolean().default(true).describe('Trucks also avoid routes within weapon range of enemy towers / entrenched units currently seen by any own entity'),
+});
+export type LogisticsRules = z.infer<typeof LogisticsRulesSchema>;
+
 export const RulesSchema = z.object({
   tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
   startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }).describe('Money each side starts with'),
@@ -336,11 +347,12 @@ export const RulesSchema = z.object({
   income: z.object({ player: z.number(), enemy: z.number() }).default({ player: 2, enemy: 0 }).describe('Passive income, money per second'),
   /** fraction of cost refunded on sell */
   sellRefund: Prob.default(0.5).describe('Fraction 0..1 of the cost refunded on sell'),
-  /** a tower requests resupply when ammo < threshold * capacity */
-  resupplyThreshold: Prob.default(0.5).describe('0..1: a structure requests resupply when ammo < threshold × capacity'),
+  /** a tower/unit requests resupply when ammo <= threshold * capacity (and it has free room) */
+  resupplyThreshold: Prob.default(0.5).describe('0..1: a tower / unit requests resupply when ammo <= threshold × capacity (and it has room left)'),
   /** win when all waves are spent and no enemy units remain (in addition to destroying enemy HQ) */
   winOnWavesCleared: z.boolean().default(true).describe('Also win when all waves are spent and no enemy units remain (besides destroying the enemy HQ)'),
   construction: ConstructionRulesSchema.default(ConstructionRulesSchema.parse({})).describe('Construction / repair rules'),
+  logistics: LogisticsRulesSchema.default(LogisticsRulesSchema.parse({})).describe('Supply truck service range and danger avoidance'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
 

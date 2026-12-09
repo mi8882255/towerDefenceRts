@@ -93,6 +93,16 @@ export interface Entity {
   goalId?: EntityId | null;
   /** state.time after which an unreachable path may be retried */
   repathAt?: number;
+  /** entrenched units: seconds dug in without a target / dry without a truck coming (entrenchReleaseTime) */
+  entrenchIdle?: number;
+}
+
+/** A remembered danger spot of one side (a supply unit was hit there), see rules.logistics. */
+export interface DangerMark {
+  x: number;
+  y: number;
+  /** state.time when the mark expires */
+  until: number;
 }
 
 export interface Projectile {
@@ -141,6 +151,8 @@ export interface GameState {
   outcome: Outcome;
   /** Grid.version at save time, so units' pathVersion stays meaningful after load */
   gridVersion?: number;
+  /** per side: remembered danger spots for truck routing (logistics); missing = none */
+  danger?: Record<Side, DangerMark[]>;
 }
 
 // ---------------------------------------------------------------- commands (UI -> sim)

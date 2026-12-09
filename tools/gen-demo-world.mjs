@@ -27,7 +27,8 @@ road([[57, 17], [57, 10], [62, 10]]);                     // enemy rear road
 const world = {
   formatVersion: 1,
   meta: { name: 'Demo: River Crossing', author: 'tdrts', description: 'Hold the river line. Keep the ammo trucks rolling.' },
-  rules: { tickRate: 20, startMoney: { player: 500, enemy: 300 }, income: { player: 3, enemy: 3 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true },
+  rules: { tickRate: 20, startMoney: { player: 500, enemy: 300 }, income: { player: 3, enemy: 3 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
+    logistics: { maxServiceDistance: 40, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true } },
   ...defs,
   terrainTypes: [
     { id: 'grass', char: '.', name: 'Grass', groundCost: 1, isRoad: false, buildable: true, color: '#3f6b35' },
@@ -76,7 +77,7 @@ const world = {
     { at: 320, spawnId: 'e_north', groups: [{ unitId: 'infantry', count: 15, interval: 0.6 }, { unitId: 'tank', count: 2, interval: 3 }] },
     { at: 320, spawnId: 'e_south', groups: [{ unitId: 'buggy', count: 6, interval: 1 }, { unitId: 'apc', count: 4, interval: 2 }] },
     { at: 370, spawnId: 'e_air', groups: [{ unitId: 'bomber', count: 2, interval: 3 }, { unitId: 'attack_plane', count: 3, interval: 2 }] },
-    { at: 420, spawnId: 'e_main', groups: [{ unitId: 'tank', count: 5, interval: 2 }, { unitId: 'infantry', count: 24, interval: 0.5 }, { unitId: 'apc', count: 4, interval: 2 }] },
+    { at: 420, spawnId: 'e_main', groups: [{ unitId: 'tank', count: 4, interval: 2 }, { unitId: 'infantry', count: 24, interval: 0.5 }, { unitId: 'apc', count: 4, interval: 2 }] },
   ],
 };
 fs.writeFileSync(root + 'src/content/default-world.json', JSON.stringify(world, null, 2) + '\n');

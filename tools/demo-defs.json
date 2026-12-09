@@ -384,7 +384,7 @@
       "id": "tank",
       "name": "Tank",
       "cost": 260,
-      "hp": 550,
+      "hp": 450,
       "armorClass": "armored",
       "turnRate": 60,
       "detectionRange": 5,

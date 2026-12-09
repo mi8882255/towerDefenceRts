@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/core/sim';
-import { placeStructure, spawnUnit } from '../src/core/economy';
+import { placeStructure, removeEntity, spawnUnit } from '../src/core/economy';
 import { isRoad } from '../src/core/grid';
-import { ctxOf, quietWorld } from './helpers/sim-helpers';
+import { ctxOf, quietWorld, runUntil } from './helpers/sim-helpers';
 import type { WorldInput } from '../src/core/schema';
 
 function movers(w: WorldInput): void {
@@ -81,5 +81,84 @@ describe('movement', () => {
     const x = u.x;
     sim.run(3);
     expect(u.x).toBe(x);
+  });
+});
+
+describe('entrenchment release', () => {
+  function diggerWorld(mod: (w: WorldInput) => void = () => {}) {
+    return quietWorld((w) => {
+      movers(w);
+      w.units.push(
+        { id: 'dry', name: 'Dry digger', cost: 0, hp: 100, armorClass: 'light', detectionRange: 4, speed: 2,
+          movement: 'road', weapons: ['rifle'], ammoCapacity: 3, behavior: 'entrench' },
+        { id: 'truck', name: 'Truck', cost: 0, hp: 10, armorClass: 'light', detectionRange: 0,
+          movement: 'road', speed: 0.05, behavior: 'supply', cargo: 40 },
+      );
+      mod(w);
+    });
+  }
+
+  it('digs out after entrenchReleaseTime without a target and moves on', () => {
+    const sim = new Simulation(diggerWorld());
+    const ctx = ctxOf(sim);
+    const post = placeStructure(ctx, 'player', 'post', 8, 4, true);
+    const u = spawnUnit(ctx, 'enemy', 'digger', { x: 15.5, y: 5.5 });
+    sim.run(6);
+    expect(u.state).toBe('entrenched');
+    removeEntity(ctx, post.id);
+    sim.run(5.5);
+    expect(u.state).toBe('entrenched'); // default release time 6 s
+    const x = u.x;
+    sim.run(1);
+    expect(u.state).toBe('moving');
+    expect(u.entrenchIdle).toBeUndefined();
+    expect(u.x).toBeLessThan(x);
+  });
+
+  it('digs in again at the next structure', () => {
+    const sim = new Simulation(diggerWorld((w) => { w.units.find((x) => x.id === 'digger')!.entrenchReleaseTime = 1; }));
+    const ctx = ctxOf(sim);
+    const first = placeStructure(ctx, 'player', 'post', 10, 4, true);
+    placeStructure(ctx, 'player', 'post', 4, 4, true);
+    const u = spawnUnit(ctx, 'enemy', 'digger', { x: 15.5, y: 5.5 });
+    sim.run(4);
+    expect(u.state).toBe('entrenched');
+    const x1 = u.x;
+    removeEntity(ctx, first.id);
+    sim.run(6);
+    expect(u.state).toBe('entrenched');
+    expect(u.x).toBeLessThan(x1 - 3);
+  });
+
+  const rounds = (e: { ammo: Record<string, number> }) => Object.values(e.ammo).reduce((a, b) => a + b, 0);
+
+  it('digs out when out of ammo and no truck is coming', () => {
+    const sim = new Simulation(diggerWorld());
+    const ctx = ctxOf(sim);
+    placeStructure(ctx, 'player', 'post', 8, 4, true);
+    const u = spawnUnit(ctx, 'enemy', 'dry', { x: 15.5, y: 5.5 });
+    runUntil(sim, 10, () => rounds(u) === 0);
+    expect(rounds(u)).toBe(0);
+    expect(u.state).toBe('entrenched');
+    sim.run(5.5);
+    expect(u.state).toBe('entrenched');
+    sim.run(1);
+    expect(u.state).toBe('moving');
+  });
+
+  it('stays dug in while dry if an own truck is on its way', () => {
+    const sim = new Simulation(diggerWorld());
+    const ctx = ctxOf(sim);
+    placeStructure(ctx, 'player', 'post', 8, 4, true);
+    const u = spawnUnit(ctx, 'enemy', 'dry', { x: 15.5, y: 5.5 });
+    runUntil(sim, 10, () => u.state === 'entrenched');
+    const t = spawnUnit(ctx, 'enemy', 'truck', { x: 15.5, y: 5.5 });
+    t.ammo = { bullet: 40 };
+    t.state = 'delivering';
+    t.deliverToId = u.id;
+    sim.run(15);
+    expect(rounds(u)).toBe(0);
+    expect(t.deliverToId).toBe(u.id);
+    expect(u.state).toBe('entrenched');
   });
 });

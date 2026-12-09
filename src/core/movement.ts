@@ -13,7 +13,7 @@ import type { SpatialHash } from './spatial';
 import { findPath } from './pathfinding';
 import { isRoad } from './grid';
 import { entityStat } from './stats';
-import { engageableTarget } from './combat';
+import { acquireTarget, canShoot, engageableTarget, weaponHasAmmo } from './combat';
 
 const REPATH_RETRY = 1;
 const AIR_OVERSHOOT = 3;
@@ -111,6 +111,36 @@ function overshootPoint(ctx: SimContext, e: Entity): Vec2 {
   return best;
 }
 
+/** Some own supply unit is assigned to / on its way to e. */
+function truckComing(ctx: SimContext, e: Entity): boolean {
+  for (const t of Object.values(ctx.state.entities)) {
+    if (t.side === e.side && t.deliverToId === e.id && t.kind === 'unit' &&
+        ctx.defs.units.get(t.defId)?.behavior === 'supply') return true;
+  }
+  return false;
+}
+
+/**
+ * Entrenched unit bookkeeping: counts e.entrenchIdle up while it has no valid target for any
+ * weapon, or while every weapon is dry and no own truck is coming; resets otherwise.
+ * Returns true (and clears the counter) once it reaches `releaseTime`.
+ */
+function entrenchRelease(ctx: SimContext, spatial: SpatialHash, e: Entity, releaseTime: number): boolean {
+  let target = false, ammo = false;
+  if (canShoot(ctx, e)) {
+    for (const ws of e.weapons) {
+      if (weaponHasAmmo(ctx, e, ws.weaponId)) ammo = true;
+      if (!target && acquireTarget(ctx, spatial, e, ws)) target = true;
+    }
+  }
+  const stuck = !target || (!ammo && !truckComing(ctx, e));
+  if (!stuck) { delete e.entrenchIdle; return false; }
+  e.entrenchIdle = (e.entrenchIdle ?? 0) + ctx.dt;
+  if (e.entrenchIdle + 1e-9 < releaseTime) return false;
+  delete e.entrenchIdle;
+  return true;
+}
+
 export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
   const st = ctx.state;
   for (const e of Object.values(st.entities)) {
@@ -120,7 +150,11 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     // Supply units are driven by logistics.ts, engineers by construction.ts (via moveAlongPath).
     if (def.behavior === 'supply' || def.behavior === 'engineer') continue;
 
-    if (e.state === 'entrenched') continue;
+    if (e.state === 'entrenched') {
+      if (!entrenchRelease(ctx, spatial, e, def.entrenchReleaseTime)) continue;
+      // Dug out: back to 'moving' toward the goal (may dig in again at the next structure).
+      e.state = 'moving';
+    }
     const air = def.movement === 'air';
 
     if (!air) {

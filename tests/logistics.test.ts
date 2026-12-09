@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import type { WorldInput } from '../src/core/schema';
 import { Simulation } from '../src/core/sim';
 import type { Entity, GameEvent } from '../src/core/types';
-import { removeEntity } from '../src/core/economy';
+import { removeEntity, spawnUnit } from '../src/core/economy';
+import { applyDamage } from '../src/core/combat';
+import { markDanger } from '../src/core/danger';
 import { quietWorld, ctxOf, runUntil } from './helpers/sim-helpers';
 
 /*
@@ -263,5 +265,148 @@ describe('trucks', () => {
     truck.x = 7.5; truck.y = 5.5; // next to the enemy tower
     const ev = sim.run(3);
     expect(ev.some((e) => e.type === 'shot' && e.sourceId === one(sim, 'mg', 'enemy').id)).toBe(true);
+  });
+});
+
+describe('resupply trigger', () => {
+  it('a freshly built tower (exactly 50% ammo) is resupplied before it ever fires', () => {
+    const sim = new Simulation(logiWorld({ structures: [{ defId: 'factory', side: 'player', x: 2, y: 6 }] }));
+    one(sim, 'factory').ammo = { bullet: 100 };
+    sim.enqueue({ type: 'build', side: 'player', defId: 'mg', x: 6, y: 3 });
+    sim.step();
+    const tower = one(sim, 'mg');
+    const ev = runUntil(sim, 30, (e) => deliveredTo(e, tower.id).length > 0);
+    expect(ev.some((e) => e.type === 'shot')).toBe(false);
+    expect(deliveredTo(ev, tower.id)).toHaveLength(1);
+    expect(tower.ammo.bullet).toBe(50); // 25 at completion + 25 (its free room)
+  });
+});
+
+describe('truck safety (rules.logistics)', () => {
+  const lowTower = (sim: Simulation) => {
+    const tower = one(sim, 'mg');
+    tower.ammo = { bullet: 5 };
+    one(sim, 'factory').ammo = { bullet: 100 };
+    return tower;
+  };
+  const withRules = (l: Record<string, unknown>) => (w: WorldInput) => {
+    w.rules = { ...w.rules, logistics: { ...(w.rules as any).logistics, ...l } };
+  };
+
+  it('maxServiceDistance: a tower farther (path length) than the limit is not served; 0 = unlimited', () => {
+    const structures = [{ defId: 'factory', side: 'player' as const, x: 0, y: 6 }, { defId: 'mg', side: 'player' as const, x: 7, y: 3 }];
+    const far = new Simulation(logiWorld({ structures, mod: withRules({ maxServiceDistance: 4 }) }));
+    const t1 = lowTower(far);
+    expect(deliveredTo(far.run(20), t1.id)).toHaveLength(0);
+    expect(t1.ammo.bullet).toBe(5);
+
+    const any = new Simulation(logiWorld({ structures, mod: withRules({ maxServiceDistance: 0 }) }));
+    const t2 = lowTower(any);
+    expect(deliveredTo(any.run(20), t2.id)).toHaveLength(1);
+  });
+
+  it('maxServiceDistance counts from own depots too', () => {
+    const sim = new Simulation(logiWorld({
+      structures: [
+        { defId: 'factory', side: 'player', x: 0, y: 6 },
+        { defId: 'depot', side: 'player', x: 4, y: 2 },
+        { defId: 'mg', side: 'player', x: 7, y: 3 },
+      ],
+      mod: withRules({ maxServiceDistance: 4 }),
+    }));
+    const tower = lowTower(sim);
+    one(sim, 'depot').ammo = { bullet: 50 };
+    one(sim, 'factory').producing = null;
+    expect(deliveredTo(runUntil(sim, 30, (e) => deliveredTo(e, tower.id).length > 0), tower.id)).toHaveLength(1);
+  });
+
+  it('own units in the enemy base (outside own zones, beyond range) are not served; in own zone they are', () => {
+    const mk = (x: number) => {
+      const sim = new Simulation(logiWorld({
+        structures: [{ defId: 'factory', side: 'player', x: 2, y: 6 }],
+        mod: (w) => {
+          withRules({ maxServiceDistance: 2 })(w);
+          w.units!.push({ id: 'tank', name: 'Tank', cost: 0, hp: 1000, armorClass: 'light', detectionRange: 0,
+            weapons: ['rifle'], ammoCapacity: 20, movement: 'road', speed: 0.01 });
+        },
+      }));
+      one(sim, 'factory').ammo = { bullet: 100 };
+      const tank = spawnUnit(ctxOf(sim), 'player', 'tank', { x, y: 5.5 });
+      tank.ammo = { bullet: 2 };
+      return { sim, tank };
+    };
+    const home = mk(7.5); // player zone is x < 8
+    expect(deliveredTo(home.sim.run(20), home.tank.id)).toHaveLength(1);
+    const away = mk(11.5);
+    expect(deliveredTo(away.sim.run(20), away.tank.id)).toHaveLength(0);
+    expect(away.tank.ammo.bullet).toBe(2);
+  });
+
+  it('danger memory: after a truck is killed on the road, trucks avoid that road until it expires', () => {
+    const sim = new Simulation(logiWorld({
+      structures: [{ defId: 'factory', side: 'player', x: 0, y: 6 }, { defId: 'mg', side: 'player', x: 7, y: 3 }],
+      mod: withRules({ dangerMemory: 20 }),
+    }));
+    const tower = lowTower(sim);
+    runUntil(sim, 10, () => byDef(sim, 'truck')[0]?.state === 'delivering' && byDef(sim, 'truck')[0].x > 4);
+    const truck = one(sim, 'truck');
+    applyDamage(ctxOf(sim), truck, 1000, 'enemy');
+    expect(byDef(sim, 'truck')).toHaveLength(0);
+    const t0 = sim.state.time;
+    expect(sim.state.danger!.player).toHaveLength(1);
+    expect(sim.state.danger!.player[0].until).toBeCloseTo(t0 + 20);
+
+    // Save / load keeps the memory.
+    const copy = Simulation.fromState(sim.world, JSON.parse(JSON.stringify(sim.state)));
+    expect(copy.state.danger).toEqual(sim.state.danger);
+
+    // Replacement truck comes after 5 s but stays home while the spot is remembered.
+    const ev = runUntil(sim, 19, () => sim.state.time >= t0 + 19);
+    expect(byDef(sim, 'truck')).toHaveLength(1);
+    expect(deliveredTo(ev, tower.id)).toHaveLength(0);
+    expect(one(sim, 'truck').state).toBe('idle');
+    // Expired: the road is used again.
+    const ev2 = runUntil(sim, 20, (e) => deliveredTo(e, tower.id).length > 0);
+    expect(sim.state.danger!.player).toHaveLength(0);
+    expect(deliveredTo(ev2, tower.id)).toHaveLength(1);
+
+    // The copy behaves identically.
+    copy.run(sim.state.time - copy.state.time);
+    expect(JSON.stringify(copy.state)).toBe(JSON.stringify(sim.state));
+  });
+
+  it('a delivering truck turns back when its route becomes dangerous', () => {
+    const sim = new Simulation(logiWorld({
+      structures: [{ defId: 'factory', side: 'player', x: 0, y: 6 }, { defId: 'mg', side: 'player', x: 7, y: 3 }],
+    }));
+    const tower = lowTower(sim);
+    runUntil(sim, 10, () => byDef(sim, 'truck')[0]?.state === 'delivering');
+    const truck = one(sim, 'truck');
+    markDanger(ctxOf(sim), 'player', 6.5, 5.5);
+    sim.step();
+    expect(truck.state).toBe('returning');
+    expect(deliveredTo(sim.run(10), tower.id)).toHaveLength(0);
+  });
+
+  it('visible enemy towers: trucks do not drive into their range', () => {
+    const mk = (avoid: boolean) => {
+      const sim = new Simulation(logiWorld({
+        structures: [
+          { defId: 'factory', side: 'player', x: 0, y: 6 },
+          { defId: 'mg', side: 'player', x: 6, y: 3 },
+          { defId: 'gun', side: 'enemy', x: 9, y: 3 },
+        ],
+        mod: (w) => {
+          withRules({ avoidVisibleThreats: avoid })(w);
+          w.towers!.push({ id: 'gun', name: 'Gun', cost: 0, hp: 1e6, armorClass: 'light', detectionRange: 5,
+            weapons: ['rifle'], infiniteAmmo: true });
+        },
+      }));
+      return { sim, tower: lowTower(sim) };
+    };
+    const a = mk(true);
+    expect(deliveredTo(a.sim.run(20), a.tower.id)).toHaveLength(0);
+    const b = mk(false);
+    expect(deliveredTo(b.sim.run(20), b.tower.id).length).toBeGreaterThan(0);
   });
 });

@@ -49,6 +49,7 @@ export class Simulation {
       },
       waveProgress: world.waves.map((w) => ({ spawned: w.groups.map(() => 0) })),
       outcome: 'playing',
+      danger: { player: [], enemy: [] },
     };
     const ctx = this.context([]);
     for (const s of world.map.structures) placeStructure(ctx, s.side, s.defId, s.x, s.y, true);
@@ -72,6 +73,7 @@ export class Simulation {
    */
   loadState(state: GameState): void {
     const st = structuredClone(state) as SavedState;
+    st.danger ??= { player: [], enemy: [] };
     this.state = st;
     this.queue = [];
     this.grid.occupancy.fill(0);

@@ -630,6 +630,8 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
     console.log(`  [${sim.state.time.toFixed(0)}] ` + Object.values(sim.state.entities).filter((e) => e.kind !== 'building' || e.side === ME)
       .filter((e) => e.kind !== 'unit' || Math.abs(e.x - 27) < 10 || e.layer === 'air' || e.side !== ME)
       .map((e) => `${e.side[0]}${e.defId.slice(0, 6)}${e.producing ? "[" + e.producing + " " + JSON.stringify(e.ammo) + "]" : ""}@${e.x.toFixed(0)},${e.y.toFixed(0)} hp${e.hp.toFixed(0)} a${Object.values(e.ammo).reduce((a, b) => a + b, 0).toFixed(0)}${e.state ? ' ' + e.state[0] : ''}${e.weapons.some((w) => w.targetId) ? '!' : ''}`).join(' | '));
+    const marks = (side: Side) => (sim.state.danger?.[side] ?? []).map((m) => `${m.x.toFixed(0)},${m.y.toFixed(0)}<${m.until.toFixed(0)}`).join(' ') || '-';
+    console.log(`    danger: player ${marks('player')}  enemy ${marks('enemy')}`);
   }
 }
 if (sim.state.tick % printEvery !== 0) timeline();

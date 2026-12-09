@@ -17,7 +17,13 @@
     },
     "sellRefund": 0.5,
     "resupplyThreshold": 0.5,
-    "winOnWavesCleared": true
+    "winOnWavesCleared": true,
+    "logistics": {
+      "maxServiceDistance": 40,
+      "dangerMemory": 45,
+      "dangerRadius": 3,
+      "avoidVisibleThreats": true
+    }
   },
   "armorClasses": [
     {
@@ -404,7 +410,7 @@
       "id": "tank",
       "name": "Tank",
       "cost": 260,
-      "hp": 550,
+      "hp": 450,
       "armorClass": "armored",
       "turnRate": 60,
       "detectionRange": 5,
@@ -1254,7 +1260,7 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 5,
+          "count": 4,
           "interval": 2
         },
         {
