@@ -56,6 +56,7 @@ const LocSchema = z.record(z.string(), z.object({
 export const ArmorClassSchema = z.object({
   id: Id.describe('Unique armor class id (referenced by armorClass fields and ammo vsArmor keys)'),
   name: z.string().describe('Display name'),
+  loc: LocSchema,
 });
 export type ArmorClassDef = z.infer<typeof ArmorClassSchema>;
 
@@ -70,6 +71,7 @@ export const AmmoTypeSchema = z.object({
   /** money per round produced at a factory */
   cost: z.number().nonnegative().default(0).describe('Money per round produced at a factory'),
   color: z.string().default('#ffcc00').describe('Projectile / tracer color (#rrggbb)'),
+  loc: LocSchema,
 });
 export type AmmoTypeDef = z.infer<typeof AmmoTypeSchema>;
 
@@ -93,6 +95,7 @@ export const WeaponSchema = z.object({
   damageMul: z.number().nonnegative().default(1).describe('Multiplier applied to the ammo damage'),
   /** weapon can fire only if turret is within this many degrees of target bearing */
   fireArc: z.number().positive().default(5).describe('Fires only if the turret is within this many degrees of the target bearing'),
+  loc: LocSchema,
 });
 export type WeaponDef = z.infer<typeof WeaponSchema>;
 
@@ -276,6 +279,7 @@ export const TerrainTypeSchema = z.object({
   isRoad: z.boolean().default(false).describe("'road' movers may only use tiles with isRoad"),
   buildable: z.boolean().default(true).describe('Structures may be built on it'),
   color: z.string().describe('Map color (#rrggbb)'),
+  loc: LocSchema,
 });
 export type TerrainTypeDef = z.infer<typeof TerrainTypeSchema>;
 
