@@ -28,6 +28,9 @@ export type UnitState =
   | 'unloading'   // supply: handing over ammo
   | 'returning'   // supply: back to home factory
   | 'building'    // engineer: constructing a structure
+  | 'retreating'  // going back to a base to rearm / refuel / repair (retreatReason), or to a spawn point to leave
+  | 'rearming'    // at a base, taking ammo / fuel / hp (rearmAtId)
+  | 'holding'     // waiting at the side's rally point (rules.squads)
   | 'idle';
 
 export interface Entity {
@@ -95,6 +98,16 @@ export interface Entity {
   repathAt?: number;
   /** entrenched units: seconds dug in without a target / dry without a truck coming (entrenchReleaseTime) */
   entrenchIdle?: number;
+
+  // ---- phase 8
+  /** fuel units left (rules.fuel; units with def.fuel > 0) */
+  fuel?: number;
+  /** why the unit is retreating / rearming */
+  retreatReason?: 'ammo' | 'fuel' | 'hp';
+  /** base (factory / depot / airfield / hq) it retreats to or rearms at; null = heading to a spawn point to leave the map */
+  rearmAtId?: EntityId | null;
+  /** seconds at the base without receiving anything and no truck coming (rules.retreat.maxWait) */
+  rearmIdle?: number;
 }
 
 /** A remembered danger spot of one side (a supply unit was hit there), see rules.logistics. */
@@ -133,6 +146,8 @@ export interface SideState {
   /** completed global upgrades */
   researched: string[];
   researching: Research[];
+  /** rules.squads: where newly sent units gather; null/missing = no rally point */
+  rally?: Vec2 | null;
 }
 
 export type Outcome = 'playing' | 'won' | 'lost';
@@ -162,7 +177,12 @@ export type Command =
   | { type: 'sell'; side: Side; entityId: EntityId }
   | { type: 'upgradeEntity'; side: Side; entityId: EntityId; upgradeId: string }
   | { type: 'research'; side: Side; upgradeId: string }
-  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId: string }
+  /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
+  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId }
+  /** rules.squads: set (point) or clear (null) the side's rally point */
+  | { type: 'setRally'; side: Side; point: Vec2 | null }
+  /** rules.squads: every unit holding at the rally point attacks */
+  | { type: 'releaseSquad'; side: Side }
   | { type: 'setProduction'; side: Side; entityId: EntityId; ammoTypeId: string | null };
 
 // ---------------------------------------------------------------- events (sim -> render/UI), per tick
@@ -171,7 +191,7 @@ export type GameEvent =
   | { type: 'shot'; sourceId: EntityId; weaponId: string; ammoTypeId?: string; x: number; y: number; tx: number; ty: number; hit: boolean }
   | { type: 'impact'; x: number; y: number; radius: number; ammoTypeId: string }
   | { type: 'damage'; entityId: EntityId; amount: number }
-  | { type: 'destroyed'; entityId: EntityId; defId: string; kind: EntityKind; side: Side; x: number; y: number }
+  | { type: 'destroyed'; entityId: EntityId; defId: string; kind: EntityKind; side: Side; x: number; y: number; cause?: 'fuel' }
   | { type: 'spawned'; entityId: EntityId }
   | { type: 'built'; entityId: EntityId }
   | { type: 'researched'; side: Side; upgradeId: string }
@@ -180,6 +200,10 @@ export type GameEvent =
   | { type: 'delivered'; truckId: EntityId; toId: EntityId; rounds: number }
   | { type: 'repaired'; entityId: EntityId; hp: number }
   | { type: 'constructionStalled'; entityId: EntityId; reason: 'materials' | 'engineer' }
+  | { type: 'retreat'; entityId: EntityId; reason: 'ammo' | 'fuel' | 'hp' }
+  | { type: 'rearmed'; entityId: EntityId }
+  | { type: 'departed'; entityId: EntityId; defId: string; side: Side }
+  | { type: 'outOfFuel'; entityId: EntityId }
   | { type: 'outcome'; outcome: Outcome };
 
 // ---------------------------------------------------------------- module interfaces

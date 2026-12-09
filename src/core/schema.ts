@@ -152,6 +152,14 @@ export const UnitSchema = z.object({
   /** entrenched units dig out after this long without a target (or dry with no truck coming) */
   entrenchReleaseTime: z.number().nonnegative().default(6).describe('Seconds an entrenched unit stays dug in with no valid target, or with every weapon out of ammo and no own truck coming, before it moves on (it may dig in again at the next structure)'),
   locked: z.boolean().default(false).describe('Must be unlocked by a global upgrade before it can be trained / sent'),
+  // ---- phase 8: fuel, retreat, launch building
+  /** fuel capacity (rules.fuel); 0 = needs no fuel */
+  fuel: z.number().nonnegative().default(0).describe('Fuel capacity in fuel units, used when rules.fuel.enabled; 0 = needs no fuel'),
+  fuelUse: z.number().nonnegative().default(1).describe('Fuel units burned per tile travelled (air units are always flying, so they burn fuel all the time)'),
+  retreatAmmo: Prob.nullable().default(0).describe('Retreat to rearm when total ammo <= this fraction of ammoCapacity (0 = only when every weapon is dry; none = never). Ignored with infiniteAmmo'),
+  retreatFuel: Prob.default(0.25).describe('Retreat to refuel when fuel <= this fraction of capacity (air units also turn back when only the fuel to get home, +25%, is left)'),
+  retreatHp: Prob.nullable().default(null).describe('Retreat when hp <= this fraction of max hp (none = fight to the end); retreated units heal at a base at rules.retreat.baseRepairRate'),
+  requiresBuilding: Ref('buildings').optional().describe('Units sent by a side (not waves) must be launched from a completed own building of this def, e.g. an airfield, and appear next to it'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
 
@@ -185,6 +193,8 @@ export const BuildingSchema = z.object({
   truckCount: z.number().int().nonnegative().default(0).describe('Factory: how many supply trucks it keeps alive'),
   /** seconds to rebuild a lost truck */
   truckRebuildTime: z.number().nonnegative().default(10).describe('Seconds to rebuild a lost truck'),
+  /** factory/depot/airfield: rounds (and fuel units) per second handed over to retreated units next to it */
+  rearmRate: z.number().nonnegative().default(20).describe('Factory / depot / airfield: rounds and fuel units per second handed from its storage to own retreated units next to it'),
   /** hq/barracks: engineers it keeps alive (rules.construction.requireEngineers) */
   engineerUnit: Ref('units').optional().describe('HQ / barracks: unit def of its engineers (used when rules.construction.requireEngineers)'),
   engineerCount: z.number().int().nonnegative().default(0).describe('HQ / barracks: how many engineers it keeps alive'),
@@ -340,6 +350,26 @@ export const LogisticsRulesSchema = z.object({
 });
 export type LogisticsRules = z.infer<typeof LogisticsRulesSchema>;
 
+export const FuelRulesSchema = z.object({
+  enabled: z.boolean().default(false).describe('Units with fuel > 0 burn fuel while moving; trucks deliver it; out of fuel = ground units stop, air units crash'),
+  ammoType: Ref('ammoTypes').optional().describe('Ammo type used as fuel (factories produce it, trucks carry it, stores keep it)'),
+});
+export type FuelRules = z.infer<typeof FuelRulesSchema>;
+
+export const RetreatRulesSchema = z.object({
+  enabled: z.boolean().default(true).describe('Units retreat to rearm / refuel / repair by their retreatAmmo / retreatFuel / retreatHp thresholds'),
+  resumeFraction: Prob.default(0.9).describe('A retreated unit returns to battle when ammo and fuel are back to this fraction of capacity (and hp above its retreatHp)'),
+  maxWait: z.number().nonnegative().default(30).describe('Seconds a unit waits at a base without receiving anything (and with no truck coming) before giving up: it goes back to battle if it has ammo, otherwise leaves the map at an own spawn point'),
+  baseRepairRate: z.number().nonnegative().default(0).describe('Fraction of max hp per second a retreated unit heals at a base (0 = no healing)'),
+});
+export type RetreatRules = z.infer<typeof RetreatRulesSchema>;
+
+export const SquadRulesSchema = z.object({
+  enabled: z.boolean().default(false).describe('Rally points: units a side sends gather at its rally point and wait for the attack order'),
+  maxHolding: z.number().int().nonnegative().default(20).describe('At most this many units wait at a rally point; more go straight into battle'),
+});
+export type SquadRules = z.infer<typeof SquadRulesSchema>;
+
 export const RulesSchema = z.object({
   tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
   startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }).describe('Money each side starts with'),
@@ -353,6 +383,9 @@ export const RulesSchema = z.object({
   winOnWavesCleared: z.boolean().default(true).describe('Also win when all waves are spent and no enemy units remain (besides destroying the enemy HQ)'),
   construction: ConstructionRulesSchema.default(ConstructionRulesSchema.parse({})).describe('Construction / repair rules'),
   logistics: LogisticsRulesSchema.default(LogisticsRulesSchema.parse({})).describe('Supply truck service range and danger avoidance'),
+  fuel: FuelRulesSchema.default(FuelRulesSchema.parse({})).describe('Fuel for units'),
+  retreat: RetreatRulesSchema.default(RetreatRulesSchema.parse({})).describe('Retreat to rearm / refuel / repair'),
+  squads: SquadRulesSchema.default(SquadRulesSchema.parse({})).describe('Rally points for units a side sends (off by default)'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
 
@@ -370,6 +403,7 @@ export const WorldSchema = z.object({
     name: z.string().describe('World name'),
     author: z.string().default('').describe('Author'),
     description: z.string().default('').describe('Short description'),
+    briefing: z.string().default('').describe('Shown to the player when the game starts (arcade levels: what this level teaches)'),
   }),
   rules: RulesSchema.default(RulesSchema.parse({})),
   armorClasses: z.array(ArmorClassSchema).min(1),
