@@ -123,7 +123,7 @@ describe('default world', () => {
     expect(w.rules.income.player).toBe(w.rules.income.enemy);
     const rows = w.map.rows;
     for (const r of rows) expect(r).toBe([...r].reverse().join(''));
-    const size = (id: string) => w.buildings.find((d) => d.id === id)?.w ?? 1;
+    const size = (id: string) => w.buildings.find((d) => d.id === id)?.w ?? 1; // towers are 1x1
     const key = (side: string) => w.map.structures.filter((s) => s.side === side)
       .map((s) => `${s.defId}@${side === 'player' ? s.x : w.map.width - s.x - size(s.defId)},${s.y}`).sort();
     expect(key('enemy')).toEqual(key('player'));

@@ -1905,25 +1905,25 @@
       {
         "defId": "flak_tower",
         "side": "enemy",
-        "x": 54,
+        "x": 55,
         "y": 15
       },
       {
         "defId": "mg_nest",
         "side": "enemy",
-        "x": 35,
+        "x": 36,
         "y": 15
       },
       {
         "defId": "cannon_tower",
         "side": "enemy",
-        "x": 37,
+        "x": 38,
         "y": 18
       },
       {
         "defId": "mg_nest",
         "side": "enemy",
-        "x": 35,
+        "x": 36,
         "y": 11
       }
     ],

@@ -40,8 +40,8 @@ const DEPOSITS = [
 ];
 for (const d of DEPOSITS) for (const [x, y] of [...d, ...d.map(([x, y]) => [MX(x), y])]) { if (g[y][x] !== '.') throw new Error(`deposit on '${g[y][x]}' at ${x},${y}`); set(x, y, '$'); }
 
-// structures: the player's, mirrored for the enemy (top-left corner x' = W - x - w; buildings and towers are 2x2 unless the def says otherwise)
-const sizeOf = (id) => { const d = [...defs.towers, ...defs.buildings].find((e) => e.id === id); return d.w ?? 2; };
+// structures: the player's, mirrored for the enemy (top-left corner x' = W - x - w; towers 1x1, buildings 2x2 unless the def says otherwise)
+const sizeOf = (id) => (defs.towers.some((t) => t.id === id) ? 1 : (defs.buildings.find((e) => e.id === id).w ?? 2)); // towers are always 1x1
 const PLAYER_STRUCTURES = [
   ['hq', 3, 14], ['ammo_factory', 4, 9], ['munitions_plant', 10, 19], ['refinery', 4, 6], ['airfield', 5, 27],
   ['barracks', 8, 18], ['extractor', 10, 11], ['flak_tower', 8, 15],
