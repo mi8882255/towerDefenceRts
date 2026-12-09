@@ -6,6 +6,7 @@ import {
   AI_LANGUAGES, DEFAULT_AI_SETTINGS, loadAiSettings, normalizeAiSettings, saveAiSettings, type AiSettings,
 } from '../ai/settings';
 import { apiUrl, authHeaders, defaultTransport, listModels } from '../ai/transport';
+import { t } from '../i18n';
 
 export interface SettingsDialogOptions {
   /** world.ai.enemy of the world being played, shown in the "use world setting" option */
@@ -42,10 +43,10 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   overlay.append(box);
 
   const mode = el('select');
-  option(mode, 'world', `Use world setting${opts.worldMode ? ` (${opts.worldMode})` : ''}`);
-  option(mode, 'none', 'Off (waves only)');
-  option(mode, 'scripted', 'Scripted (rule-based)');
-  option(mode, 'llm', 'LLM (language model)');
+  option(mode, 'world', t('set.useWorld') + (opts.worldMode ? ` (${opts.worldMode})` : ''));
+  option(mode, 'none', t('set.off'));
+  option(mode, 'scripted', t('set.scripted'));
+  option(mode, 'llm', t('set.llm'));
   mode.value = s.enemyOverride;
 
   const endpoint = el('input');
@@ -55,11 +56,11 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
 
   const model = el('input');
   model.value = s.model;
-  model.placeholder = 'empty = first model the server lists';
+  model.placeholder = t('set.modelPlaceholder');
   const models = el('datalist');
   models.id = 'td-ai-models';
   model.setAttribute('list', models.id);
-  const fetchBtn = el('button', 'small', 'Fetch models');
+  const fetchBtn = el('button', 'small', t('set.fetchModels'));
   fetchBtn.type = 'button';
   const modelRow = el('div', 'set-inline');
   modelRow.append(model, fetchBtn, models);
@@ -68,7 +69,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   key.type = 'password';
   key.autocomplete = 'off';
   key.value = s.apiKey;
-  key.placeholder = 'optional';
+  key.placeholder = t('set.optional');
 
   const lang = el('select');
   for (const l of AI_LANGUAGES) option(lang, l, l);
@@ -80,7 +81,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   interval.min = '1';
   interval.max = '600';
   interval.step = '1';
-  interval.placeholder = 'world default';
+  interval.placeholder = t('set.worldDefault');
   interval.value = s.thinkInterval != null ? String(s.thinkInterval) : '';
 
   const timeout = el('input');
@@ -90,7 +91,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   timeout.value = String(Math.round(s.timeoutMs / 1000));
 
   const status = el('div', 'set-status muted');
-  const testBtn = el('button', '', 'Test connection');
+  const testBtn = el('button', '', t('set.test'));
   testBtn.type = 'button';
 
   const read = (): AiSettings => normalizeAiSettings({
@@ -111,14 +112,14 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   fetchBtn.addEventListener('click', async () => {
     const cur = read();
     fetchBtn.disabled = true;
-    setStatus(`Fetching ${apiUrl(cur.endpoint, 'models')}…`);
+    setStatus(t('set.fetching', { url: apiUrl(cur.endpoint, 'models') }));
     try {
       const ids = await listModels(cur.endpoint, cur.apiKey, defaultTransport());
       models.replaceChildren(...ids.map((id) => { const o = el('option'); o.value = id; return o; }));
-      setStatus(ids.length ? `${ids.length} model(s): ${ids.slice(0, 6).join(', ')}${ids.length > 6 ? ', …' : ''}` : 'Server lists no models', ids.length ? 'good' : 'bad');
+      setStatus(ids.length ? t('set.models', { n: ids.length, list: ids.slice(0, 6).join(', ') + (ids.length > 6 ? ', …' : '') }) : t('set.noModels'), ids.length ? 'good' : 'bad');
       if (!model.value && ids.length) model.value = ids.find((i) => !/embed/i.test(i)) ?? ids[0];
     } catch (err) {
-      setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}${window.tdNative ? '' : ' (in a browser the server must allow CORS)'}`, 'bad');
+      setStatus(t('set.failed', { m: err instanceof Error ? err.message : String(err) }) + (window.tdNative ? '' : t('set.corsNote')), 'bad');
     } finally {
       fetchBtn.disabled = false;
     }
@@ -127,14 +128,14 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   testBtn.addEventListener('click', async () => {
     const cur = read();
     testBtn.disabled = true;
-    setStatus('Testing…');
+    setStatus(t('set.testing'));
     const t0 = performance.now();
     try {
       const transport = defaultTransport();
       const ids = await listModels(cur.endpoint, cur.apiKey, transport);
       const m = cur.model || ids.find((i) => !/embed/i.test(i));
-      if (!m) throw new Error('server lists no models');
-      if (cur.model && ids.length && !ids.includes(cur.model)) throw new Error(`model '${cur.model}' not in the server's list`);
+      if (!m) throw new Error(t('set.noModels'));
+      if (cur.model && ids.length && !ids.includes(cur.model)) throw new Error(t('set.modelMissing', { model: cur.model }));
       const r = await transport({
         url: apiUrl(cur.endpoint, 'chat/completions'), method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders(cur.apiKey) },
@@ -143,9 +144,9 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}: ${r.body.slice(0, 120)}`);
       const reply = (JSON.parse(r.body) as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content ?? '';
-      setStatus(`OK — ${m} answered in ${((performance.now() - t0) / 1000).toFixed(1)} s: ${reply.replace(/<think>[\s\S]*?<\/think>/g, '').trim().slice(0, 60) || '(empty)'}`, 'good');
+      setStatus(t('set.ok', { model: m, s: ((performance.now() - t0) / 1000).toFixed(1), reply: reply.replace(/<think>[\s\S]*?<\/think>/g, '').trim().slice(0, 60) || t('set.empty') }), 'good');
     } catch (err) {
-      setStatus(`Failed: ${err instanceof Error ? err.message : String(err)}${window.tdNative ? '' : ' (in a browser the server must allow CORS)'}`, 'bad');
+      setStatus(t('set.failed', { m: err instanceof Error ? err.message : String(err) }) + (window.tdNative ? '' : t('set.corsNote')), 'bad');
     } finally {
       testBtn.disabled = false;
     }
@@ -153,23 +154,23 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
 
   const llmBox = el('fieldset', 'set-group');
   llmBox.append(
-    el('legend', '', 'LLM connection (OpenAI-compatible)'),
-    field('Endpoint', endpoint, 'e.g. LM Studio http://localhost:1234'),
-    field('Model', modelRow),
-    field('API key', key, 'stored only on this computer'),
-    field('Timeout, s', timeout),
+    el('legend', '', t('set.llmGroup')),
+    field(t('set.endpoint'), endpoint, t('set.endpointHint')),
+    field(t('set.model'), modelRow),
+    field(t('set.apiKey'), key, t('set.apiKeyHint')),
+    field(t('set.timeout'), timeout),
     (() => { const r = el('div', 'set-inline'); r.append(testBtn, status); return r; })(),
     el('div', 'set-hint', window.tdNative
-      ? 'Requests go through the desktop app (no CORS needed).'
-      : 'Browser: enable CORS on the server (LM Studio → Developer → Server settings → Enable CORS).'),
+      ? t('set.nativeNote')
+      : t('set.browserNote')),
   );
 
   const aiBox = el('fieldset', 'set-group');
   aiBox.append(
-    el('legend', '', 'Enemy AI'),
-    field('Controller', mode),
-    field('Taunt language', lang),
-    field('Think every, s', interval, 'empty = world setting'),
+    el('legend', '', t('set.aiGroup')),
+    field(t('set.controller'), mode),
+    field(t('set.tauntLang'), lang),
+    field(t('set.thinkEvery'), interval, t('set.thinkHint')),
   );
 
   let closed = false;
@@ -180,15 +181,15 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
     opts.onClose?.(saved);
   };
 
-  const save = el('button', 'primary', 'Save');
+  const save = el('button', 'primary', t('ui.save'));
   save.addEventListener('click', () => {
     const v = read();
     saveAiSettings(v);
     close(v);
   });
-  const cancel = el('button', 'ghost', 'Cancel');
+  const cancel = el('button', 'ghost', t('ui.cancel'));
   cancel.addEventListener('click', () => close(null));
-  const reset = el('button', 'ghost', 'Reset to defaults');
+  const reset = el('button', 'ghost', t('set.reset'));
   reset.addEventListener('click', () => {
     const d = DEFAULT_AI_SETTINGS;
     mode.value = d.enemyOverride;
@@ -203,7 +204,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions = {}): () => void
   const buttons = el('div', 'set-buttons');
   buttons.append(reset, el('span', 'spacer'), cancel, save);
 
-  box.append(el('h2', '', 'Settings'), aiBox, llmBox, buttons);
+  box.append(el('h2', '', t('set.title')), aiBox, llmBox, buttons);
 
   // keep keys (Space = pause, digits = build…) away from the game while the dialog is open
   overlay.addEventListener('keydown', (e) => {

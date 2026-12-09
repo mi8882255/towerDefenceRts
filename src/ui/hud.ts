@@ -1,12 +1,16 @@
 /**
- * DOM HUD over the game canvas: top bar, build menu, research, allied units, selection panel, toasts.
- * Panels are rebuilt only when their content key changes, so buttons stay stable under the cursor.
+ * DOM HUD over the game canvas: top bar, build menu, research, allied units (+ launch buildings,
+ * rally points), selection panel, toasts. Panels are rebuilt only when their content key changes,
+ * so buttons stay stable under the cursor. All texts go through i18n; `relocalize()` rebuilds
+ * everything in the new language without touching the game.
  */
 import type { BuildingDef, Side, TowerDef, UnitDef, UpgradeDef, World } from '../core/schema';
-import type { Command, DefIndex, GameEvent, SideState } from '../core/types';
+import type { Command, DefIndex, Entity, GameEvent, SideState } from '../core/types';
 import { defOf, totalAmmo } from '../render/renderer';
 import type { SimLike } from './sim-factory';
 import { ChatPanel } from './chat';
+import { locDesc, locName, t, tOr } from '../i18n';
+import { langSwitcher } from './lang-switch';
 
 export interface HudCallbacks {
   getBuild(): string | null;
@@ -19,6 +23,12 @@ export interface HudCallbacks {
   openSettings(): void;
   /** sends a command of the local side (to the sim, or to the network buffer) */
   issue(cmd: Command): void;
+  /** help card of a def (towers / units / buildings) */
+  openHelp(defId: string): void;
+  openEncyclopedia(): void;
+  /** rally point placement mode (next map click sets the rally point) */
+  getRallyPick(): boolean;
+  setRallyPick(on: boolean): void;
 }
 
 export interface HudOptions {
@@ -28,9 +38,14 @@ export interface HudOptions {
   net?: boolean;
   /** show the Settings button (AI settings) */
   settings?: boolean;
+  /** arcade: offered on the victory banner */
+  next?: { label: string; start: () => void };
 }
 
-export const SIDE_NAME: Record<Side, string> = { player: 'Blue', enemy: 'Red' };
+/** Localised side name (Blue / Red). */
+export function sideName(side: Side): string {
+  return t(`side.${side}`);
+}
 
 // ------------------------------------------------------------------ helpers (pure, exported for reuse)
 
@@ -52,6 +67,29 @@ export function buildableDefs(world: World, defs: DefIndex, side: SideState): (T
 export function structureSize(defs: DefIndex, defId: string): { w: number; h: number } {
   const b = defs.buildings.get(defId);
   return b ? { w: b.w, h: b.h } : { w: 1, h: 1 };
+}
+
+/** Completed own buildings of `defId`, by id (launch points of units with requiresBuilding). */
+export function launchBuildings(entities: Record<number, Entity>, side: Side, defId: string): Entity[] {
+  const out: Entity[] = [];
+  for (const k in entities) {
+    const e = entities[k];
+    if (e.side === side && e.kind === 'building' && e.defId === defId && e.buildRemaining <= 0) out.push(e);
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+
+/** Localised unit state label, with the retreat reason / leaving the map. */
+export function stateLabel(e: Entity): string {
+  if (!e.state) return '';
+  const base = tOr(`state.${e.state}`, e.state);
+  if (e.state === 'retreating') {
+    const reason = e.retreatReason ? t(`reason.${e.retreatReason}`) : '';
+    if (e.rearmAtId === null) return t('state.leaving', { reason });
+    return reason ? `${base} (${reason})` : base;
+  }
+  if (e.state === 'rearming' && e.retreatReason) return `${base} (${t(`reason.${e.retreatReason}`)})`;
+  return base;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -78,7 +116,7 @@ function btn(label: string, onClick: () => void, opts: { class?: string; disable
   return b;
 }
 
-function fmtTime(t: number): string {
+export function fmtTime(t: number): string {
   const m = Math.floor(t / 60);
   const s = Math.floor(t % 60);
   return `${m}:${s.toString().padStart(2, '0')}`;
@@ -94,6 +132,9 @@ function bar(k: number, color: string, extraClass = ''): HTMLElement {
   return outer;
 }
 
+/** event feedback in the chat: at most one line per kind per this many game seconds */
+const FEEDBACK_COOLDOWN = 8;
+
 // ------------------------------------------------------------------ HUD
 
 export class Hud {
@@ -108,14 +149,17 @@ export class Hud {
   private selEl: HTMLElement;
   private banner: HTMLElement;
   private toasts: HTMLElement;
+  private helpEl: HTMLElement;
   /** enemy AI chat (bottom-left, under the selection panel) */
   readonly chat: ChatPanel;
   private keys = { build: '', research: '', units: '', sel: '', outcome: '' };
   private spawnChoice = '';
   private lastOutOfAmmoToast = -999;
+  private feedbackAt = new Map<string, number>();
   /** local side (null = spectator) */
   private side: Side | null;
   private netEl: HTMLElement;
+  private netState = { text: '', kind: 'ok' as 'ok' | 'wait' | 'bad', title: '' };
 
   constructor(parent: HTMLElement, private sim: SimLike, private cb: HudCallbacks, private opts: HudOptions = { localSide: 'player' }) {
     this.side = opts.localSide;
@@ -123,21 +167,7 @@ export class Hud {
     this.moneyEl = h('span', { class: 'money' });
     this.timeEl = h('span', { class: 'time' });
     this.netEl = h('span', { class: 'net-status hidden' });
-    const speeds = h('div', { class: `speeds${opts.net ? ' hidden' : ''}` });
-    for (const [label, sp] of [['❚❚', 0], ['1×', 1], ['2×', 2], ['4×', 4]] as const) {
-      const b = btn(label, () => cb.setSpeed(sp), { title: sp === 0 ? 'Pause (Space)' : `Speed ${sp}×` });
-      this.speedBtns.set(sp, b);
-      speeds.append(b);
-    }
-    this.top = h('div', { class: 'topbar panel' },
-      h('span', { class: 'world-name', text: sim.world.meta.name }),
-      this.side ? h('span', { class: `side-tag ${this.side}`, text: SIDE_NAME[this.side], title: `You play the ${this.side} side` }) : h('span', { class: 'side-tag spectator', text: 'Spectator' }),
-      this.moneyEl, this.timeEl, speeds, this.netEl,
-      h('div', { class: 'spacer' }),
-      opts.settings !== false && btn('Settings', () => cb.openSettings(), { class: 'ghost', title: 'AI and LLM settings' }),
-      !opts.net && btn('Restart', () => cb.restart(), { class: 'ghost' }),
-      btn('Menu', () => cb.exit(), { class: 'ghost' }),
-    );
+    this.top = this.buildTop();
 
     this.buildEl = h('div', { class: 'section' });
     this.researchEl = h('div', { class: 'section' });
@@ -146,16 +176,58 @@ export class Hud {
     this.selEl = h('div', { class: 'selection panel hidden' });
     this.banner = h('div', { class: 'banner hidden' });
     this.toasts = h('div', { class: 'toasts' });
-    const help = h('div', { class: 'help', text: this.side
-      ? `LMB select/build · RMB/MMB drag pan · wheel zoom · WASD pan · Esc cancel${opts.net ? '' : ' · Space pause'} · 1-9 build · F fit · H home`
-      : 'Spectator · LMB inspect · RMB/MMB drag pan · wheel zoom · WASD pan · Space pause · F fit' });
+    this.helpEl = h('div', { class: 'help' });
+    this.fillHelpLine();
     const bottomLeft = h('div', { class: 'bottom-left' }, this.selEl);
     this.chat = new ChatPanel(bottomLeft);
     this.chat.setVisible(false);
-    this.root.append(this.top, side, bottomLeft, this.banner, this.toasts, help);
+    this.root.append(this.top, side, bottomLeft, this.banner, this.toasts, this.helpEl);
     // keep clicks on HUD from reaching the canvas
-    for (const el of [this.top, side, this.selEl, this.banner]) el.addEventListener('mousedown', (e) => e.stopPropagation());
+    for (const el of [side, this.selEl, this.banner]) el.addEventListener('mousedown', (e) => e.stopPropagation());
     parent.append(this.root);
+  }
+
+  private buildTop(): HTMLElement {
+    const { cb, opts } = this;
+    this.speedBtns.clear();
+    const speeds = h('div', { class: `speeds${opts.net ? ' hidden' : ''}` });
+    for (const [label, sp] of [['❚❚', 0], ['1×', 1], ['2×', 2], ['4×', 4]] as const) {
+      const b = btn(label, () => cb.setSpeed(sp), { title: sp === 0 ? t('hud.pause') : t('hud.speed', { n: sp }) });
+      this.speedBtns.set(sp, b);
+      speeds.append(b);
+    }
+    const top = h('div', { class: 'topbar panel' },
+      h('span', { class: 'world-name', text: locName(this.sim.world.meta) }),
+      this.side
+        ? h('span', { class: `side-tag ${this.side}`, text: sideName(this.side), title: t('hud.youPlay', { side: sideName(this.side) }) })
+        : h('span', { class: 'side-tag spectator', text: t('hud.spectator') }),
+      this.moneyEl, this.timeEl, speeds, this.netEl,
+      h('div', { class: 'spacer' }),
+      btn(t('hud.encyclopedia'), () => cb.openEncyclopedia(), { class: 'ghost', title: t('hud.encyclopediaTip') }),
+      langSwitcher('lang-switch ghost'),
+      opts.settings !== false && btn(t('hud.settings'), () => cb.openSettings(), { class: 'ghost', title: t('hud.settingsTip') }),
+      !opts.net && btn(t('hud.restart'), () => cb.restart(), { class: 'ghost' }),
+      btn(t('hud.menu'), () => cb.exit(), { class: 'ghost' }),
+    );
+    top.addEventListener('mousedown', (e) => e.stopPropagation());
+    return top;
+  }
+
+  private fillHelpLine(): void {
+    this.helpEl.textContent = this.side
+      ? t('hud.keys', { pause: this.opts.net ? '' : t('hud.keysPause') })
+      : t('hud.keysSpectator');
+  }
+
+  /** Rebuilds every text in the current language; game state, chat history and selection stay. */
+  relocalize(): void {
+    const top = this.buildTop();
+    this.top.replaceWith(top);
+    this.top = top;
+    this.fillHelpLine();
+    this.keys = { build: '', research: '', units: '', sel: '', outcome: '' };
+    this.setNetStatus(this.netState.text, this.netState.kind, this.netState.title);
+    this.chat.relocalize();
   }
 
   destroy(): void {
@@ -163,34 +235,66 @@ export class Hud {
   }
 
   toast(msg: string, kind: 'info' | 'warn' | 'good' = 'info'): void {
-    const t = h('div', { class: `toast ${kind}`, text: msg });
-    this.toasts.append(t);
+    const el = h('div', { class: `toast ${kind}`, text: msg });
+    this.toasts.append(el);
     while (this.toasts.children.length > 5) this.toasts.firstElementChild?.remove();
-    setTimeout(() => t.classList.add('fade'), 2200);
-    setTimeout(() => t.remove(), 2800);
+    setTimeout(() => el.classList.add('fade'), 2200);
+    setTimeout(() => el.remove(), 2800);
   }
 
   /** Network status in the top bar ('' hides it). */
   setNetStatus(text: string, kind: 'ok' | 'wait' | 'bad' = 'ok', title = ''): void {
+    this.netState = { text, kind, title };
     if (this.netEl.textContent !== text) this.netEl.textContent = text;
     const cls = `net-status ${kind}${text ? '' : ' hidden'}`;
     if (this.netEl.className !== cls) this.netEl.className = cls;
     if (this.netEl.title !== title) this.netEl.title = title;
   }
 
+  private defName(e: { kind: string; defId: string } & Entity): string {
+    const d = defOf(this.sim.defs, e);
+    return d ? locName(d) : e.defId;
+  }
+
+  /** a chat line about the local side's units, rate-limited per kind */
+  private feedback(kind: string, text: string, force = false): void {
+    const now = this.sim.state.time;
+    const last = this.feedbackAt.get(kind) ?? -999;
+    if (!force && now - last < FEEDBACK_COOLDOWN) return;
+    this.feedbackAt.set(kind, now);
+    this.chat.setVisible(true);
+    this.chat.add({ kind: 'system', text, time: now });
+  }
+
   onEvents(events: GameEvent[]): void {
     const me = this.side;
     if (!me) return;
+    const { state, defs } = this.sim;
     for (const ev of events) {
-      if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(`Rejected: ${ev.reason}`, 'warn');
-      else if (ev.type === 'researched' && ev.side === me)
-        this.toast(`Research complete: ${this.sim.defs.upgrades.get(ev.upgradeId)?.name ?? ev.upgradeId}`, 'good');
-      else if (ev.type === 'outOfAmmo') {
-        const e = this.sim.state.entities[ev.entityId];
-        if (e?.side === me && this.sim.state.time - this.lastOutOfAmmoToast > 4) {
-          this.lastOutOfAmmoToast = this.sim.state.time;
-          this.toast(`${defOf(this.sim.defs, e)?.name ?? 'Tower'} is out of ammo!`, 'warn');
+      if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(t('hud.rejected', { reason: ev.reason }), 'warn');
+      else if (ev.type === 'researched' && ev.side === me) {
+        const u = defs.upgrades.get(ev.upgradeId);
+        this.toast(t('hud.researchDone', { name: u ? locName(u) : ev.upgradeId }), 'good');
+      } else if (ev.type === 'outOfAmmo') {
+        const e = state.entities[ev.entityId];
+        if (e?.side === me && state.time - this.lastOutOfAmmoToast > 4) {
+          this.lastOutOfAmmoToast = state.time;
+          this.toast(t('hud.outOfAmmo', { name: this.defName(e) }), 'warn');
         }
+      } else if (ev.type === 'retreat') {
+        const e = state.entities[ev.entityId];
+        if (e?.side === me) this.feedback('retreat', t('ev.retreat', { name: this.defName(e), reason: t(`reason.${ev.reason}`) }));
+      } else if (ev.type === 'departed' && ev.side === me) {
+        const d = defs.units.get(ev.defId);
+        this.feedback('departed', t('ev.departed', { name: d ? locName(d) : ev.defId }));
+      } else if (ev.type === 'outOfFuel') {
+        const e = state.entities[ev.entityId];
+        if (e?.side === me) this.feedback('outOfFuel', t('ev.outOfFuel', { name: this.defName(e) }));
+      } else if (ev.type === 'destroyed' && ev.cause === 'fuel') {
+        const d = defs.units.get(ev.defId);
+        const name = d ? locName(d) : ev.defId;
+        if (ev.side === me) this.feedback('crash', t('ev.crashOwn', { name }), true);
+        else this.feedback('crashEnemy', t('ev.crashEnemy', { name }));
       }
     }
   }
@@ -208,11 +312,15 @@ export class Hud {
     if (side) {
       const me = state.sides[side];
       this.renderBuild(me);
-      this.renderUnits(me, side);
+      this.renderUnits(me, side, selectedId);
       this.renderResearch(me, side);
     }
     this.renderSelection(selectedId);
     this.renderOutcome();
+  }
+
+  private helpBtn(defId: string): HTMLButtonElement {
+    return btn('?', () => this.cb.openHelp(defId), { class: 'small ghost help-q', title: t('hud.helpTip') });
   }
 
   // ---------------------------------------------------------------- build menu
@@ -228,53 +336,113 @@ export class Hud {
     list.forEach((d, i) => {
       const isTower = defs.towers.has(d.id);
       const sz = structureSize(defs, d.id);
+      const name = locName(d);
+      const weapons = d.weapons.map((w) => { const wd = defs.weapons.get(w); return wd ? locName(wd) : w; });
+      const tip = [
+        `${name} — ${d.cost}$`,
+        `${t('help.hp')} ${d.hp}`,
+        weapons.length ? `${t('help.weapons')}: ${weapons.join(', ')}` : '',
+        d.ammoCapacity ? `${t('help.ammo')}: ${d.infiniteAmmo ? t('help.infinite') : d.ammoCapacity}` : '',
+        i < 9 ? t('hud.hotkey', { n: i + 1 }) : '',
+      ].filter(Boolean).join('\n');
       const b = btn('', () => this.cb.setBuild(cur === d.id ? null : d.id), {
         class: `build-btn${cur === d.id ? ' active' : ''}`,
         disabled: me.money < d.cost,
-        title: `${d.name} — ${d.cost}$\nHP ${d.hp}${d.weapons.length ? '\nWeapons: ' + d.weapons.map((w) => defs.weapons.get(w)?.name ?? w).join(', ') : ''}${d.ammoCapacity ? `\nAmmo capacity ${d.ammoCapacity}` : ''}${i < 9 ? `\nHotkey ${i + 1}` : ''}`,
+        title: tip,
       });
       b.append(
         h('span', { class: 'swatch', style: `background:${d.color}` }),
-        h('span', { class: 'bname', text: d.name }),
+        h('span', { class: 'bname', text: name }),
         h('span', { class: 'bcost', text: `${d.cost}$${isTower ? '' : ` · ${sz.w}×${sz.h}`}` }),
       );
-      grid.append(b);
+      const cell = h('div', { class: 'build-cell' }, b, this.helpBtn(d.id));
+      grid.append(cell);
     });
-    this.buildEl.replaceChildren(h('h3', { text: 'Build' }), list.length ? grid : h('div', { class: 'muted', text: 'Nothing available' }));
+    this.buildEl.replaceChildren(h('h3', { text: t('hud.build') }), list.length ? grid : h('div', { class: 'muted', text: t('hud.nothingAvailable') }));
   }
 
-  // ---------------------------------------------------------------- allied units
+  // ---------------------------------------------------------------- allied units, launch buildings, rally point
 
-  private renderUnits(me: SideState, side: Side): void {
-    const { world, defs } = this.sim;
-    const units = world.units.filter((u) => u.behavior !== 'supply' && isDefUnlocked(defs, me, u));
+  private renderUnits(me: SideState, side: Side, selectedId: number | null): void {
+    const { world, defs, state } = this.sim;
+    const units = world.units.filter((u) => u.behavior !== 'supply');
     const spawns = world.map.spawns.filter((s) => s.side === side);
     if (!spawns.some((s) => s.id === this.spawnChoice)) this.spawnChoice = spawns[0]?.id ?? '';
-    const key = this.spawnChoice + '|' + units.map((u) => `${u.id}:${me.money >= u.cost ? 1 : 0}`).join(',') + '|' + spawns.length;
+    const squads = world.rules.squads.enabled;
+    let holding = 0;
+    if (squads) for (const k in state.entities) { const e = state.entities[k]; if (e.side === side && e.state === 'holding') holding++; }
+    const launchers = new Map<string, Entity[]>();
+    for (const u of units) if (u.requiresBuilding && !launchers.has(u.requiresBuilding)) launchers.set(u.requiresBuilding, launchBuildings(state.entities, side, u.requiresBuilding));
+    const rally = me.rally ?? null;
+    const sel = selectedId != null ? state.entities[selectedId] : undefined;
+    const key = [
+      this.spawnChoice, spawns.length,
+      units.map((u) => `${u.id}:${me.money >= u.cost ? 1 : 0}${isDefUnlocked(defs, me, u) ? 'u' : 'l'}`).join(','),
+      [...launchers.values()].map((l) => l.length).join(','),
+      squads ? `${holding}|${rally ? `${rally.x.toFixed(1)},${rally.y.toFixed(1)}` : '-'}|${this.cb.getRallyPick()}` : '',
+      sel && sel.side === side && sel.kind === 'building' ? sel.defId : '',
+    ].join('|');
     if (key === this.keys.units) return;
     this.keys.units = key;
-    if (!units.length || !spawns.length) {
+    const needsSpawn = units.some((u) => !u.requiresBuilding);
+    if (!units.length || (needsSpawn && !spawns.length && !launchers.size)) {
       this.unitsEl.replaceChildren();
       return;
     }
-    const sel = h('select');
-    for (const s of spawns) {
-      const o = h('option', { text: s.id });
-      o.value = s.id;
-      sel.append(o);
+    const children: (Node | null)[] = [h('h3', { text: t('hud.alliedUnits') })];
+    if (needsSpawn && spawns.length > 1) {
+      const s = h('select');
+      for (const sp of spawns) {
+        const o = h('option', { text: sp.id });
+        o.value = sp.id;
+        s.append(o);
+      }
+      s.value = this.spawnChoice;
+      s.addEventListener('change', () => { this.spawnChoice = s.value; });
+      s.addEventListener('mousedown', (e) => e.stopPropagation());
+      children.push(h('div', { class: 'row' }, h('span', { class: 'muted', text: t('hud.spawnAt') }), s));
     }
-    sel.value = this.spawnChoice;
-    sel.addEventListener('change', () => { this.spawnChoice = sel.value; });
-    const rows = units.map((u: UnitDef) =>
-      h('div', { class: 'row' },
+    for (const u of units as UnitDef[]) {
+      const unlocked = isDefUnlocked(defs, me, u);
+      const req = u.requiresBuilding;
+      const from = req ? launchers.get(req) ?? [] : [];
+      const reqName = req ? (() => { const b = defs.buildings.get(req); return b ? locName(b) : req; })() : '';
+      let disabled = me.money < u.cost || !unlocked;
+      let why = '';
+      if (!unlocked) why = t('hud.lockedTip');
+      else if (req && !from.length) { disabled = true; why = t('hud.needsBuilding', { name: reqName }); }
+      else if (!req && !spawns.length) { disabled = true; why = t('hud.noSpawn'); }
+      const send = () => {
+        if (req) {
+          const cur = selectedId != null ? state.entities[selectedId] : undefined;
+          const list = launchBuildings(this.sim.state.entities, side, req);
+          const fromId = cur && list.some((b) => b.id === cur.id) ? cur.id : list[0]?.id;
+          this.cb.issue({ type: 'spawnUnit', side, unitId: u.id, fromId });
+        } else {
+          this.cb.issue({ type: 'spawnUnit', side, unitId: u.id, spawnId: this.spawnChoice });
+        }
+      };
+      const name = locName(u);
+      children.push(h('div', { class: `row${unlocked ? '' : ' locked'}` },
         h('span', { class: 'swatch round', style: `background:${u.color}` }),
-        h('span', { class: 'grow', text: u.name, title: `${u.movement} · ${u.behavior} · HP ${u.hp} · speed ${u.speed}` }),
-        btn(`${u.cost}$`, () => this.cb.issue({ type: 'spawnUnit', side, unitId: u.id, spawnId: this.spawnChoice }), {
-          disabled: me.money < u.cost, class: 'small',
-        }),
-      ),
-    );
-    this.unitsEl.replaceChildren(h('h3', { text: 'Allied units' }), h('div', { class: 'row' }, h('span', { class: 'muted', text: 'Spawn at' }), sel), ...rows);
+        h('span', { class: 'grow', text: (unlocked ? '' : '🔒 ') + name, title: [name, req ? t('hud.launchFrom', { name: reqName }) : '', why].filter(Boolean).join('\n') }),
+        this.helpBtn(u.id),
+        btn(`${u.cost}$`, send, { disabled, class: 'small', title: why || (req ? t('hud.launchFrom', { name: reqName }) : '') }),
+      ));
+    }
+    if (squads) {
+      const pick = this.cb.getRallyPick();
+      children.push(h('h3', { text: t('hud.squad') }));
+      children.push(h('div', { class: 'row' },
+        btn(pick ? t('hud.rallyPicking') : rally ? t('hud.rallyMove') : t('hud.rallySet'), () => this.cb.setRallyPick(!pick), { class: `small${pick ? ' active' : ''}`, title: t('hud.rallyTip') }),
+        rally && btn(t('hud.rallyClear'), () => { this.cb.setRallyPick(false); this.cb.issue({ type: 'setRally', side, point: null }); }, { class: 'small ghost' }),
+      ));
+      children.push(h('div', { class: 'row' },
+        h('span', { class: 'grow muted small-text', text: t('hud.holding', { n: holding, max: world.rules.squads.maxHolding }) }),
+        btn(t('hud.attack'), () => this.cb.issue({ type: 'releaseSquad', side }), { class: 'small danger', disabled: holding === 0, title: t('hud.attackTip') }),
+      ));
+    }
+    this.unitsEl.replaceChildren(...children.filter((c): c is Node => c !== null));
   }
 
   // ---------------------------------------------------------------- research
@@ -296,14 +464,21 @@ export class Hud {
       this.researchEl.replaceChildren();
       return;
     }
+    const upName = (id: string) => { const u = defs.upgrades.get(id); return u ? locName(u) : id; };
     const rows = globals.map((u) => {
       const st = status(u);
-      const row = h('div', { class: `research ${st.startsWith('prog') ? 'prog' : st}`, title: u.description });
-      const head = h('div', { class: 'row' }, h('span', { class: 'grow', text: u.name }));
+      const unlocks = u.effects.flatMap((f) => {
+        if (f.type !== 'unlock') return [];
+        const d = defs.towers.get(f.defId) ?? defs.units.get(f.defId) ?? defs.buildings.get(f.defId);
+        return [d ? locName(d) : f.defId];
+      });
+      const tip = [locDesc(u), unlocks.length ? t('hud.unlocks', { list: unlocks.join(', ') }) : ''].filter(Boolean).join('\n');
+      const row = h('div', { class: `research ${st.startsWith('prog') ? 'prog' : st}`, title: tip });
+      const head = h('div', { class: 'row' }, h('span', { class: 'grow', text: locName(u) }));
       if (st === 'done') head.append(h('span', { class: 'tag good', text: '✓' }));
       else if (st.startsWith('prog')) {
         const r = me.researching.find((r) => r.upgradeId === u.id)!;
-        head.append(h('span', { class: 'tag', text: `${Math.ceil(r.remaining)}s` }));
+        head.append(h('span', { class: 'tag', text: `${Math.ceil(r.remaining)}${t('unit.s')}` }));
         row.append(head, bar(u.researchTime > 0 ? 1 - r.remaining / u.researchTime : 1, '#6fb3ff'));
         return row;
       } else {
@@ -313,18 +488,18 @@ export class Hud {
       }
       row.append(head);
       if (st === 'req') {
-        const missing = u.requires.filter((q) => !me.researched.includes(q)).map((q) => defs.upgrades.get(q)?.name ?? q);
-        row.append(h('div', { class: 'muted small-text', text: `Requires: ${missing.join(', ')}` }));
+        const missing = u.requires.filter((q) => !me.researched.includes(q)).map(upName);
+        row.append(h('div', { class: 'muted small-text', text: t('hud.requires', { list: missing.join(', ') }) }));
       }
       return row;
     });
-    this.researchEl.replaceChildren(h('h3', { text: 'Research' }), ...rows);
+    this.researchEl.replaceChildren(h('h3', { text: t('hud.research') }), ...rows);
   }
 
   // ---------------------------------------------------------------- selection
 
   private renderSelection(id: number | null): void {
-    const { defs, state } = this.sim;
+    const { defs, state, world } = this.sim;
     const e = id != null ? state.entities[id] : undefined;
     if (!e) {
       if (this.keys.sel !== '') {
@@ -343,6 +518,7 @@ export class Hud {
       e.id, Math.ceil(e.hp), ammoKey, e.buildRemaining > 0 ? Math.ceil(e.buildRemaining * 4) : 0, e.state, e.producing,
       e.upgrades.join('+'), Math.floor(me.money / 5),
       e.weapons.map((w) => `${Math.round(w.angle / 5)}:${w.targetId}`).join(','), e.trucks?.length,
+      e.fuel !== undefined ? Math.floor(e.fuel) : '', e.retreatReason, e.rearmAtId,
     ].join('|');
     if (key === this.keys.sel) return;
     this.keys.sel = key;
@@ -350,39 +526,58 @@ export class Hud {
 
     const own = side !== null && e.side === side;
     const maxHp = Math.max(def.hp, e.hp);
+    const bDef = e.kind === 'building' ? def as BuildingDef : undefined;
+    const uDef = e.kind === 'unit' ? def as UnitDef : undefined;
     const children: Node[] = [];
     children.push(h('div', { class: 'row' },
       h('span', { class: `side-dot ${e.side}` }),
-      h('strong', { class: 'grow', text: def.name }),
+      h('strong', { class: 'grow', text: locName(def) }),
       h('span', { class: 'muted', text: `#${e.id}` }),
+      this.helpBtn(e.defId),
       btn('×', () => this.cb.select(null), { class: 'small ghost' }),
     ));
-    const meta: string[] = [e.kind];
-    if (e.kind === 'unit') { const u = def as UnitDef; meta.push(u.movement, u.behavior); if (e.state) meta.push(e.state); }
-    if (e.kind === 'building') meta.push((def as BuildingDef).kind);
-    if (e.buildRemaining > 0) meta.push(`building… ${Math.ceil(e.buildRemaining)}s`);
+    const meta: string[] = [t(`help.kind.${e.kind}`)];
+    if (uDef) meta.push(t(`help.move.${uDef.movement}`), tOr(`behavior.${uDef.behavior}`, uDef.behavior));
+    if (bDef) meta.push(tOr(`kind.${bDef.kind}`, bDef.kind));
+    if (e.buildRemaining > 0) meta.push(t('hud.constructing', { s: Math.ceil(e.buildRemaining) }));
     children.push(h('div', { class: 'muted small-text', text: meta.join(' · ') }));
+    if (e.state && uDef) {
+      const st = stateLabel(e);
+      const base = e.rearmAtId != null ? state.entities[e.rearmAtId] : undefined;
+      const where = base && (e.state === 'retreating' || e.state === 'rearming') ? ` → ${this.defName(base)} #${base.id}` : '';
+      const cls = e.state === 'retreating' || e.state === 'rearming' ? 'tag warn' : e.state === 'holding' ? 'tag good' : 'tag';
+      children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.state') }), h('span', { class: cls, text: st + where })));
+    }
 
     children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'HP' }), bar(e.hp / maxHp, e.hp / maxHp > 0.3 ? '#5fd35f' : '#e5533d', 'grow'), h('span', { class: 'num', text: `${Math.ceil(e.hp)}/${maxHp}` })));
 
-    // ammo
-    const isFactory = e.kind === 'building' && (def as BuildingDef).kind === 'factory';
-    const cap = isFactory ? (def as BuildingDef).storage : def.ammoCapacity;
-    if (def.infiniteAmmo) children.push(h('div', { class: 'muted small-text', text: 'Ammo: infinite' }));
+    // fuel
+    if (uDef && e.fuel !== undefined && uDef.fuel > 0) {
+      const k = e.fuel / uDef.fuel;
+      children.push(h('div', { class: 'row' },
+        h('span', { class: 'lbl', text: t('help.fuel') }),
+        bar(k, k < 0.15 ? '#ff3b30' : k <= uDef.retreatFuel ? '#e6a23c' : '#4fd0e0', `grow${k < 0.15 ? ' blink' : ''}`),
+        h('span', { class: 'num', text: `${Math.floor(e.fuel)}/${uDef.fuel}` })));
+    }
+
+    // ammo / storage
+    const isStore = !!bDef && bDef.storage > 0;
+    const cap = isStore ? bDef!.storage : def.ammoCapacity;
+    if (def.infiniteAmmo) children.push(h('div', { class: 'muted small-text', text: `${t('help.ammo')}: ${t('help.infinite')}` }));
     else if (cap > 0 || totalAmmo(e) > 0) {
       const tot = totalAmmo(e);
       const k = cap > 0 ? tot / cap : 0;
-      const low = !isFactory && k < this.sim.world.rules.resupplyThreshold;
+      const low = !isStore && k < world.rules.resupplyThreshold;
       children.push(h('div', { class: 'row' },
-        h('span', { class: 'lbl', text: isFactory ? 'Stock' : 'Ammo' }),
-        bar(k, k < 0.2 ? '#ff3b30' : low ? '#e6a23c' : '#e8d27a', `grow${k < 0.2 && !isFactory ? ' blink' : ''}`),
+        h('span', { class: 'lbl', text: isStore ? t('hud.stock') : t('help.ammo') }),
+        bar(k, k < 0.2 && !isStore ? '#ff3b30' : low ? '#e6a23c' : '#e8d27a', `grow${k < 0.2 && !isStore ? ' blink' : ''}`),
         h('span', { class: 'num', text: `${Math.floor(tot)}/${cap}` })));
       const types = Object.entries(e.ammo).filter(([, v]) => v > 0);
       if (types.length) {
         const list = h('div', { class: 'ammo-list' });
-        for (const [t, v] of types) {
-          const a = defs.ammoTypes.get(t);
-          list.append(h('span', { class: 'chip' }, h('span', { class: 'swatch round', style: `background:${a?.color ?? '#fc0'}` }), `${a?.name ?? t}: ${Math.floor(v)}`));
+        for (const [tid, v] of types) {
+          const a = defs.ammoTypes.get(tid);
+          list.append(h('span', { class: 'chip' }, h('span', { class: 'swatch round', style: `background:${a?.color ?? '#fc0'}` }), `${a ? locName(a) : tid}: ${Math.floor(v)}`));
         }
         children.push(list);
       }
@@ -394,30 +589,51 @@ export class Hud {
       for (const ws of e.weapons) {
         const wd = defs.weapons.get(ws.weaponId);
         const tgt = ws.targetId != null ? state.entities[ws.targetId] : undefined;
-        wl.append(h('div', { class: 'row small-text', title: wd ? `range ${wd.minRange ? wd.minRange + '–' : ''}${wd.range}, reload ${wd.reloadTime}s, acc ${wd.accuracy}\nammo: ${wd.ammoTypes.join(', ')}\ntargets: ${wd.targets.join(', ')}` : '' },
-          h('span', { class: 'grow', text: `⌖ ${wd?.name ?? ws.weaponId}` }),
-          h('span', { class: 'muted', text: `turret ${Math.round(((ws.angle % 360) + 360) % 360)}°` }),
-          h('span', { class: tgt ? 'tag warn' : 'tag', text: tgt ? `→ ${defOf(defs, tgt)?.name ?? '#' + tgt.id}` : 'idle' })));
+        const tip = wd ? [
+          `${t('help.range')}: ${wd.minRange ? wd.minRange + '–' : ''}${wd.range}`,
+          `${t('help.reload')}: ${wd.reloadTime} ${t('unit.s')}`,
+          `${t('help.accuracy')}: ${Math.round(wd.accuracy * 100)}%`,
+          `${t('help.ammo')}: ${wd.ammoTypes.map((a) => { const ad = defs.ammoTypes.get(a); return ad ? locName(ad) : a; }).join(', ')}`,
+          t('help.targets', { what: wd.targets.map((l) => t(`help.layer.${l}`)).join(', ') }),
+        ].join('\n') : '';
+        wl.append(h('div', { class: 'row small-text', title: tip },
+          h('span', { class: 'grow', text: `⌖ ${wd ? locName(wd) : ws.weaponId}` }),
+          h('span', { class: 'muted', text: t('hud.turret', { deg: Math.round(((ws.angle % 360) + 360) % 360) }) }),
+          h('span', { class: tgt ? 'tag warn' : 'tag', text: tgt ? `→ ${this.defName(tgt)}` : t('hud.idle') })));
       }
       children.push(wl);
     }
 
-    if (own && isFactory) {
-      const b = def as BuildingDef;
+    if (own && bDef?.kind === 'factory') {
       const sel = h('select');
-      const off = h('option', { text: 'Off' });
+      const off = h('option', { text: t('hud.off') });
       off.value = '';
       sel.append(off);
-      for (const a of b.produces) {
+      for (const a of bDef.produces) {
         const ad = defs.ammoTypes.get(a);
-        const o = h('option', { text: `${ad?.name ?? a} (${ad?.cost ?? 0}$/rd)` });
+        const o = h('option', { text: `${ad ? locName(ad) : a} (${ad?.cost ?? 0}$/${t('unit.rd')})` });
         o.value = a;
         sel.append(o);
       }
       sel.value = e.producing ?? '';
       sel.addEventListener('change', () => this.cb.issue({ type: 'setProduction', side: e.side, entityId: e.id, ammoTypeId: sel.value || null }));
-      children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'Produce' }), sel));
-      children.push(h('div', { class: 'muted small-text', text: `${b.productionRate} rd/s · trucks ${e.trucks?.length ?? 0}/${b.truckCount}` }));
+      children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.produce') }), sel));
+      children.push(h('div', { class: 'muted small-text', text: t('hud.factoryInfo', { rate: bDef.productionRate, n: e.trucks?.length ?? 0, max: bDef.truckCount }) }));
+    }
+
+    // launch units from this building
+    if (own && bDef && e.buildRemaining <= 0) {
+      const launch = world.units.filter((u) => u.requiresBuilding === bDef.id);
+      if (launch.length) {
+        const row = h('div', { class: 'upgrades' });
+        for (const u of launch) {
+          const unlocked = isDefUnlocked(defs, me, u);
+          row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${u.cost}$`, () => this.cb.issue({ type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id }), {
+            class: 'small', disabled: !unlocked || me.money < u.cost, title: unlocked ? '' : t('hud.lockedTip'),
+          }));
+        }
+        children.push(h('h4', { text: t('hud.launch') }), row);
+      }
     }
 
     // local upgrades
@@ -429,18 +645,18 @@ export class Hud {
         if (!u) continue;
         const has = e.upgrades.includes(uid);
         const reqOk = u.requires.every((q) => me.researched.includes(q) || e.upgrades.includes(q));
-        ul.append(btn(has ? `✓ ${u.name}` : `${u.name} · ${u.cost}$`, () => this.cb.issue({ type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }), {
+        ul.append(btn(has ? `✓ ${locName(u)}` : `${locName(u)} · ${u.cost}$`, () => this.cb.issue({ type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }), {
           class: `small${has ? ' owned' : ''}`,
           disabled: has || !reqOk || me.money < u.cost || e.buildRemaining > 0,
-          title: u.description + (reqOk ? '' : `\nRequires: ${u.requires.join(', ')}`),
+          title: locDesc(u) + (reqOk ? '' : `\n${t('hud.requires', { list: u.requires.map((q) => { const r = defs.upgrades.get(q); return r ? locName(r) : q; }).join(', ') })}`),
         }));
       }
-      children.push(h('h4', { text: 'Upgrades' }), ul);
+      children.push(h('h4', { text: t('hud.upgrades') }), ul);
     }
 
-    if (own && e.kind !== 'unit' && !(e.kind === 'building' && (def as BuildingDef).kind === 'hq')) {
-      const refund = Math.floor(def.cost * this.sim.world.rules.sellRefund);
-      children.push(h('div', { class: 'row end' }, btn(`Sell (+${refund}$)`, () => {
+    if (own && e.kind !== 'unit' && bDef?.kind !== 'hq') {
+      const refund = Math.floor(def.cost * world.rules.sellRefund);
+      children.push(h('div', { class: 'row end' }, btn(t('hud.sell', { n: refund }), () => {
         this.cb.issue({ type: 'sell', side: e.side, entityId: e.id });
         this.cb.select(null);
       }, { class: 'small danger' })));
@@ -459,15 +675,17 @@ export class Hud {
     // state.outcome is from the player side's point of view
     const winner: Side = o === 'won' ? 'player' : 'enemy';
     const side = this.side;
-    const cls = side ? (winner === side ? 'won' : 'lost') : 'won';
-    const title = side ? (winner === side ? 'Victory' : 'Defeat') : `${SIDE_NAME[winner]} wins`;
+    const won = side ? winner === side : true;
+    const cls = won ? 'won' : 'lost';
+    const title = side ? (won ? t('hud.victory') : t('hud.defeat')) : t('hud.wins', { side: sideName(winner) });
+    const next = side && won ? this.opts.next : undefined;
     this.banner.className = `banner ${cls}`;
     this.banner.replaceChildren(
       h('div', { class: 'banner-title', text: title }),
       h('div', { class: 'row center' },
-        !this.opts.net && btn('Restart', () => this.cb.restart()),
-        btn('Main menu', () => this.cb.exit(), { class: 'ghost' })),
+        next && btn(next.label, () => next.start(), { class: 'primary' }),
+        !this.opts.net && btn(t('hud.restart'), () => this.cb.restart()),
+        btn(t('hud.mainMenu'), () => this.cb.exit(), { class: 'ghost' })),
     );
   }
 }
-

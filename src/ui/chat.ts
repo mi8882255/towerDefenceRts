@@ -3,6 +3,7 @@
  * Collapsible (state remembered), keeps the last MAX_MESSAGES, shows an unread count when collapsed.
  */
 import type { ChatMessage } from '../ai/runner';
+import { t } from '../i18n';
 
 const MAX_MESSAGES = 50;
 const COLLAPSED_KEY = 'td.chatCollapsed';
@@ -28,11 +29,14 @@ export class ChatPanel {
   private toggleBtn: HTMLButtonElement;
   private collapsed: boolean;
   private unread = 0;
+  private titleEl: HTMLElement;
+  private input: HTMLInputElement | null = null;
 
-  constructor(parent: HTMLElement, private speaker = 'Enemy commander') {
+  constructor(parent: HTMLElement, private speakerName?: string) {
     this.root = el('div', 'chat panel');
     const head = el('div', 'chat-head');
-    head.append(el('span', 'chat-title', 'Chat'));
+    this.titleEl = el('span', 'chat-title', t('chat.title'));
+    head.append(this.titleEl);
     this.badge = el('span', 'chat-badge tag');
     this.unreadEl = el('span', 'chat-unread hidden');
     this.toggleBtn = el('button', 'small ghost chat-toggle');
@@ -54,7 +58,7 @@ export class ChatPanel {
     this.collapsed = c;
     this.root.classList.toggle('collapsed', c);
     this.toggleBtn.textContent = c ? '▴' : '▾';
-    this.toggleBtn.title = c ? 'Show chat' : 'Hide chat';
+    this.toggleBtn.title = c ? t('chat.show') : t('chat.hide');
     try { localStorage.setItem(COLLAPSED_KEY, c ? '1' : '0'); } catch { /* no storage */ }
     if (!c) {
       this.unread = 0;
@@ -75,7 +79,8 @@ export class ChatPanel {
     const input = el('input', 'chat-input');
     input.type = 'text';
     input.maxLength = 300;
-    input.placeholder = 'Message… (Enter)';
+    input.placeholder = t('chat.placeholder');
+    this.input = input;
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') {
@@ -97,7 +102,7 @@ export class ChatPanel {
   add(m: ChatMessage): void {
     const row = el('div', `chat-msg ${m.kind}`);
     row.append(el('span', 'chat-time', fmt(m.time)));
-    if (m.kind === 'ai') row.append(el('span', 'chat-who', `${m.who ?? this.speaker}:`));
+    if (m.kind === 'ai') row.append(el('span', 'chat-who', `${m.who ?? this.speakerName ?? t('chat.enemyCommander')}:`));
     row.append(el('span', 'chat-text', m.text));
     const atBottom = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 24;
     this.list.append(row);
@@ -108,6 +113,13 @@ export class ChatPanel {
       this.unreadEl.textContent = String(this.unread);
       this.unreadEl.classList.remove('hidden');
     }
+  }
+
+  /** Re-applies the panel's own texts in the current language (messages stay as they were). */
+  relocalize(): void {
+    this.titleEl.textContent = t('chat.title');
+    this.toggleBtn.title = this.collapsed ? t('chat.show') : t('chat.hide');
+    if (this.input) this.input.placeholder = t('chat.placeholder');
   }
 
   get size(): number {

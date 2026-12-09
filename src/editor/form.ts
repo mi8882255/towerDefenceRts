@@ -11,6 +11,7 @@ import {
   unionVariants, type JsonSchema, type Path,
 } from './json-schema';
 import { blankAt, idFieldCollection, refOptions, renameRefs, type Collection, type CollectionItem } from './refs';
+import { t } from '../i18n';
 
 export interface EditOpts {
   /** Undo coalescing key (typing in one field = one undo step). */
@@ -110,7 +111,7 @@ export function renderNode(host: FormHost, schema: JsonSchema, path: Path, opts:
   // reset / remove for optional fields that are set
   if (!opts.required && present && typeof key === 'string') {
     const hasDefault = s.default !== undefined;
-    const r = btn('↺', hasDefault ? `Reset to default (${JSON.stringify(s.default)})` : 'Remove (unset)',
+    const r = btn('↺', hasDefault ? t('ed.form.resetDefault', { v: JSON.stringify(s.default) }) : t('ed.form.unset'),
       () => host.set(path, undefined, { structural: true }), 'small ghost de-reset');
     (head ?? row).append(r);
   }
@@ -278,7 +279,7 @@ function enumSelect(host: FormHost, s: JsonSchema, path: Path, value: unknown, i
 function refSelect(host: FormHost, path: Path, value: string | undefined, opts: CollectionItem[], allowNone: boolean, isDefault: boolean): HTMLElement {
   const sel = el('select', 'de-select de-ref');
   if (allowNone || value === undefined) {
-    const o = el('option', '', '(none)');
+    const o = el('option', '', t('ed.form.none'));
     o.value = '';
     sel.append(o);
   }
@@ -288,11 +289,11 @@ function refSelect(host: FormHost, path: Path, value: string | undefined, opts: 
     sel.append(o);
   }
   if (value !== undefined && value !== '' && !opts.some((o) => o.id === value)) {
-    const o = el('option', 'de-unknown', `${value} (unknown)`);
+    const o = el('option', 'de-unknown', t('ed.form.unknown', { v: value }));
     o.value = value;
     sel.append(o);
     sel.classList.add('de-unknown');
-    sel.title = `Unknown id '${value}'`;
+    sel.title = t('ed.form.unknownId', { id: value });
   }
   sel.value = value ?? '';
   if (isDefault) sel.classList.add('de-default-val');
@@ -325,8 +326,8 @@ function idControl(host: FormHost, path: Path, value: unknown, coll: Collection)
   cb.type = 'checkbox';
   cb.checked = host.renameRefs;
   cb.addEventListener('change', () => { host.renameRefs = cb.checked; });
-  lab.title = 'When the id changes, rewrite every reference to it across the world';
-  lab.append(cb, ' update references');
+  lab.title = t('ed.form.renameRefsHint');
+  lab.append(cb, ` ${t('ed.form.renameRefs')}`);
   wrap.append(input, lab);
   return wrap;
 }
@@ -352,7 +353,7 @@ function nullableControl(host: FormHost, outer: JsonSchema, inner: JsonSchema, p
   cb.type = 'checkbox';
   cb.checked = value === null;
   tag(cb, path, 'null');
-  lab.append(cb, ' none');
+  lab.append(cb, ` ${t('ed.form.null')}`);
   lab.title = 'null';
   cb.addEventListener('change', () => {
     const v = cb.checked ? null : (outer.default != null ? outer.default : blankFromSchema(inner, path));
@@ -376,7 +377,7 @@ function unionControl(host: FormHost, s: JsonSchema, disc: string, path: Path, v
     sel.append(o);
   }
   if (!variant) {
-    const o = el('option', 'de-unknown', `${cur ?? '—'} (unknown)`);
+    const o = el('option', 'de-unknown', t('ed.form.unknown', { v: String(cur ?? '—') }));
     o.value = '';
     sel.append(o);
   }
@@ -421,11 +422,11 @@ function chipList(host: FormHost, s: JsonSchema, items: JsonSchema, path: Path, 
     const chip = el('span', 'de-chip');
     tag(chip, [...path, i]);
     const ref = opts?.find((o) => o.id === v);
-    if (opts && !ref) { chip.classList.add('de-unknown'); chip.title = `Unknown id '${String(v)}'`; }
+    if (opts && !ref) { chip.classList.add('de-unknown'); chip.title = t('ed.form.unknownId', { id: String(v) }); }
     else if (ref?.name && ref.name !== ref.id) chip.title = ref.name;
-    if (i > 0) chip.append(btn('‹', 'Move earlier', () => { const n = [...arr]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); }, 'de-chip-btn'));
+    if (i > 0) chip.append(btn('‹', t('ed.form.moveEarlier'), () => { const n = [...arr]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); }, 'de-chip-btn'));
     chip.append(el('span', '', String(v)));
-    chip.append(btn('×', 'Remove', () => write(arr.filter((_, j) => j !== i)), 'de-chip-btn'));
+    chip.append(btn('×', t('ed.form.remove'), () => write(arr.filter((_, j) => j !== i)), 'de-chip-btn'));
     box.append(chip);
   });
   const choices: string[] | null = opts ? opts.map((o) => o.id) : items.enum ? items.enum.map(String) : null;
@@ -433,7 +434,7 @@ function chipList(host: FormHost, s: JsonSchema, items: JsonSchema, path: Path, 
     const avail = choices.filter((c) => !arr.includes(c));
     if (avail.length) {
       const sel = el('select', 'de-select de-add');
-      sel.append(el('option', '', '+ add…'));
+      sel.append(el('option', '', t('ed.form.addSelect')));
       sel.options[0].value = '';
       for (const c of avail) {
         const it = opts?.find((o) => o.id === c);
@@ -447,9 +448,9 @@ function chipList(host: FormHost, s: JsonSchema, items: JsonSchema, path: Path, 
     }
   } else {
     const inp = el('input', 'de-input de-chip-input');
-    inp.placeholder = '+ add, Enter';
-    const t = schemaType(items);
-    inp.type = t === 'number' || t === 'integer' ? 'number' : 'text';
+    inp.placeholder = t('ed.form.addEnter');
+    const it = schemaType(items);
+    inp.type = it === 'number' || it === 'integer' ? 'number' : 'text';
     tag(inp, path, 'add');
     inp.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || inp.value === '') return;
@@ -457,7 +458,7 @@ function chipList(host: FormHost, s: JsonSchema, items: JsonSchema, path: Path, 
     });
     box.append(inp);
   }
-  if (s.minItems && arr.length < s.minItems) box.append(el('span', 'de-hint-err', `needs ≥ ${s.minItems}`));
+  if (s.minItems && arr.length < s.minItems) box.append(el('span', 'de-hint-err', t('ed.form.needsMin', { n: s.minItems })));
   box.classList.add('de-block-inline');
   return box;
 }
@@ -480,10 +481,10 @@ function objectArray(host: FormHost, s: JsonSchema, items: JsonSchema, path: Pat
     head.append(el('span', 'de-card-idx', `#${i + 1}`), el('span', 'de-card-sum', itemSummary(v)));
     const tools = el('span', 'de-card-tools');
     tools.append(
-      btn('↑', 'Move up', () => { const n = [...arr]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); }, 'small ghost'),
-      btn('↓', 'Move down', () => { const n = [...arr]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; write(n); }, 'small ghost'),
-      btn('⧉', 'Duplicate', () => { const n = [...arr]; n.splice(i + 1, 0, structuredClone(v)); write(n); }, 'small ghost'),
-      btn('✕', 'Delete', () => write(arr.filter((_, j) => j !== i)), 'small ghost danger'),
+      btn('↑', t('ed.form.moveUp'), () => { const n = [...arr]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); }, 'small ghost'),
+      btn('↓', t('ed.form.moveDown'), () => { const n = [...arr]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; write(n); }, 'small ghost'),
+      btn('⧉', t('ed.form.duplicate'), () => { const n = [...arr]; n.splice(i + 1, 0, structuredClone(v)); write(n); }, 'small ghost'),
+      btn('✕', t('ed.form.delete'), () => write(arr.filter((_, j) => j !== i)), 'small ghost danger'),
     );
     (tools.children[0] as HTMLButtonElement).disabled = i === 0;
     (tools.children[1] as HTMLButtonElement).disabled = i === arr.length - 1;
@@ -492,13 +493,13 @@ function objectArray(host: FormHost, s: JsonSchema, items: JsonSchema, path: Pat
     card.append(renderNode(host, items, [...path, i], { compact: true, required: true, fallback: v }));
     box.append(card);
   });
-  const add = btn('+ Add', 'Add item', () => {
+  const add = btn(t('ed.form.add'), t('ed.form.addItem'), () => {
     const blank = blankAt(host.world(), [...path, arr.length], items);
     write([...arr, blank]);
   }, 'small');
   tag(add, path, 'add');
   box.append(add);
-  if (s.minItems && arr.length < s.minItems) box.append(el('span', 'de-hint-err', ` needs ≥ ${s.minItems}`));
+  if (s.minItems && arr.length < s.minItems) box.append(el('span', 'de-hint-err', ` ${t('ed.form.needsMin', { n: s.minItems })}`));
   return box;
 }
 
@@ -526,7 +527,7 @@ function recordControl(host: FormHost, valSchema: JsonSchema, path: Path, value:
         sel.append(op);
       }
       if (!keyOpts.some((o) => o.id === k)) {
-        const op = el('option', 'de-unknown', `${k} (unknown)`);
+        const op = el('option', 'de-unknown', t('ed.form.unknown', { v: k }));
         op.value = k;
         sel.append(op);
         sel.classList.add('de-unknown');
@@ -543,7 +544,7 @@ function recordControl(host: FormHost, valSchema: JsonSchema, path: Path, value:
     tag(keyEl, [...path, k], 'key');
     row.append(keyEl);
     row.append(renderNode(host, valSchema, [...path, k], { compact: true, required: true, fallback: v }));
-    row.append(btn('✕', 'Remove entry', () => write(Object.fromEntries(entries.filter(([kk]) => kk !== k))), 'small ghost danger'));
+    row.append(btn('✕', t('ed.form.removeEntry'), () => write(Object.fromEntries(entries.filter(([kk]) => kk !== k))), 'small ghost danger'));
     box.append(row);
   }
   const blankVal = () => (valSchema.default !== undefined ? valSchema.default
@@ -552,7 +553,7 @@ function recordControl(host: FormHost, valSchema: JsonSchema, path: Path, value:
     const avail = keyOpts.filter((o) => !(o.id in rec));
     if (avail.length) {
       const sel = el('select', 'de-select de-add');
-      sel.append(el('option', '', '+ add…'));
+      sel.append(el('option', '', t('ed.form.addSelect')));
       sel.options[0].value = '';
       for (const o of avail) { const op = el('option', '', optLabel(o)); op.value = o.id; sel.append(op); }
       tag(sel, path, 'add');
@@ -561,14 +562,14 @@ function recordControl(host: FormHost, valSchema: JsonSchema, path: Path, value:
     }
   } else {
     const inp = el('input', 'de-input de-text');
-    inp.placeholder = '+ key, Enter';
+    inp.placeholder = t('ed.form.addKey');
     tag(inp, path, 'add');
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && inp.value && !(inp.value in rec)) write({ ...rec, [inp.value]: blankVal() });
     });
     box.append(inp);
   }
-  if (!entries.length) box.prepend(el('span', 'muted small-text', 'empty '));
+  if (!entries.length) box.prepend(el('span', 'muted small-text', `${t('ed.form.empty')} `));
   return box;
 }
 
@@ -578,7 +579,7 @@ function recordControl(host: FormHost, valSchema: JsonSchema, path: Path, value:
 export function renderForm(host: FormHost, path: Path): HTMLElement {
   const s = schemaAt(host.root, path, host.world());
   const box = el('div', 'de-form-body');
-  if (!s) { box.append(el('div', 'de-hint-err', `No schema for ${fmtPath(path)}`)); return box; }
+  if (!s) { box.append(el('div', 'de-hint-err', t('ed.form.noSchema', { path: fmtPath(path) }))); return box; }
   box.append(renderNode(host, s, path, { compact: true, required: true }));
   return box;
 }

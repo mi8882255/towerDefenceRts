@@ -7,6 +7,7 @@ import { Camera } from '../render/camera';
 import { SIDE_COLOR } from '../render/renderer';
 import type { EditorStore } from './store';
 import { parsePath } from './json-schema';
+import { t as tr, tOr } from '../i18n';
 
 type RawMap = WorldInput['map'];
 type RawTerrain = WorldInput['terrainTypes'][number];
@@ -18,16 +19,24 @@ export interface MapEditorOptions {
   notify?: (text: string, kind?: 'info' | 'warn') => void;
 }
 
-const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
-  { id: 'brush', label: 'Brush', key: 'b', hint: 'LMB paint · [ ] brush size' },
-  { id: 'fill', label: 'Fill', key: 'f', hint: 'LMB flood-fill connected tiles' },
-  { id: 'rect', label: 'Rect', key: 'r', hint: 'LMB drag to fill a rectangle' },
-  { id: 'road', label: 'Road', key: 'l', hint: 'LMB start, LMB end → L-shaped road · Esc cancel' },
-  { id: 'structure', label: 'Structure', key: 's', hint: 'LMB place · RMB remove' },
-  { id: 'spawn', label: 'Spawn', key: 'p', hint: 'LMB add / select / drag to move · RMB delete' },
-  { id: 'zone', label: 'Build zone', key: 'z', hint: 'LMB drag new zone · click to select · RMB delete' },
-  { id: 'erase', label: 'Eraser', key: 'e', hint: 'LMB/RMB remove structure, spawn or zone under cursor' },
+/** Tools and their hotkeys; labels / hints are `ed.map.tool.<id>` / `ed.map.tool.<id>Hint`. */
+const TOOLS: { id: Tool; key: string }[] = [
+  { id: 'brush', key: 'b' },
+  { id: 'fill', key: 'f' },
+  { id: 'rect', key: 'r' },
+  { id: 'road', key: 'l' },
+  { id: 'structure', key: 's' },
+  { id: 'spawn', key: 'p' },
+  { id: 'zone', key: 'z' },
+  { id: 'erase', key: 'e' },
 ];
+const toolLabel = (id: Tool) => tr(`ed.map.tool.${id}`);
+const toolHint = (id: Tool) => tr(`ed.map.tool.${id}Hint`);
+/** Display label of a side value ('player' / 'enemy'); unknown values are shown as-is. */
+const sideLabel = (s: unknown) => tOr(`ed.side.${String(s)}`, String(s));
+
+/** Tool settings kept across re-mounts (e.g. the editor is re-mounted on a language change). */
+const toolState: { tool: Tool; brushSize: number; side: Side } = { tool: 'brush', brushSize: 1, side: 'player' };
 
 const KIND_LABEL: Record<string, string> = { hq: 'HQ', factory: 'F', depot: 'D', barracks: 'B', airfield: 'A', lab: 'L' };
 const ZONE_FILL: Record<Side, string> = { player: 'rgba(79,155,255,0.16)', enemy: 'rgba(255,90,79,0.16)' };
@@ -63,28 +72,28 @@ export function resizeMap(m: RawMap, w: number, hgt: number, fill: string, fp: (
   m.height = hgt;
   const sBefore = (m.structures ?? []).length;
   m.structures = (m.structures ?? []).filter((s) => { const f = fp(s.defId); return s.x + f.w <= w && s.y + f.h <= hgt; });
-  if (m.structures.length < sBefore) notes.push(`${sBefore - m.structures.length} structure(s)`);
+  if (m.structures.length < sBefore) notes.push(tr('ed.map.drop.structures', { n: sBefore - m.structures.length }));
   const pBefore = m.spawns.length;
   m.spawns = m.spawns.filter((s) => s.x < w && s.y < hgt);
-  if (m.spawns.length < pBefore) notes.push(`${pBefore - m.spawns.length} spawn(s)`);
+  if (m.spawns.length < pBefore) notes.push(tr('ed.map.drop.spawns', { n: pBefore - m.spawns.length }));
   const zBefore = (m.buildZones ?? []).length;
   m.buildZones = (m.buildZones ?? []).filter((z) => z.rect.x < w && z.rect.y < hgt);
   for (const z of m.buildZones) {
     z.rect.w = Math.min(z.rect.w, w - z.rect.x);
     z.rect.h = Math.min(z.rect.h, hgt - z.rect.y);
   }
-  if (m.buildZones.length < zBefore) notes.push(`${zBefore - m.buildZones.length} build zone(s)`);
+  if (m.buildZones.length < zBefore) notes.push(tr('ed.map.drop.zones', { n: zBefore - m.buildZones.length }));
   return notes;
 }
 
 export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapEditorOptions = {}): () => void {
   // ---------------------------------------------------------------- state
-  let tool: Tool = 'brush';
+  let tool: Tool = toolState.tool;
   let terrainChar = '';
   let roadChar = '';
-  let brushSize = 1;
+  let brushSize = toolState.brushSize;
   let structDef = '';
-  let side: Side = 'player';
+  let side: Side = toolState.side;
   let selectedSpawn: number | null = null;
   let selectedZone: number | null = null;
   let hover: Tile | null = null;
@@ -273,7 +282,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     if (nw === m.width && nh === m.height && m.rows.length === nh) return;
     let notes: string[] = [];
     store.update('map', (w) => { notes = resizeMap(w.map, nw, nh, fill, fp); });
-    if (notes.length) opts.notify?.(`Resize dropped out-of-bounds ${notes.join(', ')}`, 'warn');
+    if (notes.length) opts.notify?.(tr('ed.map.resizeDropped', { list: notes.join(', ') }), 'warn');
     fitted = false;
   }
 
@@ -287,7 +296,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
   const wrap = h('div', 'me-canvas-wrap');
   const canvas = h('canvas', 'me-canvas');
   const status = h('div', 'me-status');
-  const fitBtn = h('button', 'small me-fit', 'Fit');
+  const fitBtn = h('button', 'small me-fit', tr('ed.map.fit'));
   fitBtn.addEventListener('click', () => { fitted = false; dirty = true; });
   wrap.append(canvas, status, fitBtn);
   root.append(toolbar, wrap);
@@ -295,14 +304,15 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
 
   const toolButtons = new Map<Tool, HTMLButtonElement>();
   for (const t of TOOLS) {
-    const b = h('button', '', t.label);
-    b.title = `${t.label} (${t.key.toUpperCase()}) — ${t.hint}`;
+    const b = h('button', '', toolLabel(t.id));
+    b.title = `${toolLabel(t.id)} (${t.key.toUpperCase()}) — ${toolHint(t.id)}`;
     b.addEventListener('click', () => setTool(t.id));
     toolButtons.set(t.id, b);
     toolGrid.append(b);
   }
   function setTool(t: Tool): void {
     tool = t;
+    toolState.tool = t;
     roadStart = null;
     drag = null;
     for (const [id, b] of toolButtons) b.classList.toggle('active', id === t);
@@ -320,11 +330,11 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     const row = h('div', 'row');
     for (const s of ['player', 'enemy'] as Side[]) {
       const b = h('button', `small ${side === s ? 'active' : ''}`);
-      b.append(h('span', `side-dot ${s}`), document.createTextNode(` ${s}`));
-      b.addEventListener('click', () => { side = s; renderOptions(); dirty = true; });
+      b.append(h('span', `side-dot ${s}`), document.createTextNode(` ${sideLabel(s)}`));
+      b.addEventListener('click', () => { side = s; toolState.side = s; renderOptions(); dirty = true; });
       row.append(b);
     }
-    parent.append(h('div', 'muted small-text', 'Side'), row);
+    parent.append(h('div', 'muted small-text', tr('ed.map.side')), row);
   }
   function terrainPalette(parent: HTMLElement, list: RawTerrain[], current: string, pick: (c: string) => void): void {
     const pal = h('div', 'me-palette');
@@ -333,11 +343,11 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
       const sw = h('span', 'swatch');
       sw.style.background = t.color;
       b.append(sw, h('span', 'grow', t.name || t.id), h('span', 'muted small-text', t.char));
-      b.title = `${t.id}${t.isRoad ? ' · road' : ''}${t.buildable === false ? ' · not buildable' : ''}${t.groundCost === null ? ' · impassable' : ''}`;
+      b.title = `${t.id}${t.isRoad ? ` · ${tr('ed.map.tagRoad')}` : ''}${t.buildable === false ? ` · ${tr('ed.map.tagNotBuildable')}` : ''}${t.groundCost === null ? ` · ${tr('ed.map.tagImpassable')}` : ''}`;
       b.addEventListener('click', () => pick(t.char));
       pal.append(b);
     }
-    if (!list.length) pal.append(h('div', 'muted small-text', 'No terrain types defined.'));
+    if (!list.length) pal.append(h('div', 'muted small-text', tr('ed.map.noTerrain')));
     parent.append(pal);
   }
 
@@ -345,33 +355,33 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     ensureSelections();
     optsEl.replaceChildren();
     const m = getMap();
-    const hint = TOOLS.find((t) => t.id === tool)!.hint;
+    const hint = toolHint(tool);
     if (!m) {
-      optsEl.append(h('div', 'menu-error', 'world.map is missing or malformed (needs width, height, rows[]). Fix it in the JSON or start a New world.'));
+      optsEl.append(h('div', 'menu-error', tr('ed.map.noMap')));
       renderSize();
       return;
     }
     if (tool === 'brush' || tool === 'fill' || tool === 'rect') {
-      const s = section('Terrain');
+      const s = section(tr('ed.map.sec.terrain'));
       terrainPalette(s, terrains(), terrainChar, (c) => { terrainChar = c; renderOptions(); });
       if (tool === 'brush') {
         const row = h('div', 'row');
-        row.append(h('span', 'muted small-text', 'Size'));
+        row.append(h('span', 'muted small-text', tr('ed.map.brushSize')));
         for (const n of [1, 3, 5]) {
           const b = h('button', `small ${brushSize === n ? 'active' : ''}`, String(n));
-          b.addEventListener('click', () => { brushSize = n; renderOptions(); dirty = true; });
+          b.addEventListener('click', () => { brushSize = n; toolState.brushSize = n; renderOptions(); dirty = true; });
           row.append(b);
         }
         s.append(row);
       }
     } else if (tool === 'road') {
-      const s = section('Road terrain');
+      const s = section(tr('ed.map.sec.road'));
       const roads = terrains().filter((t) => t.isRoad);
       terrainPalette(s, roads, roadChar, (c) => { roadChar = c; renderOptions(); });
-      if (!roads.length) s.append(h('div', 'muted small-text', 'Define a terrain type with isRoad = true first.'));
-      if (roadStart) s.append(h('div', 'muted small-text', `Start: ${roadStart.x}, ${roadStart.y} — click the end tile (Esc cancels)`));
+      if (!roads.length) s.append(h('div', 'muted small-text', tr('ed.map.needRoad')));
+      if (roadStart) s.append(h('div', 'muted small-text', tr('ed.map.roadStart', { x: roadStart.x, y: roadStart.y })));
     } else if (tool === 'structure') {
-      const s = section('Structure');
+      const s = section(tr('ed.map.sec.structure'));
       const list = h('div', 'me-palette');
       const add = (id: string, name: string, color: string | undefined, size: string, group: string) => {
         const b = h('button', `me-swatch-btn ${id === structDef ? 'active' : ''}`);
@@ -382,15 +392,15 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
         b.addEventListener('click', () => { structDef = id; renderOptions(); dirty = true; });
         list.append(b);
       };
-      for (const t of towers()) add(t.id, t.name, t.color, '1×1', 'tower');
-      for (const b of buildings()) add(b.id, b.name, b.color, `${b.w ?? 2}×${b.h ?? 2}`, `building (${b.kind})`);
-      if (!towers().length && !buildings().length) list.append(h('div', 'muted small-text', 'No towers or buildings defined.'));
+      for (const t of towers()) add(t.id, t.name, t.color, '1×1', tr('ed.map.groupTower'));
+      for (const b of buildings()) add(b.id, b.name, b.color, `${b.w ?? 2}×${b.h ?? 2}`, tr('ed.map.groupBuilding', { kind: String(b.kind) }));
+      if (!towers().length && !buildings().length) list.append(h('div', 'muted small-text', tr('ed.map.noStructDefs')));
       s.append(list);
       sidePicker(s);
       const ss = m.structures ?? [];
-      s.append(h('div', 'muted small-text', `${ss.length} placed structure(s)`));
+      s.append(h('div', 'muted small-text', tr('ed.map.placed', { n: ss.length })));
     } else if (tool === 'spawn') {
-      const s = section('Spawn points');
+      const s = section(tr('ed.map.sec.spawns'));
       sidePicker(s);
       const list = h('div', 'me-list');
       m.spawns.forEach((sp, i) => {
@@ -399,12 +409,12 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
         row.addEventListener('click', () => { selectedSpawn = i; renderOptions(); dirty = true; });
         list.append(row);
       });
-      if (!m.spawns.length) list.append(h('div', 'muted small-text', 'No spawns. Click the map to add one.'));
+      if (!m.spawns.length) list.append(h('div', 'muted small-text', tr('ed.map.noSpawns')));
       s.append(list);
       const sp = selectedSpawn !== null ? m.spawns[selectedSpawn] : undefined;
       if (sp) {
         const ed = h('div', 'me-section');
-        ed.append(h('h3', '', 'Selected spawn'));
+        ed.append(h('h3', '', tr('ed.map.sec.selSpawn')));
         const idRow = h('div', 'row');
         const idIn = h('input', 'me-input');
         idIn.value = sp.id;
@@ -412,19 +422,19 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
         idRow.append(h('span', 'lbl', 'id'), idIn);
         const sideRow = h('div', 'row');
         const sel = h('select');
-        for (const v of ['player', 'enemy']) { const o = h('option', '', v); o.value = v; sel.append(o); }
+        for (const v of ['player', 'enemy']) { const o = h('option', '', sideLabel(v)); o.value = v; sel.append(o); }
         sel.value = sp.side;
         sel.addEventListener('change', () => { const i = selectedSpawn!; store.update('map', (w) => { w.map.spawns[i].side = sel.value as Side; }); });
-        sideRow.append(h('span', 'lbl', 'side'), sel);
-        const del = h('button', 'small danger', 'Delete spawn');
+        sideRow.append(h('span', 'lbl', tr('ed.map.lblSide')), sel);
+        const del = h('button', 'small danger', tr('ed.map.deleteSpawn'));
         del.addEventListener('click', () => removeSpawn(selectedSpawn!));
         ed.append(idRow, sideRow, del);
         s.append(ed);
       }
     } else if (tool === 'zone') {
-      const s = section('Build zones');
+      const s = section(tr('ed.map.sec.zones'));
       sidePicker(s);
-      s.append(h('div', 'muted small-text', 'Empty list for a side = it may build anywhere buildable.'));
+      s.append(h('div', 'muted small-text', tr('ed.map.zonesHint')));
       const list = h('div', 'me-list');
       (m.buildZones ?? []).forEach((z, i) => {
         const row = h('div', `row me-item ${i === selectedZone ? 'sel' : ''}`);
@@ -436,7 +446,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
       });
       s.append(list);
     } else if (tool === 'erase') {
-      section('Eraser').append(h('div', 'muted small-text', 'Click a structure, spawn or build zone to delete it.'));
+      section(toolLabel('erase')).append(h('div', 'muted small-text', tr('ed.map.eraserHint')));
     }
     optsEl.append(h('div', 'muted small-text me-hint', hint));
     renderSize();
@@ -445,7 +455,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
   function renderSize(): void {
     sizeEl.replaceChildren();
     const m = getMap();
-    sizeEl.append(h('h3', '', 'Map size'));
+    sizeEl.append(h('h3', '', tr('ed.map.sec.size')));
     const wIn = h('input', 'me-input me-num');
     const hIn = h('input', 'me-input me-num');
     for (const i of [wIn, hIn]) { i.type = 'number'; i.min = '8'; i.max = '512'; }
@@ -453,12 +463,12 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     hIn.value = String(m?.height ?? 24);
     const fill = h('select');
     for (const t of terrains()) { const o = h('option', '', t.name || t.id); o.value = t.char; fill.append(o); }
-    const apply = h('button', 'small', 'Apply');
+    const apply = h('button', 'small', tr('ed.map.apply'));
     apply.addEventListener('click', () => doResize(+wIn.value, +hIn.value, fill.value || '.'));
     const r1 = h('div', 'row');
     r1.append(wIn, h('span', 'muted', '×'), hIn, apply);
     const r2 = h('div', 'row');
-    r2.append(h('span', 'muted small-text', 'pad with'), fill);
+    r2.append(h('span', 'muted small-text', tr('ed.map.padWith')), fill);
     sizeEl.append(r1, r2);
     apply.disabled = !m;
   }
@@ -508,7 +518,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
         if (pl?.valid) {
           const s = { defId: structDef, side, x: pl.x, y: pl.y };
           store.update('map', (w) => { (w.map.structures ??= []).push(s); });
-        } else if (pl) opts.notify?.('Cannot place here: out of bounds or overlapping', 'warn');
+        } else if (pl) opts.notify?.(tr('ed.map.cannotPlace'), 'warn');
         break;
       }
       case 'spawn': {
@@ -605,6 +615,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
       const sizes = [1, 3, 5];
       const i = Math.max(0, Math.min(2, sizes.indexOf(brushSize) + (e.key === ']' ? 1 : -1)));
       brushSize = sizes[i];
+      toolState.brushSize = brushSize;
       renderOptions(); dirty = true;
       return;
     }
@@ -620,17 +631,17 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
 
   function updateStatus(): void {
     const m = getMap();
-    if (!hover || !m) { status.textContent = m ? `${m.width}×${m.height}` : 'no map'; return; }
+    if (!hover || !m) { status.textContent = m ? `${m.width}×${m.height}` : tr('ed.map.status.noMap'); return; }
     const parts = [`${hover.x}, ${hover.y}`];
     if (inMap(m, hover.x, hover.y)) {
       const ch = m.rows[hover.y]?.[hover.x];
       const t = ch !== undefined ? terrainByChar().get(ch) : undefined;
-      parts.push(t ? `${t.name || t.id} '${ch}'` : `unknown terrain '${ch ?? ''}'`);
+      parts.push(t ? `${t.name || t.id} '${ch}'` : tr('ed.map.status.unknownTerrain', { ch: ch ?? '' }));
       const si = structureAt(hover.x, hover.y);
-      if (si >= 0) { const s = m.structures![si]; parts.push(`${s.side} ${s.defId}`); }
+      if (si >= 0) { const s = m.structures![si]; parts.push(`${s.defId} (${sideLabel(s.side)})`); }
       const zi = zoneAt(hover.x, hover.y);
-      if (zi >= 0) parts.push(`${m.buildZones![zi].side} build zone`);
-    } else parts.push('outside map');
+      if (zi >= 0) parts.push(tr('ed.map.status.zone', { side: sideLabel(m.buildZones![zi].side) }));
+    } else parts.push(tr('ed.map.status.outside'));
     status.textContent = parts.join(' · ');
   }
 
@@ -699,7 +710,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     if (!m) {
       ctx.fillStyle = '#8a93a3';
       ctx.font = '14px system-ui';
-      ctx.fillText('No valid map to display', 20, 30);
+      ctx.fillText(tr('ed.map.noValidMap'), 20, 30);
       return;
     }
     if (!fitted && cam.viewW > 1) { cam.fit(m.width, m.height); fitted = true; }
@@ -919,7 +930,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
 
   const unsubFocus = store.onFocus(focusPath);
 
-  setTool('brush');
+  setTool(tool);
   resize();
   updateStatus();
 

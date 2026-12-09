@@ -7,6 +7,7 @@ import { RelayClient, loadLastServer, saveLastServer, type StartMsg } from '../n
 import { defaultRelayUrl, normalizeRelayUrl, type GameSetup, type WavesOption } from '../net/protocol';
 import { parseWorld } from './sim-factory';
 import type { NetGameOptions } from './game';
+import { t } from '../i18n';
 
 export interface NetDialogOptions {
   /** world the host offers */
@@ -43,10 +44,10 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
   const fallback = defaultRelayUrl();
   const server = el('input');
   server.value = loadLastServer() || fallback;
-  server.placeholder = fallback || 'host:port, e.g. 192.168.1.10:8080';
+  server.placeholder = fallback || t('netd.serverPlaceholder');
   const code = el('input', 'net-code-input');
   code.maxLength = 8;
-  code.placeholder = 'CODE';
+  code.placeholder = t('netd.codePlaceholder');
   const status = el('div', 'set-status');
   const codeView = el('div', 'net-code hidden');
 
@@ -70,18 +71,18 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
 
   const connect = async (): Promise<RelayClient> => {
     const url = normalizeRelayUrl(server.value) || fallback;
-    if (!url) throw new Error('enter the server address (host:port)');
+    if (!url) throw new Error(t('netd.enterServer'));
     if (server.value.trim()) saveLastServer(server.value.trim());
-    setStatus(`Connecting to ${url}…`);
+    setStatus(t('netd.connecting', { url }));
     const c = await RelayClient.connect(url);
-    c.onClose = () => { if (!closed) setStatus('Connection closed by the server.', 'bad'); };
+    c.onClose = () => { if (!closed) setStatus(t('netd.closed'), 'bad'); };
     return c;
   };
 
   const begin = (c: RelayClient, start: StartMsg) => {
     const r = worldFromSetup(start.setup);
     if (!r.world) {
-      setStatus(`The host's world is invalid: ${r.errors.slice(0, 3).join('; ')}`, 'bad');
+      setStatus(t('netd.invalidWorld', { errors: r.errors.slice(0, 3).join('; ') }), 'bad');
       c.close();
       return;
     }
@@ -108,7 +109,7 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
     }
   };
 
-  const hostBtn = el('button', 'primary', 'Host game');
+  const hostBtn = el('button', 'primary', t('netd.host'));
   hostBtn.addEventListener('click', run(async () => {
     const c = client = await connect();
     const setup: GameSetup = {
@@ -120,37 +121,37 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
     const room = await c.host(setup);
     codeView.textContent = room;
     codeView.classList.remove('hidden');
-    setStatus('Room created. Tell your opponent this code; waiting for them to join…', 'good');
+    setStatus(t('netd.roomCreated'), 'good');
     const start = await started;
     if (!closed) begin(c, start);
   }));
 
-  const joinBtn = el('button', '', 'Join');
+  const joinBtn = el('button', '', t('netd.join'));
   joinBtn.addEventListener('click', run(async () => {
-    if (!code.value.trim()) throw new Error('enter the room code');
+    if (!code.value.trim()) throw new Error(t('netd.enterCode'));
     const c = client = await connect();
-    setStatus(`Joining room ${code.value.trim().toUpperCase()}…`);
+    setStatus(t('netd.joining', { code: code.value.trim().toUpperCase() }));
     const start = await c.join(code.value);
     if (!closed) begin(c, start);
   }));
   code.addEventListener('keydown', (e) => { if (e.key === 'Enter') joinBtn.click(); });
 
-  const cancelBtn = el('button', 'ghost', 'Cancel');
+  const cancelBtn = el('button', 'ghost', t('ui.cancel'));
   cancelBtn.addEventListener('click', cancel);
 
   const hostRow = el('div', 'set-inline');
-  hostRow.append(el('span', 'set-hint', `Host plays Blue (player) with: ${opts.worldLabel}, waves ${opts.waves === 'off' ? 'off' : 'on'}.`), hostBtn);
+  hostRow.append(el('span', 'set-hint', t(opts.waves === 'off' ? 'netd.hostInfoNoWaves' : 'netd.hostInfo', { world: opts.worldLabel })), hostBtn);
   const joinRow = el('div', 'set-inline');
-  joinRow.append(el('span', 'set-label', 'Room code'), code, joinBtn);
+  joinRow.append(el('span', 'set-label', t('netd.roomCode')), code, joinBtn);
 
   const buttons = el('div', 'set-buttons');
   buttons.append(status, cancelBtn);
 
   box.append(
-    el('h2', '', 'Network game'),
-    field('Server', server, fallback
-      ? `Default: this page's server (${fallback}). Players on the LAN open the same address.`
-      : 'Address of a machine running "npm run serve" or "npm run dev -- --host" (host:port).'),
+    el('h2', '', t('netd.title')),
+    field(t('netd.server'), server, fallback
+      ? t('netd.serverDefault', { url: fallback })
+      : t('netd.serverHint')),
     hostRow, codeView, joinRow, buttons,
   );
   overlay.addEventListener('keydown', (e) => {

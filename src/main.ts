@@ -9,18 +9,47 @@ import { getDefaultWorld, parseWorld } from './ui/sim-factory';
 import { mountEditor, type EditorHandle } from './editor/editor';
 import { AUTOSAVE_SLOT, loadSlot, template } from './editor/io';
 import { openSettingsDialog } from './ui/settings-dialog';
+import { getLang, locMeta, onLangChange, t } from './i18n';
+import { langSwitcher } from './ui/lang-switch';
+import { openEncyclopedia } from './ui/help-view';
+import { buildDefIndex } from './core/defs';
+import { arcadeLevels, isLevelOpen, loadProgress, markCompleted } from './ui/arcade';
 
 const app = document.getElementById('app')!;
+document.documentElement.lang = getLang();
 let game: Game | null = null;
 let editor: EditorHandle | null = null;
+/** editor mount point + options, for re-mounting it in another language */
+let editorMount: { screen: HTMLElement; opts: Parameters<typeof mountEditor>[2] } | null = null;
+/** re-renders the current menu-like screen (null while a game / the editor is shown) */
+let rerender: (() => void) | null = null;
+/** the editor is hidden under a play test */
+let editorHidden = false;
 
 function clear(): void {
   game?.destroy();
   game = null;
   editor?.destroy();
   editor = null;
+  editorMount = null;
+  editorHidden = false;
+  rerender = null;
   app.replaceChildren();
 }
+
+onLangChange(() => {
+  document.title = t('menu.title');
+  if (rerender) { rerender(); return; }
+  // the game re-localises its own HUD; the editor (possibly hidden under a play test) is re-mounted
+  if (editor && editorMount) {
+    const old = editor;
+    const tab = old.currentTab();
+    const store = old.store;
+    old.destroy();
+    editor = mountEditor(editorMount.screen, store.world, { ...editorMount.opts, store, initialTab: tab });
+    if (editorHidden) editor.setHidden(true);
+  }
+});
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -78,10 +107,10 @@ function select<T extends string>(options: [T, string][], value: T, onChange: (v
 
 function menuOptions(choice: MenuChoice): HTMLElement {
   const box = el('div', 'menu-options');
-  const sideSel = select<'player' | 'enemy'>([['player', 'Blue (player)'], ['enemy', 'Red (enemy)']], choice.side, (v) => { choice.side = v; saveChoice(choice); });
-  const sideLbl = el('span', 'muted', 'Play as');
+  const sideSel = select<'player' | 'enemy'>([['player', t('menu.sideBlue')], ['enemy', t('menu.sideRed')]], choice.side, (v) => { choice.side = v; saveChoice(choice); });
+  const sideLbl = el('span', 'muted', t('menu.playAs'));
   const sync = () => { sideSel.disabled = choice.mode === 'cvc'; };
-  const modeSel = select<MenuMode>([['hvc', 'Human vs Computer'], ['cvc', 'Computer vs Computer (watch)']], choice.mode, (v) => {
+  const modeSel = select<MenuMode>([['hvc', t('menu.hvc')], ['cvc', t('menu.cvc')]], choice.mode, (v) => {
     choice.mode = v;
     saveChoice(choice);
     sync();
@@ -91,66 +120,138 @@ function menuOptions(choice: MenuChoice): HTMLElement {
   waves.checked = choice.waves !== 'off';
   waves.addEventListener('change', () => { choice.waves = waves.checked ? 'world' : 'off'; saveChoice(choice); });
   const wavesLbl = el('label', 'check');
-  wavesLbl.append(waves, el('span', '', 'Waves from the world'));
+  wavesLbl.append(waves, el('span', '', t('menu.wavesFromWorld')));
   sync();
-  box.append(el('span', 'muted', 'Mode'), modeSel, sideLbl, sideSel, el('span', 'muted', 'Waves'), wavesLbl);
+  box.append(el('span', 'muted', t('menu.language')), langSwitcher(), el('span', 'muted', t('menu.mode')), modeSel, sideLbl, sideSel, el('span', 'muted', t('menu.waves')), wavesLbl);
+  return box;
+}
+
+function errorBox(text: string, details?: string[]): HTMLElement {
+  const box = el('div', 'menu-error');
+  box.append(el('div', '', text));
+  if (details?.length) {
+    const ul = el('ul');
+    for (const d of details.slice(0, 12)) ul.append(el('li', '', d));
+    if (details.length > 12) ul.append(el('li', '', t('menu.andMore', { n: details.length - 12 })));
+    box.append(ul);
+  }
   return box;
 }
 
 function showMenu(message?: { text: string; details?: string[] }): void {
   clear();
-  const { source, errors } = getDefaultWorld();
+  rerender = () => showMenu(message);
+  const { world: demo, source, errors } = getDefaultWorld();
   const choice = loadChoice();
   const menu = el('div', 'menu');
   menu.append(
-    el('h1', '', 'Tower Defense RTS'),
-    el('div', 'muted', 'Hold the line. Keep the ammo flowing.'),
+    el('h1', '', t('menu.title')),
+    el('div', 'muted', t('menu.tagline')),
     menuOptions(choice),
   );
   const buttons = el('div', 'menu-buttons');
+  const levels = arcadeLevels();
   buttons.append(
-    button('Play demo', () => startGame(getDefaultWorld().world, launchOf(choice)), 'primary'),
-    button('Network game…', () => openNetDialog({
+    button(t('menu.playDemo'), () => startGame(getDefaultWorld().world, launchOf(choice)), 'primary'),
+    button(levels.length ? t('menu.arcadeN', { n: levels.length }) : t('menu.arcade'), showArcade),
+    button(t('menu.network'), () => openNetDialog({
       world: getDefaultWorld().world,
-      worldLabel: 'demo world',
+      worldLabel: t('menu.demoWorldLabel'),
       waves: choice.waves,
       onStart: startNetGame,
     })),
-    button('Editor', showEditorChooser),
-    button('Import world JSON…', () => importWorld(launchOf(choice))),
-    button('Settings', () => openSettingsDialog()),
+    button(t('menu.encyclopedia'), () => openEncyclopedia({ world: demo, defs: buildDefIndex(demo), side: null })),
+    button(t('menu.editor'), showEditorChooser),
+    button(t('menu.import'), () => importWorld(launchOf(choice))),
+    button(t('menu.settings'), () => openSettingsDialog()),
   );
   menu.append(buttons);
-  menu.append(el('div', 'muted small-text', `Demo world: ${source}`));
-  const msgs = message ?? (errors.length ? { text: 'default-world.json failed validation:', details: errors } : undefined);
-  if (msgs) {
-    const box = el('div', 'menu-error');
-    box.append(el('div', '', msgs.text));
-    if (msgs.details?.length) {
-      const ul = el('ul');
-      for (const d of msgs.details.slice(0, 12)) ul.append(el('li', '', d));
-      if (msgs.details.length > 12) ul.append(el('li', '', `…and ${msgs.details.length - 12} more`));
-      box.append(ul);
-    }
-    menu.append(box);
-  }
+  menu.append(el('div', 'muted small-text', t('menu.demoSource', { source })));
+  const msgs = message ?? (errors.length ? { text: t('menu.demoInvalid'), details: errors } : undefined);
+  if (msgs) menu.append(errorBox(msgs.text, msgs.details));
   app.append(menu);
 }
 
+// ---------------------------------------------------------------- arcade
+
+function showArcade(): void {
+  clear();
+  rerender = showArcade;
+  const levels = arcadeLevels();
+  const progress = loadProgress();
+  const menu = el('div', 'menu arcade-menu');
+  const head = el('div', 'row arcade-head');
+  head.append(el('h1', 'grow', t('arcade.title')), langSwitcher());
+  menu.append(head);
+  if (!levels.length) {
+    menu.append(el('div', 'muted', t('arcade.none')));
+  } else {
+    const done = levels.filter((l) => progress.completed.includes(l.id)).length;
+    menu.append(el('div', 'muted', t('arcade.progress', { done, total: levels.length })));
+    const list = el('div', 'arcade-list');
+    levels.forEach((lv, i) => {
+      const open = isLevelOpen(levels, i, progress);
+      const completed = progress.completed.includes(lv.id);
+      const row = el('div', `arcade-level${open ? '' : ' locked'}${completed ? ' done' : ''}`);
+      const info = el('div', 'grow-col');
+      const name = lv.world ? locMeta(lv.world.meta, 'name') : lv.id;
+      info.append(el('div', 'arcade-name', /^\d/.test(name) ? name : `${i + 1}. ${name}`));
+      if (lv.world) {
+        const desc = locMeta(lv.world.meta, 'description');
+        if (desc) info.append(el('div', 'muted small-text', desc));
+      } else {
+        info.append(el('div', 'menu-error small-text', t('arcade.invalid', { errors: lv.errors.slice(0, 2).join('; ') })));
+      }
+      const status = el('span', `tag${completed ? ' good' : ''}`, completed ? t('arcade.completed') : open ? t('arcade.open') : t('arcade.locked'));
+      const play = button(completed ? t('arcade.replay') : t('arcade.play'), () => startArcadeLevel(i), completed ? '' : 'primary');
+      play.disabled = !open || !lv.world;
+      row.append(info, status, play);
+      list.append(row);
+    });
+    menu.append(list);
+  }
+  const buttons = el('div', 'menu-buttons');
+  buttons.append(button(t('ui.back'), () => showMenu(), 'ghost'));
+  menu.append(buttons);
+  app.append(menu);
+}
+
+function startArcadeLevel(i: number): void {
+  const levels = arcadeLevels();
+  const lv = levels[i];
+  if (!lv?.world) return;
+  const hasNext = i + 1 < levels.length && !!levels[i + 1].world;
+  clear();
+  const screen = el('div', 'screen');
+  app.append(screen);
+  game = new Game(screen, lv.world, {
+    onExit: (m) => (m ? showMenu({ text: m }) : showArcade()),
+    launch: { player: 'human', enemy: 'ai', waves: 'world' },
+    worldAi: true,
+    onOutcome: (won) => { if (won) markCompleted(lv.id); },
+    next: hasNext
+      ? { label: t('arcade.next'), start: () => startArcadeLevel(i + 1) }
+      : { label: t('arcade.backToList'), start: () => showArcade() },
+  });
+}
+
+// ---------------------------------------------------------------- editor
+
 function showEditorChooser(): void {
   clear();
+  rerender = showEditorChooser;
   const menu = el('div', 'menu');
-  menu.append(el('h1', '', 'Editor'), el('div', 'muted', 'Start editing from:'));
+  menu.append(el('h1', '', t('menu.editor')), el('div', 'muted', t('edc.startFrom')));
   const buttons = el('div', 'menu-buttons');
   const auto = loadSlot(AUTOSAVE_SLOT);
   if (auto && auto.world && typeof auto.world === 'object') {
-    const when = new Date(auto.info.savedAt).toLocaleString();
-    buttons.append(button(`Continue autosave: ${auto.info.name} (${when})`, () => openEditor(auto.world), 'primary'));
+    const when = new Date(auto.info.savedAt).toLocaleString(getLang());
+    buttons.append(button(t('edc.continue', { name: auto.info.name, when }), () => openEditor(auto.world), 'primary'));
   }
   buttons.append(
-    button('Demo world', () => openEditor(getDefaultWorld().world), auto ? '' : 'primary'),
-    button('New empty world', () => openEditor(template())),
-    button('Back', () => showMenu(), 'ghost'),
+    button(t('edc.demo'), () => openEditor(getDefaultWorld().world), auto ? '' : 'primary'),
+    button(t('edc.empty'), () => openEditor(template())),
+    button(t('ui.back'), () => showMenu(), 'ghost'),
   );
   menu.append(buttons);
   app.append(menu);
@@ -160,17 +261,19 @@ function openEditor(world: WorldInput): void {
   clear();
   const screen = el('div', 'screen');
   app.append(screen);
-  editor = mountEditor(screen, world, {
-    onPlay: (w) => playFromEditor(w),
+  const opts = {
+    onPlay: (w: World) => playFromEditor(w),
     onExit: () => showMenu(),
-  });
+  };
+  editorMount = { screen, opts };
+  editor = mountEditor(screen, world, opts);
 }
 
 /** Runs the game on top of the (hidden) editor; the game's Menu button returns to the editor. */
 function playFromEditor(world: World): void {
-  const ed = editor;
-  if (!ed) return;
-  ed.setHidden(true);
+  if (!editor) return;
+  editor.setHidden(true);
+  editorHidden = true;
   const screen = el('div', 'screen');
   app.append(screen);
   game = new Game(screen, world, {
@@ -178,7 +281,8 @@ function playFromEditor(world: World): void {
       game?.destroy();
       game = null;
       screen.remove();
-      ed.setHidden(false);
+      editorHidden = false;
+      editor?.setHidden(false);
     },
   });
 }
@@ -194,12 +298,12 @@ function importWorld(launch: LaunchOptions): void {
     try {
       json = JSON.parse(await f.text());
     } catch (err) {
-      showMenu({ text: `${f.name}: not valid JSON`, details: [String(err)] });
+      showMenu({ text: t('menu.notJson', { file: f.name }), details: [String(err)] });
       return;
     }
     const r = parseWorld(json);
     if (r.world) startGame(r.world, launch);
-    else showMenu({ text: `${f.name}: world validation failed`, details: r.errors });
+    else showMenu({ text: t('menu.invalidWorld', { file: f.name }), details: r.errors });
   });
   input.click();
 }
@@ -225,4 +329,5 @@ function startNetGame(world: World, net: NetGameOptions, waves: WavesOption): vo
   game = new Game(screen, world, { onExit: exitToMenu, launch, net });
 }
 
+document.title = t('menu.title');
 showMenu();

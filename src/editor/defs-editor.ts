@@ -8,9 +8,13 @@ import type { EditorStore } from './store';
 import { applyErrors, btn, captureView, el, errorMap, renderForm, renderNode, type EditOpts, type FormHost } from './form';
 import { fmtPath, getAt, parsePath, schemaAt, setAt, worldJsonSchema, type Path } from './json-schema';
 import {
-  blankAt, blankItem, collectionItems, COLLECTION_LABEL, COLLECTION_PATH, describePath, duplicateItem,
+  blankAt, blankItem, collectionItems, collectionLabel, COLLECTION_PATH, describePath, duplicateItem,
   findReferences, refOptions, type Collection,
 } from './refs';
+import { t as tr, tOr } from '../i18n';
+
+/** Display label of a side value ('player' / 'enemy'); unknown values are shown as-is. */
+const sideLabel = (s: unknown) => tOr(`ed.side.${String(s)}`, String(s));
 
 export interface DefsEditorOpts {
   section?: 'defs' | 'waves';
@@ -87,7 +91,7 @@ export function mountDefsEditor(root: HTMLElement, store: EditorStore, opts: Def
     }
     const clash = taken(value);
     if (clash >= 0) {
-      opts.notify?.(`Char '${value}' is already used by terrain type '${list[clash]?.id}'`, 'warn');
+      opts.notify?.(tr('ed.defs.charTaken', { ch: value, id: String(list[clash]?.id) }), 'warn');
       fullRender(); // put the old value back into the input
       return true;
     }
@@ -210,10 +214,10 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
   const toolbar = el('div', 'de-toolbar');
   const filter = el('input', 'de-input de-filter');
   filter.type = 'search';
-  filter.placeholder = 'Filter…';
+  filter.placeholder = tr('ed.defs.filter');
   filter.value = uiState.filter;
   filter.addEventListener('input', () => { uiState.filter = filter.value; renderItems(); });
-  const addBtn = btn('+ New', 'Add a new item', () => addItem(), 'small primary');
+  const addBtn = btn(tr('ed.defs.new'), tr('ed.defs.newHint'), () => addItem(), 'small primary');
   toolbar.append(filter, addBtn);
   const itemList = el('div', 'de-itemlist');
   itemList.dataset.scroll = 'items';
@@ -244,13 +248,13 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
     errorsUnder(errList(), `${fmtPath([...COLLECTION_PATH[coll], i])}`).length;
 
   function renderColls() {
-    colsPane.replaceChildren(el('div', 'de-pane-title', 'Collections'));
+    colsPane.replaceChildren(el('div', 'de-pane-title', tr('ed.defs.collections')));
     for (const c of DEF_COLLECTIONS) {
       const n = collectionItems(store.world, c).length;
       const errs = errorsUnder(errList(), fmtPath(COLLECTION_PATH[c])).length;
       const b = el('button', 'de-coll' + (c === uiState.coll ? ' active' : ''));
       b.type = 'button';
-      b.append(el('span', 'de-coll-name', COLLECTION_LABEL[c]), el('span', 'de-count', String(n)));
+      b.append(el('span', 'de-coll-name', collectionLabel(c)), el('span', 'de-count', String(n)));
       if (errs) b.append(el('span', 'de-errbadge', String(errs)));
       b.addEventListener('click', () => {
         uiState.coll = c;
@@ -282,14 +286,14 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
       row.addEventListener('click', () => { select(it.index); renderItems(); renderFormPane(); });
       itemList.append(row);
     }
-    if (!list.length) itemList.append(el('div', 'muted de-empty', 'No items yet.'));
+    if (!list.length) itemList.append(el('div', 'muted de-empty', tr('ed.defs.noItems')));
   }
 
   function renderFormPane() {
     formPane.replaceChildren();
     const i = selectedIndex();
     if (i < 0) {
-      formPane.append(el('div', 'muted de-empty', `No ${COLLECTION_LABEL[uiState.coll].toLowerCase()} — add one with “+ New”.`));
+      formPane.append(el('div', 'muted de-empty', tr('ed.defs.emptyColl', { coll: collectionLabel(uiState.coll) })));
       return;
     }
     const it = items()[i];
@@ -299,8 +303,8 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
     head.append(el('div', 'de-formtitle', it.name || it.id), el('span', 'de-item-id', `${fmtPath(path)}`));
     const tools = el('span', 'de-card-tools');
     tools.append(
-      btn('⧉ Duplicate', 'Duplicate this item', () => duplicate(i)),
-      btn('✕ Delete', 'Delete this item', () => { confirmDelete = i; renderFormPane(); }, 'small danger'),
+      btn(tr('ed.defs.duplicate'), tr('ed.defs.duplicateHint'), () => duplicate(i)),
+      btn(tr('ed.defs.delete'), tr('ed.defs.deleteHint'), () => { confirmDelete = i; renderFormPane(); }, 'small danger'),
     );
     head.append(tools);
     formPane.append(head);
@@ -317,8 +321,8 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
 
     const usage = findReferences(store.world, uiState.coll, it.id);
     const tiles = terrainTiles(i);
-    const used = el('div', 'de-usage muted small-text', (usage.length ? `Used in ${usage.length} place${usage.length > 1 ? 's' : ''}` : 'Not referenced')
-      + (tiles !== null ? ` · ${tiles} map tile${tiles === 1 ? '' : 's'}` : ''));
+    const used = el('div', 'de-usage muted small-text', (usage.length ? tr('ed.defs.usedIn', { n: usage.length }) : tr('ed.defs.notReferenced'))
+      + (tiles !== null ? ` · ${tr('ed.defs.tiles', { n: tiles })}` : ''));
     if (usage.length) used.title = usage.map((h) => describePath(store.world, h.path)).join('\n');
     formPane.append(used);
 
@@ -335,23 +339,23 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
     const box = el('div', 'de-confirm');
     const usage = findReferences(store.world, uiState.coll, id);
     if (usage.length) {
-      box.append(el('div', '', `'${id}' is referenced in ${usage.length} place${usage.length > 1 ? 's' : ''}:`));
+      box.append(el('div', '', tr('ed.defs.referencedIn', { id, n: usage.length })));
       const ul = el('ul');
       for (const h of usage.slice(0, 20)) ul.append(el('li', '', describePath(store.world, h.path)));
-      if (usage.length > 20) ul.append(el('li', '', `…and ${usage.length - 20} more`));
-      box.append(ul, el('div', 'small-text muted', 'Deleting will leave those references dangling (shown in red).'));
+      if (usage.length > 20) ul.append(el('li', '', tr('ed.more', { n: usage.length - 20 })));
+      box.append(ul, el('div', 'small-text muted', tr('ed.defs.dangling')));
     } else {
-      box.append(el('div', '', `Delete '${id}'? It is not referenced anywhere.`));
+      box.append(el('div', '', tr('ed.defs.deleteUnreferenced', { id })));
     }
     const tiles = terrainTiles(i);
-    if (tiles) box.append(el('div', 'de-hint-warn', `${tiles} map tiles use this terrain's char — they will become invalid.`));
+    if (tiles) box.append(el('div', 'de-hint-warn', tr('ed.defs.tilesInvalid', { n: tiles })));
     const row = el('div', 'de-confirm-btns');
     row.append(
-      btn('Delete', 'Delete', () => {
+      btn(tr('ed.defs.confirmDelete'), tr('ed.defs.confirmDelete'), () => {
         confirmDelete = null;
         host.mutate((w) => { (getAt(w, COLLECTION_PATH[uiState.coll]) as unknown[]).splice(i, 1); }, { structural: true });
       }, 'small danger'),
-      btn('Cancel', 'Cancel', () => { confirmDelete = null; renderFormPane(); }),
+      btn(tr('ed.defs.cancel'), tr('ed.defs.cancel'), () => { confirmDelete = null; renderFormPane(); }),
     );
     box.append(row);
     return box;
@@ -458,25 +462,25 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
 
     const top = el('div', 'de-two');
     top.append(
-      section('World', renderForm(host, ['meta'])),
-      section('Rules', renderForm(host, ['rules'])),
+      section(tr('ed.waves.world'), renderForm(host, ['meta'])),
+      section(tr('ed.waves.rules'), renderForm(host, ['rules'])),
     );
     scroller.append(top);
 
     const tools = el('div', 'de-toolbar');
     tools.append(
-      btn('+ Add wave', 'Append a wave after the last one', addWave, 'small primary'),
-      btn('Sort by time', 'Reorder waves by start time', () => {
+      btn(tr('ed.waves.add'), tr('ed.waves.addHint'), addWave, 'small primary'),
+      btn(tr('ed.waves.sort'), tr('ed.waves.sortHint'), () => {
         const sorted = waves().map((w, i) => [w, i] as const).sort((a, b) => (a[0].at - b[0].at) || (a[1] - b[1])).map((x) => x[0]);
         writeWaves(sorted);
       }),
-      el('span', 'muted small-text', `${waves().length} waves`),
+      el('span', 'muted small-text', tr('ed.waves.count', { n: waves().length })),
     );
     timeline = el('div', 'de-timeline');
     renderTimeline();
     const list = el('div', 'de-wavelist');
     waves().forEach((w, i) => list.append(waveRow(w, i)));
-    scroller.append(section('Waves', tools, timeline, list));
+    scroller.append(section(tr('ed.waves.title'), tools, timeline, list));
   }
 
   function fillGlobalErrors() {
@@ -517,7 +521,7 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
     if (!timeline) return;
     timeline.replaceChildren();
     const ws = waves();
-    if (!ws.length) { timeline.append(el('div', 'muted small-text', 'No waves.')); return; }
+    if (!ws.length) { timeline.append(el('div', 'muted small-text', tr('ed.waves.none'))); return; }
     const end = Math.max(10, ...ws.map((w) => (Number(w.at) || 0) + waveDuration(w))) * 1.05;
     const pct = (t: number) => `${(t / end) * 100}%`;
     // greedy lane assignment so overlapping waves stack
@@ -543,7 +547,7 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
       b.style.background = spawnColor(w.spawnId);
       if ((w.side ?? 'enemy') === 'player') b.classList.add('de-tl-player');
       const units = (w.groups ?? []).map((g: any) => `${g.count}× ${g.unitId}`).join(', ');
-      b.title = `Wave #${i + 1} at ${s}s · ${w.spawnId} · ${w.side ?? 'enemy'}\n${units}`;
+      b.title = `${tr('ed.waves.blockTitle', { n: i + 1, t: s, spawn: String(w.spawnId), side: sideLabel(w.side ?? 'enemy') })}\n${units}`;
       b.addEventListener('click', () => {
         const row = scroller.querySelector<HTMLElement>(`[data-wave="${i}"]`);
         row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -555,7 +559,7 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
     const axis = el('div', 'de-tl-axis');
     const step = niceStep(end / 8);
     for (let t = 0; t <= end; t += step) {
-      const tick = el('span', 'de-tl-tick', `${t}s`);
+      const tick = el('span', 'de-tl-tick', tr('ed.waves.sec', { n: t }));
       tick.style.left = pct(t);
       axis.append(tick);
     }
@@ -564,7 +568,7 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
       const it = el('span', 'de-tl-leg');
       const sw = el('span', 'de-swatch');
       sw.style.background = spawnColor(sp.id);
-      it.append(sw, `${sp.id} (${sp.side})`);
+      it.append(sw, `${sp.id} (${sideLabel(sp.side)})`);
       legend.append(it);
     }
     timeline.append(track, axis, legend);
@@ -586,20 +590,20 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
     };
     head.append(
       el('span', 'de-card-idx', `#${i + 1}`),
-      cell('at, s', renderNode(host, ws.properties!.at, [...p, 'at'], { compact: true, required: true })),
-      cell('side', renderNode(host, ws.properties!.side, [...p, 'side'], { compact: true })),
-      cell('spawn', renderNode(host, ws.properties!.spawnId, [...p, 'spawnId'], { compact: true, required: true })),
+      cell(tr('ed.waves.at'), renderNode(host, ws.properties!.at, [...p, 'at'], { compact: true, required: true })),
+      cell(tr('ed.waves.side'), renderNode(host, ws.properties!.side, [...p, 'side'], { compact: true })),
+      cell(tr('ed.waves.spawn'), renderNode(host, ws.properties!.spawnId, [...p, 'spawnId'], { compact: true, required: true })),
     );
     const list = waves();
     const tools = el('span', 'de-card-tools');
-    const up = btn('↑', 'Move up', () => { const n = [...list]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; writeWaves(n); }, 'small ghost');
-    const down = btn('↓', 'Move down', () => { const n = [...list]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; writeWaves(n); }, 'small ghost');
+    const up = btn('↑', tr('ed.form.moveUp'), () => { const n = [...list]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; writeWaves(n); }, 'small ghost');
+    const down = btn('↓', tr('ed.form.moveDown'), () => { const n = [...list]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; writeWaves(n); }, 'small ghost');
     up.disabled = i === 0;
     down.disabled = i === list.length - 1;
     tools.append(
       up, down,
-      btn('⧉', 'Duplicate wave', () => { const n = [...list]; n.splice(i + 1, 0, structuredClone(w)); writeWaves(n); }, 'small ghost'),
-      btn('✕', 'Delete wave', () => writeWaves(list.filter((_, j) => j !== i)), 'small ghost danger'),
+      btn('⧉', tr('ed.waves.dupWave'), () => { const n = [...list]; n.splice(i + 1, 0, structuredClone(w)); writeWaves(n); }, 'small ghost'),
+      btn('✕', tr('ed.waves.delWave'), () => writeWaves(list.filter((_, j) => j !== i)), 'small ghost danger'),
     );
     head.append(tools);
     row.append(head);
@@ -608,23 +612,23 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
     const gSchema = schemaAt(host.root, [...p, 'groups', 0], store.world)!;
     const table = el('table', 'de-groups');
     const thead = el('tr');
-    for (const h of ['unit', 'count', 'interval, s', '']) thead.append(el('th', '', h));
+    for (const h of [tr('ed.waves.colUnit'), tr('ed.waves.colCount'), tr('ed.waves.colInterval'), '']) thead.append(el('th', '', h));
     table.append(thead);
     const groups: any[] = w.groups ?? [];
     groups.forEach((g, j) => {
       const gp: Path = [...p, 'groups', j];
-      const tr = el('tr');
+      const rowEl = el('tr');
       const td = (n: HTMLElement) => { const c = el('td'); c.append(n); return c; };
-      tr.append(
+      rowEl.append(
         td(renderNode(host, gSchema.properties!.unitId, [...gp, 'unitId'], { compact: true, required: true })),
         td(renderNode(host, gSchema.properties!.count, [...gp, 'count'], { compact: true, required: true })),
         td(renderNode(host, gSchema.properties!.interval, [...gp, 'interval'], { compact: true })),
-        td(btn('✕', 'Remove group', () => host.set([...p, 'groups'], groups.filter((_, k) => k !== j), { structural: true }), 'small ghost danger')),
+        td(btn('✕', tr('ed.waves.removeGroup'), () => host.set([...p, 'groups'], groups.filter((_, k) => k !== j), { structural: true }), 'small ghost danger')),
       );
-      table.append(tr);
+      table.append(rowEl);
     });
     row.append(table);
-    row.append(btn('+ group', 'Add a unit group', () => {
+    row.append(btn(tr('ed.waves.addGroup'), tr('ed.waves.addGroupHint'), () => {
       const blank = blankAt(store.world, [...p, 'groups', groups.length]) as any;
       const last = groups[groups.length - 1];
       if (last) blank.unitId = last.unitId;
@@ -633,10 +637,10 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
     // warn about unknown spawn (refOptions marks the select; also show side mismatch)
     const spawn = (store.world.map?.spawns ?? []).find((s: any) => s.id === w.spawnId);
     if (spawn && spawn.side !== (w.side ?? 'enemy')) {
-      row.append(el('div', 'de-hint-warn small-text', `Spawn '${spawn.id}' belongs to ${spawn.side}, wave side is ${w.side ?? 'enemy'}.`));
+      row.append(el('div', 'de-hint-warn small-text', tr('ed.waves.sideMismatch', { id: String(spawn.id), owner: sideLabel(spawn.side), side: sideLabel(w.side ?? 'enemy') })));
     }
     if (!refOptions(store.world, [...p, 'spawnId'])?.length) {
-      row.append(el('div', 'de-hint-warn small-text', 'No spawn points on the map — add one in the map editor.'));
+      row.append(el('div', 'de-hint-warn small-text', tr('ed.waves.noSpawns')));
     }
     return row;
   }

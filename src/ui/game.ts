@@ -10,7 +10,9 @@ import { canPlace } from '../core/grid';
 import { Camera } from '../render/camera';
 import { Effects } from '../render/effects';
 import { Renderer, footprint, snapshot, type BuildGhost, type PrevSnapshot } from '../render/renderer';
-import { Hud, SIDE_NAME, buildableDefs, structureSize } from './hud';
+import { Hud, buildableDefs, sideName, structureSize } from './hud';
+import { locMeta, onLangChange, t } from '../i18n';
+import { openEncyclopedia, openHelpCard } from './help-view';
 import { createSim, type SimLike } from './sim-factory';
 import { createSideAi, type AiRunner } from '../ai';
 import type { AiRunnerSim } from '../ai/runner';
@@ -47,6 +49,12 @@ export interface GameOptions {
   /** network game (the launch's 'remote' side is the peer) */
   net?: NetGameOptions;
   seed?: number;
+  /** arcade: offered on the victory banner */
+  next?: { label: string; start: () => void };
+  /** called once when the game ends, from the local side's point of view (spectator: player's) */
+  onOutcome?: (won: boolean) => void;
+  /** the enemy AI uses the world's own ai.enemy, ignoring the app settings override (arcade) */
+  worldAi?: boolean;
 }
 
 export const DEFAULT_LAUNCH: LaunchOptions = { player: 'human', enemy: 'ai', waves: 'world' };
@@ -92,6 +100,11 @@ export class Game {
   private stallSince = 0;
   private pump: ReturnType<typeof setInterval> | null = null;
   private exited = false;
+  /** rally point placement mode (rules.squads) */
+  private rallyPick = false;
+  /** open help / encyclopedia / briefing modal */
+  private closeModal: (() => void) | null = null;
+  private outcomeReported = false;
 
   constructor(private container: HTMLElement, world: World, private opts: GameOptions) {
     this.launch = opts.launch ?? DEFAULT_LAUNCH;
@@ -115,6 +128,8 @@ export class Game {
     this.resize();
     this.focusHome();
     this.bindInput();
+    this.disposers.push(onLangChange(() => this.hud.relocalize()));
+    this.showBriefing();
     this.lastFrame = this.lastStep = performance.now();
     this.raf = requestAnimationFrame(this.frame);
   }
@@ -131,6 +146,7 @@ export class Game {
     for (const ai of this.ais) ai.dispose();
     this.ais = [];
     this.closeSettings?.();
+    this.closeModal?.();
     this.ro.disconnect();
     for (const d of this.disposers) d();
     this.hud.destroy();
@@ -176,41 +192,111 @@ export class Game {
       restart: () => this.restart(),
       openSettings: () => this.openSettings(),
       issue: this.issue,
-    }, { localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net });
+      openHelp: (defId) => this.openModal((done) => openHelpCard(this.helpSource(), defId, done)),
+      openEncyclopedia: () => this.openModal((done) => openEncyclopedia(this.helpSource(), done)),
+      getRallyPick: () => this.rallyPick,
+      setRallyPick: (on) => {
+        this.rallyPick = on;
+        if (on) this.buildDef = null;
+      },
+    }, { localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next });
+  }
+
+  private helpSource() {
+    return { world: this.sim.world, defs: this.sim.defs, state: this.sim.state, side: this.localSide };
+  }
+
+  /** Opens a modal (one at a time); single-player games pause while it is open. */
+  private openModal(open: (onClose: () => void) => () => void): void {
+    this.closeModal?.();
+    const prevSpeed = this.speed;
+    const pause = !this.opts.net;
+    if (pause) this.setSpeed(0);
+    let closed = false;
+    const close = open(() => {
+      if (closed) return;
+      closed = true;
+      if (this.closeModal === close) this.closeModal = null;
+      if (pause && !this.exited) this.setSpeed(prevSpeed > 0 ? prevSpeed : this.lastSpeed);
+    });
+    this.closeModal = close;
+  }
+
+  /** World briefing (localised meta.briefing) in a dismissable overlay at game start. */
+  private showBriefing(): void {
+    if (!locMeta(this.world.meta, 'briefing').trim()) return;
+    this.openModal((done) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      const box = document.createElement('div');
+      box.className = 'modal panel briefing';
+      overlay.append(box);
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        unsub();
+        overlay.remove();
+        done();
+      };
+      const render = () => {
+        const title = document.createElement('h2');
+        title.textContent = locMeta(this.world.meta, 'name');
+        const body = document.createElement('div');
+        body.className = 'briefing-text';
+        body.textContent = locMeta(this.world.meta, 'briefing');
+        const go = document.createElement('button');
+        go.className = 'primary';
+        go.textContent = t('game.briefingStart');
+        go.addEventListener('click', close);
+        const row = document.createElement('div');
+        row.className = 'row end';
+        row.append(go);
+        box.replaceChildren(title, body, row);
+        go.focus();
+      };
+      const unsub = onLangChange(render);
+      render();
+      overlay.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape' || e.key === 'Enter') close(); });
+      overlay.addEventListener('keyup', (e) => e.stopPropagation());
+      overlay.addEventListener('mousedown', (e) => { e.stopPropagation(); if (e.target === overlay) close(); });
+      document.body.append(overlay);
+      return close;
+    });
   }
 
   // ---------------------------------------------------------------- network
 
   private startNet(net: NetGameOptions): void {
     const chat = this.hud.chat;
-    const peer = SIDE_NAME[net.side === 'player' ? 'enemy' : 'player'];
+    const peer = sideName(net.side === 'player' ? 'enemy' : 'player');
     const ls = new Lockstep({
       sim: this.sim,
       localSide: net.side,
       send: (m) => net.client.send(m),
       onDesync: (tick, a, b) => {
-        chat.add({ kind: 'error', text: `DESYNC at tick ${tick} (hash ${a.toString(16)} vs ${b.toString(16)}): the games have diverged.`, time: this.sim.state.time });
-        this.hud.toast('Desync detected!', 'warn');
+        chat.add({ kind: 'error', text: t('net.desyncMsg', { tick, a: a.toString(16), b: b.toString(16) }), time: this.sim.state.time });
+        this.hud.toast(t('net.desyncToast'), 'warn');
       },
-      onChat: (text) => chat.add({ kind: 'ai', who: `${peer} (opponent)`, text, time: this.sim.state.time }),
+      onChat: (text) => chat.add({ kind: 'ai', who: t('net.opponentWho', { side: peer }), text, time: this.sim.state.time }),
       onPeerLeft: () => {
-        if (this.sim.state.outcome === 'playing') this.exit('Your opponent left the game.');
-        else chat.add({ kind: 'system', text: 'Opponent left.', time: this.sim.state.time });
+        if (this.sim.state.outcome === 'playing') this.exit(t('net.opponentLeftGame'));
+        else chat.add({ kind: 'system', text: t('net.opponentLeft'), time: this.sim.state.time });
       },
-      onError: (m) => chat.add({ kind: 'error', text: `Server: ${m}`, time: this.sim.state.time }),
+      onError: (m) => chat.add({ kind: 'error', text: t('net.serverError', { m }), time: this.sim.state.time }),
     });
     this.lockstep = ls;
     net.client.onClose = () => {
-      if (this.sim.state.outcome === 'playing') this.exit('Connection to the server was lost.');
-      else chat.add({ kind: 'system', text: 'Disconnected from the server.', time: this.sim.state.time });
+      if (this.sim.state.outcome === 'playing') this.exit(t('net.connectionLost'));
+      else chat.add({ kind: 'system', text: t('net.disconnected'), time: this.sim.state.time });
     };
     net.client.setHandler((m) => { this.lockstep?.receive(m); });
     chat.setVisible(true);
     chat.enableInput((text) => {
       ls.sendChat(text);
-      chat.add({ kind: 'ai', who: 'You', text, time: this.sim.state.time });
+      chat.add({ kind: 'ai', who: t('net.you'), text, time: this.sim.state.time });
     });
-    chat.add({ kind: 'system', text: `Network game, room ${net.code}. You play ${SIDE_NAME[net.side]} (${net.side}).`, time: 0 });
+    chat.add({ kind: 'system', text: t('net.started', { code: net.code, side: sideName(net.side) }), time: 0 });
     // background tabs throttle requestAnimationFrame: keep the lockstep going from a timer too
     this.pump = setInterval(() => {
       const now = performance.now();
@@ -222,11 +308,11 @@ export class Game {
     const ls = this.lockstep;
     if (!ls) return;
     if (ls.desync) {
-      this.hud.setNetStatus(`DESYNC @${ls.desync.tick}`, 'bad', 'State hashes differ: the two games have diverged.');
+      this.hud.setNetStatus(t('net.desyncStatus', { tick: ls.desync.tick }), 'bad', t('net.desyncTip'));
     } else if (this.stallSince && now - this.stallSince > STALL_SHOW_MS && this.sim.state.outcome === 'playing') {
-      this.hud.setNetStatus(`Waiting for opponent… ${((now - this.stallSince) / 1000).toFixed(1)}s`, 'wait');
+      this.hud.setNetStatus(t('net.waiting', { s: ((now - this.stallSince) / 1000).toFixed(1) }), 'wait');
     } else {
-      this.hud.setNetStatus(`Online · ${this.opts.net?.code ?? ''}`, 'ok', `Lockstep, input delay ${ls.inputDelay} ticks · hash checks OK: ${ls.hashChecks}`);
+      this.hud.setNetStatus(t('net.online', { code: this.opts.net?.code ?? '' }), 'ok', t('net.onlineTip', { delay: ls.inputDelay, n: ls.hashChecks }));
     }
   }
 
@@ -253,12 +339,12 @@ export class Game {
     const spectator = this.localSide === null;
     for (const side of ['player', 'enemy'] as const) {
       if (this.launch[side] !== 'ai') continue;
-      let mode = effectiveAiMode(this.sim.world, settings);
+      let mode = this.opts.worldAi ? this.sim.world.ai.enemy : effectiveAiMode(this.sim.world, settings);
       // world.ai.enemy 'none' means "waves only" for the classic enemy; any other AI side must play
       if (mode === 'none' && (side === 'player' || spectator)) mode = 'scripted';
-      const label = spectator || side === 'player' ? SIDE_NAME[side] : 'Enemy';
+      const label = spectator || side === 'player' ? sideName(side) : t('game.enemy');
       const ai = createSideAi(this.aiSim(), side, settings, (m) => chat.add(m), {
-        mode, label, speaker: spectator ? `${SIDE_NAME[side]} commander` : undefined,
+        mode, label, speaker: spectator ? t('game.commander', { side: sideName(side) }) : undefined,
       });
       if (ai) this.ais.push(ai);
     }
@@ -266,7 +352,7 @@ export class Game {
     for (const ai of this.ais) {
       const s = ai.stats;
       const what = s.mode === 'llm' ? `LLM (${settings.model || 'auto model'} @ ${settings.endpoint})` : s.mode;
-      chat.add({ kind: 'system', text: `${note ? note + ' ' : ''}${ai.label} AI: ${what}.`, time: this.sim.state.time });
+      chat.add({ kind: 'system', text: `${note ? note + ' ' : ''}${t('game.aiMode', { label: ai.label, mode: what })}`, time: this.sim.state.time });
     }
     this.updateAiStatus();
   }
@@ -307,7 +393,7 @@ export class Game {
       onClose: (saved) => {
         this.closeSettings = null;
         this.setSpeed(prevSpeed);
-        if (saved) this.startAi('Settings applied.');
+        if (saved) this.startAi(t('game.settingsApplied'));
       },
     });
   }
@@ -324,6 +410,8 @@ export class Game {
     this.acc = 0;
     this.selectedId = null;
     this.buildDef = null;
+    this.rallyPick = false;
+    this.outcomeReported = false;
     this.setSpeed(1);
   }
 
@@ -335,7 +423,7 @@ export class Game {
 
   private setBuild(id: string | null): void {
     this.buildDef = id;
-    if (id) this.selectedId = null;
+    if (id) { this.selectedId = null; this.rallyPick = false; }
   }
 
   // ---------------------------------------------------------------- loop
@@ -374,7 +462,7 @@ export class Game {
       if (this.ais.length) this.updateAiStatus();
       this.updateNetStatus(now);
     }
-    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
 
   /** Runs the simulation up to wall-clock `now` (ms): fixed ticks at `speed`, or lockstep ticks in network games. */
@@ -419,6 +507,11 @@ export class Game {
     this.effects.push(events, this.sim.state);
     this.hud.onEvents(events);
     for (const ai of this.ais) ai.onStep(events);
+    if (!this.outcomeReported && this.sim.state.outcome !== 'playing') {
+      this.outcomeReported = true;
+      const winner = this.sim.state.outcome === 'won' ? 'player' : 'enemy';
+      this.opts.onOutcome?.(winner === (this.localSide ?? 'player'));
+    }
   }
 
   private resize(): void {
@@ -512,6 +605,7 @@ export class Game {
         if (!this.drag.moved && e.button === 2) {
           // right click without drag: cancel build mode / deselect
           if (this.buildDef) this.buildDef = null;
+          else if (this.rallyPick) this.rallyPick = false;
           else this.selectedId = null;
         }
         this.drag = null;
@@ -533,6 +627,7 @@ export class Game {
       this.keys.add(e.code);
       if (e.code === 'Escape') {
         if (this.buildDef) this.buildDef = null;
+        else if (this.rallyPick) this.rallyPick = false;
         else this.selectedId = null;
       } else if (e.code === 'Space') {
         e.preventDefault();
@@ -569,6 +664,15 @@ export class Game {
       if (g && g.valid && this.localSide) {
         this.issue({ type: 'build', side: this.localSide, defId: g.defId, x: g.x, y: g.y });
         if (!shift) this.buildDef = null;
+      }
+      return;
+    }
+    if (this.rallyPick && this.localSide) {
+      const m = this.cam.screenToWorld(sx, sy);
+      const { width, height } = this.sim.grid;
+      if (m.x >= 0 && m.y >= 0 && m.x < width && m.y < height) {
+        this.issue({ type: 'setRally', side: this.localSide, point: { x: m.x, y: m.y } });
+        if (!shift) this.rallyPick = false;
       }
       return;
     }

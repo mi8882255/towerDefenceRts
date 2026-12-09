@@ -114,7 +114,7 @@ select {
 .row.end { justify-content: flex-end; }
 .row.center { justify-content: center; }
 .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lbl { width: 42px; color: var(--muted); font-size: 11px; flex: none; }
+.lbl { width: 58px; color: var(--muted); font-size: 11px; flex: none; }
 .num { font-variant-numeric: tabular-nums; font-size: 11px; color: var(--muted); min-width: 56px; text-align: right; }
 
 .research { padding: 3px 0; border-bottom: 1px solid #222832; }
@@ -239,3 +239,55 @@ select {
 .menu-options label.check { display: flex; align-items: center; gap: 6px; }
 .net-code { font-size: 28px; font-weight: 800; letter-spacing: 6px; text-align: center; margin: 8px 0; color: #f2d36b; user-select: all; }
 .net-code-input { text-transform: uppercase; letter-spacing: 3px; width: 90px; }
+
+/* ---------------- phase 8d: language, help cards, encyclopedia, arcade, briefing */
+select.lang-switch { font-size: 12px; background: #12161c; }
+.topbar select.lang-switch { background: transparent; }
+.build-cell { position: relative; display: flex; }
+.build-cell .build-btn { flex: 1; min-width: 0; }
+.build-cell .help-q { position: absolute; top: 2px; right: 2px; padding: 0 5px; font-size: 11px; line-height: 16px; opacity: 0.6; }
+.build-cell .help-q:hover { opacity: 1; }
+.help-q { padding: 0 6px; }
+.row.locked .grow { color: #6b7381; }
+
+.help-modal { width: 560px; }
+.help-card h2 { margin: 0; font-size: 18px; }
+.help-card h3 { margin: 12px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+.help-head { display: flex; align-items: center; gap: 8px; }
+.help-head .swatch { width: 16px; height: 16px; }
+.help-head .swatch.round { width: 14px; height: 14px; }
+.help-desc { margin: 6px 0 8px; line-height: 1.4; }
+.help-avail { margin: 4px 0 8px; padding: 4px 8px; border-radius: 4px; background: #1a2a1a; color: #a8f0a8; font-size: 12px; }
+.help-avail.locked { background: #2a2113; color: #ffcf8a; }
+.help-kv { display: grid; grid-template-columns: 150px 1fr; gap: 2px 10px; font-size: 12px; }
+.help-k { color: var(--muted); }
+.help-weapon { border: 1px solid #252b35; border-radius: 5px; padding: 4px 8px 6px; margin: 4px 0; }
+.help-ammo { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.help-armor { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 12px; font-size: 12px; align-items: center; }
+.help-mul { font-weight: 700; font-variant-numeric: tabular-nums; }
+.help-mul.good { color: var(--good); }
+.help-mul.bad { color: #ffb08a; }
+.help-mul.none { color: var(--danger); }
+.help-weak { margin-top: 8px; color: #ffcf8a; }
+
+.encyclopedia { width: 860px; height: min(640px, calc(100vh - 40px)); display: flex; flex-direction: column; }
+.enc-body { display: flex; gap: 14px; flex: 1; min-height: 0; }
+.enc-list { width: 220px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 4px; }
+.enc-list h4 { margin: 8px 0 2px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; }
+.enc-item { display: flex; align-items: center; gap: 6px; text-align: left; background: transparent; border-color: transparent; }
+.enc-item.active { border-color: var(--accent); background: #1d3352; }
+.enc-card { flex: 1; overflow-y: auto; min-width: 0; padding-right: 4px; }
+
+.arcade-menu { min-width: 520px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); }
+.arcade-head { width: 100%; }
+.arcade-head h1 { margin: 0; }
+.arcade-list { display: flex; flex-direction: column; gap: 6px; width: 100%; overflow-y: auto; }
+.arcade-level { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--panel-border); border-radius: 6px; }
+.arcade-level.locked { opacity: 0.5; }
+.arcade-level.done { border-color: #2f5f2f; }
+.arcade-name { font-weight: 600; font-size: 14px; }
+.grow-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.briefing { width: 520px; }
+.briefing-text { white-space: pre-wrap; line-height: 1.5; margin: 4px 0 14px; }
+.enc-item .enc-lock { flex: none; }

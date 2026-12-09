@@ -11,6 +11,7 @@ import {
   blankFromSchema, deref, fmtPath, getAt, humanize, schemaAt, schemaType, worldJsonSchema,
   type JsonSchema, type Path,
 } from './json-schema';
+import { t } from '../i18n';
 
 export type Collection =
   | 'armorClasses' | 'ammoTypes' | 'weapons' | 'towers' | 'units' | 'buildings'
@@ -29,6 +30,7 @@ export const COLLECTION_PATH: Record<Collection, Path> = {
   spawns: ['map', 'spawns'],
 };
 
+/** English collection labels (kept for reference / tests); the UI uses `collectionLabel(c)`. */
 export const COLLECTION_LABEL: Record<Collection, string> = {
   armorClasses: 'Armor classes',
   ammoTypes: 'Ammo types',
@@ -40,6 +42,11 @@ export const COLLECTION_LABEL: Record<Collection, string> = {
   terrainTypes: 'Terrain types',
   spawns: 'Spawn points',
 };
+
+/** Localised display label of a collection (current UI language). */
+export function collectionLabel(c: Collection): string {
+  return t(`ed.coll.${c}`);
+}
 
 /** Collections whose ids share one namespace (structure defIds, unlock effects). */
 const DEF_NAMESPACE: Collection[] = ['towers', 'units', 'buildings'];
@@ -239,11 +246,11 @@ export function describePath(world: unknown, path: Path): string {
     if (path.length > cp.length && cp.every((s, i) => path[i] === s) && typeof path[cp.length] === 'number') {
       const item: any = getAt(world, path.slice(0, cp.length + 1));
       const rest = fmtPath(['', ...path.slice(cp.length + 1)]).replace(/^\./, '');
-      return `${COLLECTION_LABEL[coll]} › ${item?.id ?? '#' + path[cp.length]}${rest ? ' › ' + rest : ''}`;
+      return `${collectionLabel(coll)} › ${item?.id ?? '#' + path[cp.length]}${rest ? ' › ' + rest : ''}`;
     }
   }
   if (path[0] === 'waves' && typeof path[1] === 'number') {
-    return `Wave #${(path[1] as number) + 1} › ${fmtPath(path.slice(2)).replace(/^\./, '')}`;
+    return `${t('ed.refs.wave', { n: (path[1] as number) + 1 })} › ${fmtPath(path.slice(2)).replace(/^\./, '')}`;
   }
   return full;
 }

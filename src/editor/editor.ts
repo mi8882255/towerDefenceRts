@@ -5,6 +5,8 @@
 import './editor.css';
 import type { World, WorldInput } from '../core/schema';
 import { EditorStore } from './store';
+import { t } from '../i18n';
+import { langSwitcher } from '../ui/lang-switch';
 import { mountMapEditor } from './map-editor';
 import { mountDefsEditor } from './defs-editor';
 import { errorPath } from './json-schema';
@@ -16,16 +18,24 @@ import {
 export interface EditorOptions {
   onPlay(world: World): void;
   onExit(): void;
+  /** Reuse an existing store (re-mount, e.g. after a language change): history and world are kept. */
+  store?: EditorStore;
+  /** Tab shown after mounting (default 'map'). */
+  initialTab?: EditorTab;
 }
 
 export interface EditorHandle {
   readonly store: EditorStore;
   /** hide/show the whole editor (e.g. while a play test runs on top) */
   setHidden(hidden: boolean): void;
+  /** Tab currently shown (pass it as `initialTab` when re-mounting). */
+  currentTab(): EditorTab;
+  /** Unmounts the editor and unsubscribes everything from the store (the store itself stays usable). */
   destroy(): void;
 }
 
-type Tab = 'map' | 'defs' | 'waves';
+export type EditorTab = 'map' | 'defs' | 'waves';
+type Tab = EditorTab;
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -39,23 +49,23 @@ function btn(text: string, onClick: () => void, cls = '', title = ''): HTMLButto
   b.addEventListener('click', onClick);
   return b;
 }
-function fmtDate(t: number): string {
-  const d = new Date(t);
+function fmtDate(ms: number): string {
+  const d = new Date(ms);
   return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 }
 
 export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: EditorOptions): EditorHandle {
-  const store = new EditorStore(initialWorld);
+  const store = opts.store ?? new EditorStore(initialWorld);
   const el = h('div', 'ed-root');
   root.append(el);
 
   // ---------------------------------------------------------------- toasts & modal
   const toasts = h('div', 'ed-toasts');
   function toast(text: string, kind: 'info' | 'warn' | 'good' = 'info'): void {
-    const t = h('div', `toast ${kind === 'info' ? '' : kind}`, text);
-    toasts.append(t);
-    setTimeout(() => t.classList.add('fade'), 3200);
-    setTimeout(() => t.remove(), 3800);
+    const node = h('div', `toast ${kind === 'info' ? '' : kind}`, text);
+    toasts.append(node);
+    setTimeout(() => node.classList.add('fade'), 3200);
+    setTimeout(() => node.remove(), 3800);
   }
 
   let closeModal: (() => void) | null = null;
@@ -77,7 +87,7 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   function errorList(errors: string[], max = 12): HTMLElement {
     const ul = h('ul', 'ed-errlist');
     for (const e of errors.slice(0, max)) ul.append(h('li', '', e));
-    if (errors.length > max) ul.append(h('li', 'muted', `…and ${errors.length - max} more`));
+    if (errors.length > max) ul.append(h('li', 'muted', t('ed.more', { n: errors.length - max })));
     return ul;
   }
 
@@ -86,47 +96,47 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     const box = body.querySelector('.ed-import-result') ?? body.appendChild(h('div', 'ed-import-result'));
     box.replaceChildren();
     if (r.fatal || !r.raw) {
-      box.append(h('div', 'menu-error', `${source}: ${r.fatal ?? 'cannot load'}`));
+      box.append(h('div', 'menu-error', `${source}: ${r.fatal ?? t('ed.io.cannotLoad')}`));
       return;
     }
     if (r.validation.ok) {
       store.replace(r.raw);
       close();
-      toast(`Loaded ${source}`, 'good');
+      toast(t('ed.toast.loaded', { source }), 'good');
       return;
     }
     const warn = h('div', 'menu-error');
-    warn.append(h('div', '', `${source}: ${r.validation.errors.length} validation error(s). You can still load it and fix it in the editor.`), errorList(r.validation.errors, 8));
+    warn.append(h('div', '', t('ed.import.hasErrors', { source, n: r.validation.errors.length })), errorList(r.validation.errors, 8));
     const row = h('div', 'row end');
-    row.append(btn('Load anyway', () => { store.replace(r.raw!); close(); toast(`Loaded ${source} with errors`, 'warn'); }, 'primary'));
+    row.append(btn(t('ed.import.loadAnyway'), () => { store.replace(r.raw!); close(); toast(t('ed.toast.loadedWithErrors', { source }), 'warn'); }, 'primary'));
     box.append(warn, row);
   }
 
   function openImport(): void {
-    modal('Import world', (body, close) => {
+    modal(t('ed.import.title'), (body, close) => {
       const fileRow = h('div', 'row');
-      fileRow.append(btn('From file…', async () => {
+      fileRow.append(btn(t('ed.import.fromFile'), async () => {
         const f = await pickFile();
         if (f) loadImported(parseImport(f.text), f.name, close, body);
-      }, 'primary'), h('span', 'muted small-text', 'or paste JSON below'));
+      }, 'primary'), h('span', 'muted small-text', t('ed.import.orPaste')));
       const ta = h('textarea', 'ed-textarea');
       ta.placeholder = '{ "formatVersion": 1, ... }';
       ta.spellcheck = false;
       const row = h('div', 'row end');
-      row.append(btn('Load pasted text', () => loadImported(parseImport(ta.value), 'pasted JSON', close, body)));
+      row.append(btn(t('ed.import.loadPasted'), () => loadImported(parseImport(ta.value), t('ed.import.pastedSource'), close, body)));
       body.append(fileRow, ta, row);
     });
   }
 
   function openExport(): void {
-    modal('Export world', (body, close) => {
+    modal(t('ed.export.title'), (body, close) => {
       const v = store.validate();
-      if (!v.ok) body.append(h('div', 'menu-error', `Note: the world currently has ${v.errors.length} validation error(s); it will be exported as-is.`));
+      if (!v.ok) body.append(h('div', 'menu-error', t('ed.export.invalidNote', { n: v.errors.length })));
       const row = h('div', 'row');
       row.append(
-        btn(`Download ${fileNameFor(store.world)}`, () => { downloadWorld(store.world); close(); toast('Exported', 'good'); }, 'primary'),
-        btn('Copy JSON to clipboard', async () => {
-          try { await copyWorld(store.world); toast('Copied to clipboard', 'good'); close(); } catch (e) { toast(`Clipboard failed: ${(e as Error).message}`, 'warn'); }
+        btn(t('ed.export.download', { file: fileNameFor(store.world) }), () => { downloadWorld(store.world); close(); toast(t('ed.toast.exported'), 'good'); }, 'primary'),
+        btn(t('ed.export.copy'), async () => {
+          try { await copyWorld(store.world); toast(t('ed.toast.copied'), 'good'); close(); } catch (e) { toast(t('ed.toast.clipboardFailed', { msg: (e as Error).message }), 'warn'); }
         }),
       );
       body.append(row);
@@ -134,26 +144,26 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   }
 
   function openSlots(): void {
-    modal('Open saved world', (body, close) => {
+    modal(t('ed.open.title'), (body, close) => {
       const render = () => {
         body.replaceChildren();
         const slots = listSlots();
-        if (!slots.length) body.append(h('div', 'muted', 'No saved worlds in this browser yet.'));
+        if (!slots.length) body.append(h('div', 'muted', t('ed.open.empty')));
         for (const s of slots) {
           const row = h('div', 'row ed-slot');
           const name = h('span', 'grow', s.name);
-          if (s.slot === AUTOSAVE_SLOT) name.append(h('span', 'tag warn', ' autosave'));
-          else if (s.slot !== s.name) name.title = `slot: ${s.slot}`;
+          if (s.slot === AUTOSAVE_SLOT) name.append(h('span', 'tag warn', ` ${t('ed.open.autosave')}`));
+          else if (s.slot !== s.name) name.title = t('ed.open.slot', { slot: s.slot });
           row.append(name, h('span', 'muted small-text', fmtDate(s.savedAt)),
-            btn('Load', () => {
+            btn(t('ed.open.load'), () => {
               const r = loadSlot(s.slot);
-              if (!r || !r.world || typeof r.world !== 'object') { toast('Slot is corrupted', 'warn'); return; }
+              if (!r || !r.world || typeof r.world !== 'object') { toast(t('ed.toast.slotCorrupted'), 'warn'); return; }
               store.replace(r.world);
               close();
               const v = store.validate();
-              toast(`Loaded '${s.name}'${v.ok ? '' : ` (${v.errors.length} errors)`}`, v.ok ? 'good' : 'warn');
+              toast(v.ok ? t('ed.toast.loadedSlot', { name: s.name }) : t('ed.toast.loadedSlotErrors', { name: s.name, n: v.errors.length }), v.ok ? 'good' : 'warn');
             }, 'small primary'),
-            btn('Delete', () => { if (confirm(`Delete saved world '${s.name}'?`)) { deleteSlot(s.slot); render(); } }, 'small danger'));
+            btn(t('ed.open.delete'), () => { if (confirm(t('ed.open.confirmDelete', { name: s.name }))) { deleteSlot(s.slot); render(); } }, 'small danger'));
           body.append(row);
         }
       };
@@ -162,28 +172,28 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   }
 
   function openSave(): void {
-    modal('Save to browser storage', (body, close) => {
+    modal(t('ed.save.title'), (body, close) => {
       const input = h('input', 'me-input ed-wide');
       input.value = String(store.world?.meta?.name ?? 'world');
       const doSave = () => {
         const slot = input.value.trim();
         if (!slot) return;
-        if (slot === AUTOSAVE_SLOT) { toast(`'${AUTOSAVE_SLOT}' is reserved`, 'warn'); return; }
-        if (listSlots().some((s) => s.slot === slot) && !confirm(`Overwrite '${slot}'?`)) return;
-        try { saveSlot(slot, store.world); toast(`Saved '${slot}'`, 'good'); close(); } catch (e) { toast(`Save failed: ${(e as Error).message}`, 'warn'); }
+        if (slot === AUTOSAVE_SLOT) { toast(t('ed.save.reserved', { slot: AUTOSAVE_SLOT }), 'warn'); return; }
+        if (listSlots().some((s) => s.slot === slot) && !confirm(t('ed.save.confirmOverwrite', { slot }))) return;
+        try { saveSlot(slot, store.world); toast(t('ed.toast.saved', { slot }), 'good'); close(); } catch (e) { toast(t('ed.toast.saveFailed', { msg: (e as Error).message }), 'warn'); }
       };
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); });
       const row = h('div', 'row');
-      row.append(h('span', 'muted', 'Slot name'), input, btn('Save', doSave, 'primary'));
+      row.append(h('span', 'muted', t('ed.save.slotName')), input, btn(t('ed.save.save'), doSave, 'primary'));
       body.append(row);
       setTimeout(() => input.select(), 0);
     });
   }
 
   function newWorld(): void {
-    if (!confirm('Start a new empty world? Unsaved changes stay only in the autosave slot.')) return;
-    store.replace(template());
-    toast('New world', 'good');
+    if (!confirm(t('ed.new.confirm'))) return;
+    store.replace(template(t('ed.new.worldName')));
+    toast(t('ed.toast.newWorld'), 'good');
   }
 
   // ---------------------------------------------------------------- validation panel
@@ -197,9 +207,9 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     const r = store.validate();
     validHead.replaceChildren();
     validHead.append(
-      h('span', r.ok ? 'ed-ok' : 'ed-bad', r.ok ? '✓ World is valid' : `✗ ${r.errors.length} validation error${r.errors.length === 1 ? '' : 's'}`),
+      h('span', r.ok ? 'ed-ok' : 'ed-bad', r.ok ? t('ed.valid.ok') : t('ed.valid.bad', { n: r.errors.length })),
       h('span', 'spacer'),
-      h('span', 'muted small-text', validOpen ? 'click to collapse' : 'click to expand'),
+      h('span', 'muted small-text', validOpen ? t('ed.valid.collapse') : t('ed.valid.expand')),
     );
     validList.replaceChildren();
     for (const e of r.errors.slice(0, 200)) {
@@ -207,12 +217,12 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
       const path = errorPath(e);
       if (path && path !== '(root)') {
         li.classList.add('ed-err-link');
-        li.title = 'Show in the editor';
+        li.title = t('ed.valid.show');
         li.addEventListener('click', () => store.focus(path));
       }
       validList.append(li);
     }
-    if (r.errors.length > 200) validList.append(h('li', 'muted', `…and ${r.errors.length - 200} more`));
+    if (r.errors.length > 200) validList.append(h('li', 'muted', t('ed.more', { n: r.errors.length - 200 })));
     valid.classList.toggle('has-errors', !r.ok);
     return r;
   }
@@ -227,34 +237,35 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     valid.classList.remove('collapsed', 'flash');
     void valid.offsetWidth; // restart animation
     valid.classList.add('flash');
-    toast(`Fix ${r.errors.length} error(s) before play testing`, 'warn');
+    toast(t('ed.toast.fixBeforePlay', { n: r.errors.length }), 'warn');
   }
 
   // ---------------------------------------------------------------- top bar
   const top = h('div', 'ed-top panel');
-  const undoBtn = btn('Undo', () => store.undo(), 'ghost', 'Ctrl/Cmd+Z');
-  const redoBtn = btn('Redo', () => store.redo(), 'ghost', 'Shift+Ctrl/Cmd+Z');
+  const undoBtn = btn(t('ed.top.undo'), () => store.undo(), 'ghost', 'Ctrl/Cmd+Z');
+  const redoBtn = btn(t('ed.top.redo'), () => store.redo(), 'ghost', 'Shift+Ctrl/Cmd+Z');
   const syncUndo = () => { undoBtn.disabled = !store.canUndo; redoBtn.disabled = !store.canRedo; };
   syncUndo();
   const nameIn = h('input', 'me-input ed-name');
-  nameIn.title = 'World name (meta.name)';
+  nameIn.title = t('ed.top.nameTitle');
   nameIn.addEventListener('input', () => { const v = nameIn.value; store.update('shell', (w) => { (w.meta ??= { name: '' }).name = v; }, 'meta.name'); });
   nameIn.addEventListener('blur', () => store.endCoalesce('meta.name'));
   const syncName = () => { if (document.activeElement !== nameIn) nameIn.value = String(store.world?.meta?.name ?? ''); };
   syncName();
   top.append(
-    h('span', 'ed-title', 'Editor'), nameIn,
-    btn('New', newWorld, 'ghost'),
-    btn('Open', openSlots, 'ghost', 'Open a world saved in this browser'),
-    btn('Save', openSave, 'ghost', 'Save to browser storage'),
-    btn('Import', openImport, 'ghost', 'Import from a file or pasted JSON'),
-    btn('Export', openExport, 'ghost', 'Download .world.json or copy to clipboard'),
+    h('span', 'ed-title', t('ed.top.title')), nameIn,
+    btn(t('ed.top.new'), newWorld, 'ghost'),
+    btn(t('ed.top.open'), openSlots, 'ghost', t('ed.top.openHint')),
+    btn(t('ed.top.save'), openSave, 'ghost', t('ed.top.saveHint')),
+    btn(t('ed.top.import'), openImport, 'ghost', t('ed.top.importHint')),
+    btn(t('ed.top.export'), openExport, 'ghost', t('ed.top.exportHint')),
     h('span', 'ed-sep'),
     undoBtn,
     redoBtn,
     h('span', 'spacer'),
-    btn('▶ Play test', playTest, 'primary'),
-    btn('Back', () => opts.onExit(), 'ghost'),
+    langSwitcher('lang-switch ed-lang'),
+    btn(t('ed.top.play'), playTest, 'primary'),
+    btn(t('ed.top.back'), () => opts.onExit(), 'ghost'),
   );
 
   // ---------------------------------------------------------------- tabs & panels
@@ -267,8 +278,8 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   };
   body.append(mapPanel, sidePanels.defs, sidePanels.waves);
   const tabButtons = new Map<Tab, HTMLButtonElement>();
-  for (const [id, label] of [['map', 'Map'], ['defs', 'Definitions'], ['waves', 'Waves & rules']] as [Tab, string][]) {
-    const b = btn(label, () => setTab(id), 'ed-tab');
+  for (const id of ['map', 'defs', 'waves'] as Tab[]) {
+    const b = btn(t(`ed.tab.${id}`), () => setTab(id), 'ed-tab');
     tabButtons.set(id, b);
     tabs.append(b);
   }
@@ -276,20 +287,23 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   // Registered before the panels mount, so the tab is visible when their own focus listeners run
   // (a lazily mounted panel subscribes during this dispatch and still receives the request).
   const unsubFocus = store.onFocus((path) => setTab(tabForPath(path)));
-  const unmountMap = mountMapEditor(mapPanel, store, { notify: (t, k) => toast(t, k === 'warn' ? 'warn' : 'info') });
+  const unmountMap = mountMapEditor(mapPanel, store, { notify: (text, k) => toast(text, k === 'warn' ? 'warn' : 'info') });
   const unmountSide: Partial<Record<'defs' | 'waves', () => void>> = {};
-  function setTab(t: Tab): void {
-    for (const [id, b] of tabButtons) b.classList.toggle('active', id === t);
-    mapPanel.classList.toggle('hidden', t !== 'map');
-    for (const k of ['defs', 'waves'] as const) sidePanels[k].classList.toggle('hidden', t !== k);
-    if (t !== 'map' && !unmountSide[t]) {
+  let tab: Tab = 'map';
+  function setTab(next: Tab): void {
+    tab = next;
+    for (const [id, b] of tabButtons) b.classList.toggle('active', id === next);
+    mapPanel.classList.toggle('hidden', next !== 'map');
+    for (const k of ['defs', 'waves'] as const) sidePanels[k].classList.toggle('hidden', next !== k);
+    if (next !== 'map' && !unmountSide[next]) {
+      const side = next;
       // Mounted lazily on first visit, kept mounted afterwards (they subscribe to the store themselves).
-      try { unmountSide[t] = mountDefsEditor(sidePanels[t], store, {
-        section: t,
+      try { unmountSide[side] = mountDefsEditor(sidePanels[side], store, {
+        section: side,
         notify: (text, kind) => toast(text, kind === 'warn' ? 'warn' : 'info'),
       }); } catch (e) {
         console.error(e);
-        sidePanels[t].replaceChildren(h('div', 'menu-error', `Editor panel failed to load: ${(e as Error).message}`));
+        sidePanels[side].replaceChildren(h('div', 'menu-error', t('ed.panelFailed', { msg: (e as Error).message })));
       }
     }
   }
@@ -301,7 +315,7 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   }
 
   el.append(top, tabs, body, valid, toasts);
-  setTab('map');
+  setTab(opts.initialTab ?? 'map');
   runValidation();
 
   // ---------------------------------------------------------------- store, keys, autosave
@@ -329,8 +343,10 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   return {
     store,
     setHidden(hidden: boolean) { el.classList.toggle('hidden', hidden); },
+    currentTab: () => tab,
     destroy() {
       clearTimeout(vTimer);
+      closeModal?.();
       window.removeEventListener('keydown', onKey);
       unsub();
       unsubFocus();

@@ -8,6 +8,7 @@ import { FORMAT_VERSION } from '../core/schema';
 import { validateWorld, type ValidationResult } from '../core/validate';
 import type { EditorStore } from './store';
 import type { TdNative } from '../native';
+import { t } from '../i18n';
 
 /** Electron bridge (electron/preload.cjs), or null in the plain browser build. */
 export function native(): TdNative | null {
@@ -74,7 +75,7 @@ export function fileNameFor(world: WorldInput): string {
 export function downloadWorld(world: WorldInput): void {
   const nat = native();
   if (nat) {
-    nat.saveWorldFile(fileNameFor(world), worldToJson(world)).catch((e) => alert(`Export failed: ${(e as Error).message}`));
+    nat.saveWorldFile(fileNameFor(world), worldToJson(world)).catch((e) => alert(t('ed.io.exportFailed', { msg: (e as Error).message })));
     return;
   }
   const blob = new Blob([worldToJson(world)], { type: 'application/json' });
@@ -108,12 +109,12 @@ export function parseImport(text: string): ImportResult {
   try {
     json = JSON.parse(text);
   } catch (e) {
-    const msg = `not valid JSON: ${(e as Error).message}`;
+    const msg = t('ed.io.notJson', { msg: (e as Error).message });
     return { fatal: msg, validation: { ok: false, errors: [msg] } };
   }
   const validation = validateWorld(json);
   if (!json || typeof json !== 'object' || Array.isArray(json)) {
-    return { fatal: 'not a JSON object', validation };
+    return { fatal: t('ed.io.notObject'), validation };
   }
   return { raw: json as WorldInput, validation };
 }
@@ -123,8 +124,8 @@ export function pickFile(accept = '.json,application/json'): Promise<{ name: str
   const nat = native();
   if (nat) {
     return nat.openWorldFile().then(
-      (text) => (text === null ? null : { name: 'selected file', text }),
-      (e) => { alert(`Import failed: ${(e as Error).message}`); return null; },
+      (text) => (text === null ? null : { name: t('ed.io.selectedFile'), text }),
+      (e) => { alert(t('ed.io.importFailed', { msg: (e as Error).message })); return null; },
     );
   }
   return new Promise((resolve) => {
@@ -205,15 +206,15 @@ export function bindNativeMenu(store: EditorStore): () => void {
       const text = await nat.openWorldFile();
       if (text === null) return;
       const r = parseImport(text);
-      if (r.fatal || !r.raw) { alert(`Import failed: ${r.fatal ?? 'cannot load'}`); return; }
+      if (r.fatal || !r.raw) { alert(t('ed.io.importFailed', { msg: r.fatal ?? t('ed.io.cannotLoad') })); return; }
       if (!r.validation.ok) {
         const errs = r.validation.errors;
-        const head = errs.slice(0, 8).join('\n') + (errs.length > 8 ? `\n…and ${errs.length - 8} more` : '');
-        if (!confirm(`${errs.length} validation error(s):\n${head}\n\nLoad anyway and fix it in the editor?`)) return;
+        const head = errs.slice(0, 8).join('\n') + (errs.length > 8 ? `\n${t('ed.more', { n: errs.length - 8 })}` : '');
+        if (!confirm(t('ed.io.confirmErrors', { n: errs.length, list: head }))) return;
       }
       store.replace(r.raw);
     } catch (e) {
-      alert(`${cmd === 'export' ? 'Export' : 'Import'} failed: ${(e as Error).message}`);
+      alert(t(cmd === 'export' ? 'ed.io.exportFailed' : 'ed.io.importFailed', { msg: (e as Error).message }));
     }
   });
 }

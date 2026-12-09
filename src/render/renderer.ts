@@ -146,6 +146,7 @@ export class Renderer {
     // overlays (bars) on top of all bodies
     for (const e of ents) this.drawBars(src, cam, e, pos(e), opt.now, e.id === opt.selectedId || e.id === opt.hoverId);
 
+    if (world.rules.squads.enabled) this.drawRally(src, cam, opt.localSide === undefined ? 'player' : opt.localSide, opt.now);
     if (opt.ghost) this.drawGhost(defs, cam, opt.ghost);
     ctx.restore();
   }
@@ -281,6 +282,40 @@ export class Renderer {
         ctx.textAlign = 'center';
         ctx.fillText(sp.id, p.x, p.y - r - 3);
       }
+    }
+  }
+
+  /** rules.squads: rally flag of the local side (spectator: both sides) */
+  private drawRally(src: RenderSource, cam: Camera, localSide: Side | null, now: number): void {
+    const ctx = this.ctx;
+    const s = cam.scale;
+    for (const side of ['player', 'enemy'] as Side[]) {
+      if (localSide && side !== localSide) continue;
+      const r = src.state.sides[side]?.rally;
+      if (!r) continue;
+      const p = cam.worldToScreen(r.x, r.y);
+      const hgt = Math.max(16, s * 1.1);
+      const pulse = 0.5 + 0.5 * Math.sin(now * 3);
+      ctx.strokeStyle = SIDE_COLOR[side];
+      ctx.globalAlpha = 0.35 + 0.35 * pulse;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, hgt * 0.45, hgt * 0.22, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#e6ebf5';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x, p.y - hgt);
+      ctx.stroke();
+      ctx.fillStyle = SIDE_COLOR[side];
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - hgt);
+      ctx.lineTo(p.x + hgt * 0.6, p.y - hgt * 0.8);
+      ctx.lineTo(p.x, p.y - hgt * 0.6);
+      ctx.closePath();
+      ctx.fill();
     }
   }
 
@@ -531,6 +566,21 @@ export class Renderer {
       } else {
         ctx.fillStyle = k < threshold ? '#e6a23c' : '#e8d27a';
         ctx.fillRect(cx - bw / 2, y, bw * k, bh);
+      }
+    }
+    // fuel (rules.fuel): thin cyan bar under the others
+    if (e.kind === 'unit' && e.fuel !== undefined && src.world.rules.fuel.enabled) {
+      const u = def as UnitDef;
+      if (u.fuel > 0) {
+        const k = Math.max(0, Math.min(1, e.fuel / u.fuel));
+        const hasAmmoBar = def.ammoCapacity > 0 && !def.infiniteAmmo && u.behavior !== 'supply';
+        const y = top + (bh + 2) * (hasAmmoBar ? 2 : 1);
+        const fh = Math.max(2, bh * 0.75);
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.fillRect(cx - bw / 2 - 1, y - 1, bw + 2, fh + 2);
+        const low = k <= u.retreatFuel;
+        ctx.fillStyle = k < 0.15 ? (Math.sin(now * Math.PI * 4) > 0 ? '#ff3b30' : '#6b1a16') : low ? '#e6a23c' : '#4fd0e0';
+        ctx.fillRect(cx - bw / 2, y, bw * k, fh);
       }
     }
   }
