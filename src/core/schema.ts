@@ -413,6 +413,9 @@ export const WorldSchema = z.object({
     author: z.string().default('').describe('Author'),
     description: z.string().default('').describe('Short description'),
     briefing: z.string().default('').describe('Shown to the player when the game starts (arcade levels: what this level teaches)'),
+    loc: z.record(z.string(), z.object({
+      name: z.string().optional(), description: z.string().optional(), briefing: z.string().optional(),
+    })).default({}).describe('Translations by UI language code (en / ru / uk): name, description, briefing'),
   }),
   rules: RulesSchema.default(RulesSchema.parse({})),
   armorClasses: z.array(ArmorClassSchema).min(1),
