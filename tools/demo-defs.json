@@ -1,0 +1,803 @@
+{
+  "armorClasses": [
+    {
+      "id": "infantry",
+      "name": "Infantry"
+    },
+    {
+      "id": "light",
+      "name": "Light Vehicle"
+    },
+    {
+      "id": "armored",
+      "name": "Armored"
+    },
+    {
+      "id": "structure",
+      "name": "Structure"
+    },
+    {
+      "id": "air",
+      "name": "Air"
+    }
+  ],
+  "ammoTypes": [
+    {
+      "id": "rifle_rounds",
+      "name": "Rifle Rounds",
+      "damage": 6,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 0.6,
+        "armored": 0.15,
+        "structure": 0.1,
+        "air": 0.3
+      },
+      "splashRadius": 0,
+      "cost": 0.2,
+      "color": "#f2d16b"
+    },
+    {
+      "id": "ap_shells",
+      "name": "AP Shells",
+      "damage": 40,
+      "vsArmor": {
+        "infantry": 0.4,
+        "light": 0.9,
+        "armored": 1.6,
+        "structure": 1.3,
+        "air": 0.05
+      },
+      "splashRadius": 0,
+      "cost": 1.2,
+      "color": "#c0c8d4"
+    },
+    {
+      "id": "he_shells",
+      "name": "HE Shells",
+      "damage": 28,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 1.4,
+        "armored": 0.5,
+        "structure": 0.8,
+        "air": 0.05
+      },
+      "splashRadius": 1.2,
+      "cost": 1,
+      "color": "#ff8a3d"
+    },
+    {
+      "id": "aa_flak",
+      "name": "AA Flak",
+      "damage": 22,
+      "vsArmor": {
+        "infantry": 0.1,
+        "light": 0.1,
+        "armored": 0.05,
+        "structure": 0.05,
+        "air": 1.8
+      },
+      "splashRadius": 0.8,
+      "cost": 0.8,
+      "color": "#7ee0ff"
+    },
+    {
+      "id": "missiles",
+      "name": "Missiles",
+      "damage": 65,
+      "vsArmor": {
+        "infantry": 0.3,
+        "light": 0.7,
+        "armored": 1.5,
+        "structure": 1.1,
+        "air": 1.6
+      },
+      "splashRadius": 0.3,
+      "cost": 3,
+      "color": "#ff4d6d"
+    }
+  ],
+  "weapons": [
+    {
+      "id": "mg",
+      "name": "Machine Gun",
+      "range": 4,
+      "reloadTime": 0.15,
+      "projectileSpeed": 0,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "autocannon",
+      "name": "Autocannon",
+      "range": 5,
+      "reloadTime": 0.6,
+      "projectileSpeed": 25,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "ap_shells",
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "cannon_heavy",
+      "name": "Heavy Cannon",
+      "range": 7,
+      "reloadTime": 2.5,
+      "projectileSpeed": 12,
+      "accuracy": 0.75,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "ap_shells",
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "flak_gun",
+      "name": "Flak Gun",
+      "range": 6,
+      "reloadTime": 0.4,
+      "projectileSpeed": 30,
+      "accuracy": 0.7,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "aa_flak"
+      ],
+      "targets": [
+        "air"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "sam_launcher",
+      "name": "SAM Launcher",
+      "range": 9,
+      "reloadTime": 1.8,
+      "projectileSpeed": 10,
+      "accuracy": 0.9,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "missiles"
+      ],
+      "targets": [
+        "air",
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "rifle",
+      "name": "Rifle",
+      "range": 3.5,
+      "reloadTime": 0.5,
+      "projectileSpeed": 0,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "tank_gun",
+      "name": "Tank Gun",
+      "range": 5,
+      "reloadTime": 1.6,
+      "projectileSpeed": 14,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "ap_shells",
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "rocket_pod",
+      "name": "Rocket Pod",
+      "range": 4,
+      "reloadTime": 0.9,
+      "projectileSpeed": 18,
+      "accuracy": 0.75,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "missiles"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "bomb",
+      "name": "Bomb",
+      "range": 1.5,
+      "reloadTime": 3,
+      "projectileSpeed": 10,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    }
+  ],
+  "towers": [
+    {
+      "id": "mg_nest",
+      "name": "MG Nest",
+      "cost": 120,
+      "hp": 250,
+      "armorClass": "structure",
+      "turnRate": 180,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 400,
+      "buildTime": 3,
+      "upgrades": [
+        "up_turret_motor",
+        "up_radar",
+        "up_ammo_rack",
+        "up_coax_mg"
+      ],
+      "color": "#6b8e23"
+    },
+    {
+      "id": "cannon_tower",
+      "name": "Cannon Tower",
+      "cost": 320,
+      "hp": 600,
+      "armorClass": "structure",
+      "turnRate": 45,
+      "detectionRange": 6,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "cannon_heavy"
+      ],
+      "ammoCapacity": 40,
+      "buildTime": 6,
+      "upgrades": [
+        "up_turret_motor",
+        "up_radar",
+        "up_ammo_rack",
+        "up_coax_mg"
+      ],
+      "color": "#556b2f"
+    },
+    {
+      "id": "flak_tower",
+      "name": "Flak Tower",
+      "cost": 260,
+      "hp": 400,
+      "armorClass": "structure",
+      "turnRate": 120,
+      "detectionRange": 6.5,
+      "detectionAccuracy": 0.7,
+      "weapons": [
+        "flak_gun"
+      ],
+      "ammoCapacity": 120,
+      "buildTime": 5,
+      "upgrades": [
+        "up_turret_motor",
+        "up_radar",
+        "up_ammo_rack"
+      ],
+      "color": "#4682b4"
+    },
+    {
+      "id": "missile_tower",
+      "name": "Missile Tower",
+      "cost": 550,
+      "hp": 500,
+      "armorClass": "structure",
+      "turnRate": 90,
+      "detectionRange": 9.5,
+      "detectionAccuracy": 0.85,
+      "weapons": [
+        "sam_launcher"
+      ],
+      "ammoCapacity": 16,
+      "buildTime": 8,
+      "locked": true,
+      "upgrades": [
+        "up_radar",
+        "up_ammo_rack"
+      ],
+      "color": "#8b0000"
+    }
+  ],
+  "units": [
+    {
+      "id": "infantry",
+      "name": "Infantry",
+      "cost": 40,
+      "hp": 60,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "rifle"
+      ],
+      "infiniteAmmo": true,
+      "movement": "road",
+      "speed": 0.8,
+      "behavior": "assault",
+      "bounty": 8,
+      "radius": 0.25,
+      "color": "#d2b48c"
+    },
+    {
+      "id": "apc",
+      "name": "APC",
+      "cost": 140,
+      "hp": 220,
+      "armorClass": "light",
+      "turnRate": 120,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "autocannon"
+      ],
+      "ammoCapacity": 80,
+      "movement": "road",
+      "speed": 1.4,
+      "behavior": "assault",
+      "bounty": 25,
+      "radius": 0.4,
+      "color": "#9aa79a"
+    },
+    {
+      "id": "tank",
+      "name": "Tank",
+      "cost": 380,
+      "hp": 650,
+      "armorClass": "armored",
+      "turnRate": 60,
+      "detectionRange": 5,
+      "detectionAccuracy": 0.65,
+      "weapons": [
+        "tank_gun"
+      ],
+      "ammoCapacity": 30,
+      "movement": "road",
+      "speed": 1,
+      "behavior": "entrench",
+      "bounty": 60,
+      "radius": 0.5,
+      "color": "#4f5d4f"
+    },
+    {
+      "id": "buggy",
+      "name": "Buggy",
+      "cost": 90,
+      "hp": 110,
+      "armorClass": "light",
+      "turnRate": 150,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.55,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 200,
+      "movement": "ground",
+      "speed": 2.4,
+      "behavior": "raider",
+      "bounty": 18,
+      "radius": 0.3,
+      "color": "#c2a24a"
+    },
+    {
+      "id": "attack_plane",
+      "name": "Attack Plane",
+      "cost": 420,
+      "hp": 180,
+      "armorClass": "air",
+      "turnRate": 90,
+      "detectionRange": 5,
+      "detectionAccuracy": 0.7,
+      "weapons": [
+        "rocket_pod"
+      ],
+      "ammoCapacity": 24,
+      "movement": "air",
+      "speed": 3,
+      "evasion": 0.3,
+      "behavior": "assault",
+      "bounty": 70,
+      "radius": 0.5,
+      "color": "#7f9fbf"
+    },
+    {
+      "id": "bomber",
+      "name": "Bomber",
+      "cost": 520,
+      "hp": 260,
+      "armorClass": "air",
+      "turnRate": 45,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.65,
+      "weapons": [
+        "bomb"
+      ],
+      "ammoCapacity": 8,
+      "movement": "air",
+      "speed": 1.2,
+      "evasion": 0.1,
+      "behavior": "assault",
+      "bounty": 90,
+      "radius": 0.7,
+      "color": "#5f6f8f"
+    },
+    {
+      "id": "stealth_drone",
+      "name": "Stealth Drone",
+      "cost": 300,
+      "hp": 90,
+      "armorClass": "air",
+      "turnRate": 120,
+      "detectionRange": 5,
+      "detectionAccuracy": 0.7,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 150,
+      "movement": "air",
+      "speed": 2.2,
+      "evasion": 0.4,
+      "stealth": 0.7,
+      "behavior": "raider",
+      "bounty": 50,
+      "radius": 0.35,
+      "color": "#3a3a4a"
+    },
+    {
+      "id": "supply_truck",
+      "name": "Supply Truck",
+      "cost": 100,
+      "hp": 150,
+      "armorClass": "light",
+      "turnRate": 120,
+      "detectionRange": 3,
+      "detectionAccuracy": 0.4,
+      "movement": "road",
+      "speed": 1.6,
+      "behavior": "supply",
+      "cargo": 100,
+      "bounty": 20,
+      "radius": 0.4,
+      "color": "#b0a060"
+    },
+    {
+      "id": "supply_heli",
+      "name": "Supply Helicopter",
+      "cost": 220,
+      "hp": 160,
+      "armorClass": "air",
+      "turnRate": 90,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.5,
+      "movement": "air",
+      "speed": 2,
+      "evasion": 0.2,
+      "behavior": "supply",
+      "cargo": 60,
+      "bounty": 40,
+      "radius": 0.5,
+      "locked": true,
+      "color": "#8fa0b0"
+    }
+  ],
+  "buildings": [
+    {
+      "id": "hq",
+      "name": "hq",
+      "kind": "hq",
+      "w": 3,
+      "h": 3,
+      "hp": 3000,
+      "cost": 0,
+      "armorClass": "structure",
+      "detectionRange": 5,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 0,
+      "infiniteAmmo": true
+    },
+    {
+      "id": "ammo_factory",
+      "name": "ammo_factory",
+      "kind": "factory",
+      "w": 2,
+      "h": 2,
+      "hp": 800,
+      "cost": 250,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "productionRate": 4,
+      "produces": [
+        "rifle_rounds",
+        "ap_shells",
+        "he_shells",
+        "aa_flak",
+        "missiles"
+      ],
+      "storage": 600,
+      "truckUnit": "supply_truck",
+      "truckCount": 2,
+      "truckRebuildTime": 12
+    },
+    {
+      "id": "depot",
+      "name": "depot",
+      "kind": "depot",
+      "cost": 120,
+      "storage": 400,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "hp": 500
+    },
+    {
+      "id": "barracks",
+      "name": "barracks",
+      "kind": "barracks",
+      "cost": 200,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "hp": 700
+    },
+    {
+      "id": "airfield",
+      "name": "airfield",
+      "kind": "airfield",
+      "locked": true,
+      "cost": 400,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "hp": 900
+    },
+    {
+      "id": "lab",
+      "name": "lab",
+      "kind": "lab",
+      "cost": 300,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "hp": 600
+    }
+  ],
+  "upgrades": [
+    {
+      "id": "up_turret_motor",
+      "name": "up_turret_motor",
+      "scope": "local",
+      "cost": 100,
+      "researchTime": 15,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "turnRate",
+          "op": "mul",
+          "value": 1.6
+        }
+      ]
+    },
+    {
+      "id": "up_radar",
+      "name": "up_radar",
+      "scope": "local",
+      "cost": 150,
+      "researchTime": 20,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "detectionRange",
+          "op": "add",
+          "value": 2
+        },
+        {
+          "type": "stat",
+          "stat": "detectionAccuracy",
+          "op": "add",
+          "value": 0.3
+        }
+      ]
+    },
+    {
+      "id": "up_ammo_rack",
+      "name": "up_ammo_rack",
+      "scope": "local",
+      "cost": 150,
+      "researchTime": 20,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "ammoCapacity",
+          "op": "mul",
+          "value": 1.5
+        }
+      ]
+    },
+    {
+      "id": "up_coax_mg",
+      "name": "up_coax_mg",
+      "scope": "local",
+      "cost": 200,
+      "researchTime": 25,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "addWeapon",
+          "weaponId": "mg"
+        }
+      ]
+    },
+    {
+      "id": "research_aa_shells",
+      "name": "research_aa_shells",
+      "scope": "global",
+      "cost": 300,
+      "researchTime": 30,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": [
+          "cannon_tower"
+        ]
+      },
+      "effects": [
+        {
+          "type": "addTargetLayer",
+          "layer": "air"
+        }
+      ]
+    },
+    {
+      "id": "research_missiles",
+      "name": "research_missiles",
+      "scope": "global",
+      "cost": 400,
+      "researchTime": 40,
+      "appliesTo": {
+        "kind": "any",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "unlock",
+          "defId": "missile_tower"
+        }
+      ]
+    },
+    {
+      "id": "research_airfield",
+      "name": "research_airfield",
+      "scope": "global",
+      "cost": 450,
+      "researchTime": 45,
+      "requires": [
+        "research_missiles"
+      ],
+      "appliesTo": {
+        "kind": "any",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "unlock",
+          "defId": "airfield"
+        }
+      ]
+    },
+    {
+      "id": "research_heli_logistics",
+      "name": "research_heli_logistics",
+      "scope": "global",
+      "cost": 500,
+      "researchTime": 50,
+      "requires": [
+        "research_airfield"
+      ],
+      "appliesTo": {
+        "kind": "any",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "unlock",
+          "defId": "supply_heli"
+        }
+      ]
+    },
+    {
+      "id": "research_better_optics",
+      "name": "research_better_optics",
+      "scope": "global",
+      "cost": 250,
+      "researchTime": 25,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "accuracy",
+          "op": "mul",
+          "value": 1.15
+        }
+      ]
+    },
+    {
+      "id": "research_fast_factory",
+      "name": "research_fast_factory",
+      "scope": "global",
+      "cost": 600,
+      "researchTime": 60,
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "ammo_factory"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "productionRate",
+          "op": "mul",
+          "value": 1.5
+        }
+      ]
+    }
+  ]
+}

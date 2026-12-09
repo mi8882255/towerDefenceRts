@@ -1,0 +1,182 @@
+/**
+ * Runtime contracts of the simulation. Pure data — no DOM, no classes with hidden state.
+ * GameState must be JSON-serialisable (save games / replays / desync checks later).
+ */
+import type { Layer, Side, World } from './schema';
+
+export type EntityId = number;
+
+export interface Vec2 { x: number; y: number }
+
+export type EntityKind = 'unit' | 'tower' | 'building';
+
+export interface WeaponState {
+  weaponId: string;
+  /** turret heading, degrees, 0 = +x, 90 = +y (screen down) */
+  angle: number;
+  /** seconds until it may fire again */
+  cooldown: number;
+  targetId: EntityId | null;
+}
+
+export type UnitState =
+  | 'moving'      // following path
+  | 'engaging'    // stopped, shooting
+  | 'entrenched'  // dug in for good
+  | 'loading'     // supply: taking ammo at factory/depot
+  | 'delivering'  // supply: driving to a consumer
+  | 'unloading'   // supply: handing over ammo
+  | 'returning'   // supply: back to home factory
+  | 'idle';
+
+export interface Entity {
+  id: EntityId;
+  kind: EntityKind;
+  defId: string;
+  side: Side;
+  /** centre position, tiles */
+  x: number;
+  y: number;
+  /** air units are 'air', everything else 'ground' */
+  layer: Layer;
+  hp: number;
+  /** body heading, degrees (units) */
+  angle: number;
+  weapons: WeaponState[];
+  /** ammoTypeId -> rounds stored */
+  ammo: Record<string, number>;
+  /** local upgrades bought for this entity */
+  upgrades: string[];
+  /** >0 while under construction (structures) — inactive until 0 */
+  buildRemaining: number;
+
+  // ---- structures
+  /** top-left tile + footprint, structures only */
+  tile?: { x: number; y: number; w: number; h: number };
+
+  // ---- units
+  state?: UnitState;
+  path?: Vec2[];
+  pathIndex?: number;
+  /** supply trucks: home factory, current delivery target */
+  homeId?: EntityId;
+  deliverToId?: EntityId | null;
+
+  // ---- factories
+  /** ammo type currently being produced */
+  producing?: string | null;
+  /** fractional production accumulator */
+  productionProgress?: number;
+  /** truck ids owned by this factory */
+  trucks?: EntityId[];
+  /** seconds until next truck is rebuilt */
+  truckRebuild?: number;
+}
+
+export interface Projectile {
+  id: number;
+  side: Side;
+  ammoTypeId: string;
+  weaponId: string;
+  sourceId: EntityId;
+  x: number; y: number;
+  /** impact point */
+  tx: number; ty: number;
+  speed: number;
+  /** pre-rolled at fire time; if true damage goes to targetId (plus splash) */
+  hit: boolean;
+  targetId: EntityId | null;
+  damage: number;
+}
+
+export interface Research {
+  upgradeId: string;
+  remaining: number;
+}
+
+export interface SideState {
+  money: number;
+  /** completed global upgrades */
+  researched: string[];
+  researching: Research[];
+}
+
+export type Outcome = 'playing' | 'won' | 'lost';
+
+export interface GameState {
+  tick: number;
+  /** seconds */
+  time: number;
+  nextId: number;
+  rngState: number;
+  entities: Record<EntityId, Entity>;
+  projectiles: Projectile[];
+  sides: Record<Side, SideState>;
+  /** per wave index: how many units of each group already spawned */
+  waveProgress: { spawned: number[] }[];
+  outcome: Outcome;
+}
+
+// ---------------------------------------------------------------- commands (UI -> sim)
+
+export type Command =
+  | { type: 'build'; side: Side; defId: string; x: number; y: number }   // top-left tile
+  | { type: 'sell'; side: Side; entityId: EntityId }
+  | { type: 'upgradeEntity'; side: Side; entityId: EntityId; upgradeId: string }
+  | { type: 'research'; side: Side; upgradeId: string }
+  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId: string }
+  | { type: 'setProduction'; side: Side; entityId: EntityId; ammoTypeId: string | null };
+
+// ---------------------------------------------------------------- events (sim -> render/UI), per tick
+
+export type GameEvent =
+  | { type: 'shot'; sourceId: EntityId; weaponId: string; x: number; y: number; tx: number; ty: number; hit: boolean }
+  | { type: 'impact'; x: number; y: number; radius: number; ammoTypeId: string }
+  | { type: 'damage'; entityId: EntityId; amount: number }
+  | { type: 'destroyed'; entityId: EntityId; defId: string; kind: EntityKind; side: Side; x: number; y: number }
+  | { type: 'spawned'; entityId: EntityId }
+  | { type: 'built'; entityId: EntityId }
+  | { type: 'researched'; side: Side; upgradeId: string }
+  | { type: 'commandRejected'; command: Command; reason: string }
+  | { type: 'outOfAmmo'; entityId: EntityId }
+  | { type: 'delivered'; truckId: EntityId; toId: EntityId; rounds: number }
+  | { type: 'outcome'; outcome: Outcome };
+
+// ---------------------------------------------------------------- module interfaces
+
+/** Static map data derived from World.map (src/core/grid.ts). */
+export interface Grid {
+  width: number;
+  height: number;
+  /** index = y * width + x -> terrainTypes index */
+  terrain: Uint8Array;
+  /** structure entity id occupying the tile, 0 = free */
+  occupancy: Int32Array;
+  /** bumped whenever occupancy changes; pathfinding caches key on it */
+  version: number;
+}
+
+/** Per-tick context passed to every system. */
+export interface SimContext {
+  world: World;
+  /** id-indexed lookup maps built once from world arrays */
+  defs: DefIndex;
+  grid: Grid;
+  state: GameState;
+  dt: number;
+  events: GameEvent[];
+  rng: () => number;
+}
+
+export interface DefIndex {
+  armorClasses: Map<string, World['armorClasses'][number]>;
+  ammoTypes: Map<string, World['ammoTypes'][number]>;
+  weapons: Map<string, World['weapons'][number]>;
+  towers: Map<string, World['towers'][number]>;
+  units: Map<string, World['units'][number]>;
+  buildings: Map<string, World['buildings'][number]>;
+  upgrades: Map<string, World['upgrades'][number]>;
+  terrainTypes: World['terrainTypes'];
+  /** terrain char -> index into terrainTypes */
+  terrainByChar: Map<string, number>;
+}
