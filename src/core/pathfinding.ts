@@ -155,7 +155,10 @@ export function nearestRoadTile(grid: Grid, defs: DefIndex, p: Vec2): Vec2 | nul
         if (!isFreeRoad(grid, defs, y * grid.width + x)) continue;
         const dx = x + 0.5 - p.x, dy = y + 0.5 - p.y;
         const d = dx * dx + dy * dy;
-        if (d < bestD) { bestD = d; best = { x: x + 0.5, y: y + 0.5 }; }
+        // equal distance: the smaller y wins, then the smaller |dx| (mirror-symmetric: tile rings around a point on a
+        // tile border are not, so first-found would favour one side of a mirrored map)
+        const tie = best !== null && Math.abs(d - bestD) < 1e-9 && (y + 0.5 < best.y || (y + 0.5 === best.y && Math.abs(dx) < Math.abs(best.x - p.x)));
+        if (d < bestD - 1e-9 || tie) { bestD = d; best = { x: x + 0.5, y: y + 0.5 }; }
       }
     }
   }

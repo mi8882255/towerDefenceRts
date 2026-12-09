@@ -913,14 +913,21 @@ let aiCmds = 0;
 for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   if (bot && i % botEvery === 0) { botProduction(); botColumnOrders(); botBuild(); }
   if (bot && i % tickRate === 0 && ambushMode()) ambushArrivals();
-  if (enemyAi && i > 0 && i % aiEvery === 0) for (const c of enemyAi.decide(buildAiView(sim, 'enemy')).commands) {
+  // Both AIs think on the same tick: the side whose commands are enqueued first gets the lower entity ids, which is a
+  // measurable edge in the core's update order, so the order alternates (keeps computer-vs-computer games fair).
+  const thinkEnemy = () => {
+    if (enemyAi && i > 0 && i % aiEvery === 0) for (const c of enemyAi.decide(buildAiView(sim, 'enemy')).commands) {
     sim.enqueue(c); aiCmds++;
     if (log) console.log(`  ${sim.state.time.toFixed(1)} ai ${JSON.stringify(c)}  (money ${sim.state.sides.enemy.money.toFixed(0)})`);
   }
-  if (playerAi && i > 0 && i % aiEvery === 0) for (const c of playerAi.decide(buildAiView(sim, 'player')).commands) {
+  };
+  const thinkPlayer = () => {
+    if (playerAi && i > 0 && i % aiEvery === 0) for (const c of playerAi.decide(buildAiView(sim, 'player')).commands) {
     sim.enqueue(c);
     if (log) console.log(`  ${sim.state.time.toFixed(1)} pai ${JSON.stringify(c)}  (money ${sim.state.sides.player.money.toFixed(0)})`);
   }
+  };
+  if ((i / aiEvery) % 2 < 1) { thinkEnemy(); thinkPlayer(); } else { thinkPlayer(); thinkEnemy(); }
   record(sim.step());
   if (i % tickRate === 0) trackHeat();
   if ((i + 1) % printEvery === 0) timeline();

@@ -68,11 +68,20 @@ export interface AiBuildingInfo {
   res?: true;
 }
 
+/** One of my ground combat units for the scripted army plan (not sent to the LLM): ids for orderUnits. */
+export interface AiArmyUnit {
+  id: number; def: string; x: number; y: number;
+  /** waiting: state holding at the rally point, or under an entrench order (dug in or on its way) */
+  held?: true;
+  /** retreating / rearming (sustain): leave it alone */
+  away?: true;
+}
+
 /** A group of my own combat units (for orderUnits): centre and unit ids. */
 export interface AiSquad { x: number; y: number; ids: number[]; types: Record<string, number>; dug?: number }
 
 export interface AiUnitInfo {
-  id: string; cost: number; hp: number; move: Movement; role: UnitBehavior;
+  id: string; cost: number; hp: number; speed: number; move: Movement; role: UnitBehavior;
   armor: string; dps: Dps;
   /** orders it can take (entrench, camouflage), research included */
   ab?: string[];
@@ -127,6 +136,8 @@ export interface AiView {
     units: Record<string, number>;
     /** my ground combat units in up to 3 groups (up to 6 ids each) (ids for orderUnits; dug = how many are dug in) */
     squads: AiSquad[];
+    /** every ground combat unit of mine that is not retreating (scripted AI only; left out of LLM prompts), up to 60 */
+    army?: AiArmyUnit[];
   };
   enemy: {
     /** visible opponent units by def id (supply excluded; undetected stealth units are hidden) */
@@ -141,6 +152,9 @@ export interface AiView {
     towers: Record<string, number>;
     /** opponent structures able to shoot aircraft */
     antiAir: number;
+    /** visible opponent structures (buildings + towers) and the opponent HQ's hp %, if visible */
+    structs: number;
+    hqHp?: number;
   };
   spots: {
     /** best 1x1 tower tiles by covered opponent traffic (all reachable by supply trucks) */
@@ -168,6 +182,8 @@ export interface AiView {
   spawns: string[];
   /** building def named by some unit's `needs` -> my finished buildings of it (spawnUnit fromId); [] = none */
   launch: Record<string, number[]>;
+  /** rules.squads on: unit cap at the rally point and whether my rally point is set (scripted AI only) */
+  rally?: { max: number; set: boolean };
   /** rules.fuel on: my fuel situation */
   fuel?: AiFuelInfo;
   /** phase 10b rules.roles (absent = full): structures = never spawnUnit / orderUnits; units = never build */

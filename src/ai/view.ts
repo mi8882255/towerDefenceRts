@@ -11,7 +11,7 @@ import {
   effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
 import type {
-  AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiSquad, AiStructure,
+  AiArmyUnit, AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiSquad, AiStructure,
   AiTowerInfo, AiUnitInfo, AiView, Dps,
 } from './types';
 
@@ -25,6 +25,7 @@ const MAX_GROUPS = 6;
 const MAX_SQUADS = 3;
 const MAX_SQUAD_IDS = 6;
 const MAX_RESOURCE_SPOTS = 2;
+const MAX_ARMY = 60;
 const GROUP_RADIUS = 4;
 
 export const opponentOf = (side: Side): Side => (side === 'player' ? 'enemy' : 'player');
@@ -193,11 +194,18 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const myUnits: Record<string, number> = {};
   const squadCl: { sx: number; sy: number; n: number; ids: number[]; types: Record<string, number>; dug: number }[] = [];
   let buildingIncome = 0;
+  const army: AiArmyUnit[] = [];
   for (const e of mineAll) {
     if (e.kind === 'unit') {
       const u = defs.units.get(e.defId);
       if (u && u.behavior !== 'supply' && u.behavior !== 'engineer') {
         countInto(myUnits, e.defId);
+        if (e.layer === 'ground' && army.length < MAX_ARMY) {
+          const a: AiArmyUnit = { id: e.id, def: e.defId, x: r0(e.x), y: r0(e.y) };
+          if (e.state === 'retreating' || e.state === 'rearming') a.away = true;
+          else if (e.state === 'holding' || e.state === 'entrenched' || e.order?.type === 'entrench') a.held = true;
+          army.push(a);
+        }
         if (e.layer === 'ground') {
           let c = squadCl.find((c) => Math.hypot(c.sx / c.n - e.x, c.sy / c.n - e.y) <= GROUP_RADIUS);
           if (!c) { c = { sx: 0, sy: 0, n: 0, ids: [], types: {}, dug: 0 }; squadCl.push(c); }
@@ -273,8 +281,10 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   // ---- opponent towers / anti-air
   const eTowers: Record<string, number> = {};
   let antiAir = 0;
+  let eStructs = 0;
   for (const e of theirs) {
     if (e.kind === 'unit') continue;
+    eStructs++;
     if (e.kind === 'tower') countInto(eTowers, e.defId);
     if (entityWeapons(ctx, e).some((w) => weaponTargets(ctx, e, w).includes('air'))) antiAir++;
   }
@@ -304,7 +314,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     .map((u) => {
       const p = probe(side, 'unit', u.id);
       const info: AiUnitInfo = {
-        id: u.id, cost: u.cost, hp: u.hp, move: u.movement, role: u.behavior, armor: u.armorClass,
+        id: u.id, cost: u.cost, hp: u.hp, speed: u.speed, move: u.movement, role: u.behavior, armor: u.armorClass,
         dps: entityDps(ctx, p, layers).dps,
       };
       const ab = entityAbilities(ctx, p);
@@ -414,7 +424,10 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   for (const s of structures) if (s.attacked) hot.push({ x: s.x + 0.5, y: s.y + 0.5, w: 4 });
   const myTowers = mineAll.filter((e) => e.kind === 'tower');
   const distHq = (x: number, y: number) => (hq ? Math.hypot(hq.x - x, hq.y - y) : 0);
-  const scored: AiSpot[] = free1.map((t) => {
+  // Ties are broken by "nearer the opponent HQ" (then y): invariant under mirroring, so the two sides of a
+  // symmetric map get mirrored choices (a plain x/y scan order would favour one side).
+  const distFoe = (x: number, y: number) => (enemyHq ? Math.hypot(enemyHq.x - x, enemyHq.y - y) : 0);
+  const scored: (AiSpot & { dr: number; df: number })[] = free1.map((t) => {
     const cx = t.x + 0.5, cy = t.y + 0.5;
     let s = 0;
     for (const h of hot) {
@@ -422,36 +435,36 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       if (d <= R) s += h.w * (1 - (0.5 * d) / R);
     }
     for (const o of myTowers) if (Math.hypot(o.x - cx, o.y - cy) < 1.5) s *= 0.6;
-    return { x: t.x, y: t.y, s: r0(s), d: r0(distHq(cx, cy)) };
+    return { x: t.x, y: t.y, s: r0(s), d: r0(distHq(cx, cy)), dr: distHq(cx, cy), df: distFoe(cx, cy) };
   });
-  const towerSpots = spread(scored.filter((s) => s.s > 0).sort((a, b) => b.s - a.s || a.d - b.d), MAX_TOWER_SPOTS, 2);
-  const baseSpots = hq ? spread([...scored].sort((a, b) => a.d - b.d || b.s - a.s).filter((s) => s.d >= 2.5), MAX_BASE_SPOTS, 2) : [];
+  const towerSpots = spread(scored.filter((s) => s.s > 0).sort((a, b) => b.s - a.s || a.dr - b.dr || a.df - b.df || a.y - b.y), MAX_TOWER_SPOTS, 2).map(({ x, y, s, d }) => ({ x, y, s, d }));
+  const baseSpots = hq ? spread([...scored].sort((a, b) => a.dr - b.dr || b.s - a.s || a.df - b.df || a.y - b.y).filter((s) => s.d >= 2.5), MAX_BASE_SPOTS, 2).map(({ x, y, s, d }) => ({ x, y, s, d })) : [];
 
   const sizes = new Map<string, { w: number; h: number; id: string }>();
   for (const b of buildings) if (!b.res) sizes.set(`${b.w}x${b.h}`, { w: b.w, h: b.h, id: b.id });
   const building = [...sizes.values()].map(({ w, h, id }) => {
-    const cands: { x: number; y: number; d: number }[] = [];
+    const cands: { x: number; y: number; d: number; df: number }[] = [];
     for (const t of zoneTiles) {
       if (!canPlace(grid, defs, world, side, t.x, t.y, w, h, id) || coversRes(t.x, t.y, w, h)) continue;
       const cx = t.x + w / 2, cy = t.y + h / 2;
       if (roadDist(cx, cy) > ROAD_REACH + Math.max(w, h) / 2) continue;
-      cands.push({ x: t.x, y: t.y, d: distHq(cx, cy) });
+      cands.push({ x: t.x, y: t.y, d: distHq(cx, cy), df: distFoe(cx, cy) });
     }
-    cands.sort((a, b) => a.d - b.d || a.y - b.y || a.x - b.x);
+    cands.sort((a, b) => a.d - b.d || a.df - b.df || a.y - b.y || a.x - b.x);
     const at = spread(cands, MAX_BUILDING_SPOTS, Math.max(w, h) + 1).map((c): [number, number] => [c.x, c.y]);
     return { w, h, at };
   });
   // over resource deposits (needsResource buildings: canPlace with the def id checks the deposit)
   const resource = buildings.filter((b) => b.res).map((b) => {
-    const cands: { x: number; y: number; d: number; c: number }[] = [];
+    const cands: { x: number; y: number; d: number; c: number; df: number }[] = [];
     for (const t of zoneTiles) {
       if (!canPlace(grid, defs, world, side, t.x, t.y, b.w, b.h, b.id)) continue;
       let c = 0;
       for (let ty = t.y; ty < t.y + b.h; ty++) for (let tx = t.x; tx < t.x + b.w; tx++) if (isRes(tx, ty)) c++;
-      cands.push({ x: t.x, y: t.y, d: distHq(t.x + b.w / 2, t.y + b.h / 2), c });
+      cands.push({ x: t.x, y: t.y, d: distHq(t.x + b.w / 2, t.y + b.h / 2), c, df: distFoe(t.x + b.w / 2, t.y + b.h / 2) });
     }
     // nearest first; a footprint covering more deposit tiles wins close calls (wastes fewer of them)
-    cands.sort((p, q) => p.d - 3 * p.c - (q.d - 3 * q.c) || p.y - q.y || p.x - q.x);
+    cands.sort((p, q) => p.d - 3 * p.c - (q.d - 3 * q.c) || p.df - q.df || p.y - q.y || p.x - q.x);
     const at = spread(cands, MAX_RESOURCE_SPOTS, Math.max(b.w, b.h)).map((c): [number, number] => [c.x, c.y]);
     return { def: b.id, at };
   }).filter((r) => r.at.length);
@@ -471,14 +484,18 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     hq: hq ? { x: r1(hq.x), y: r1(hq.y) } : null,
     enemyHq: enemyHq ? { x: r1(enemyHq.x), y: r1(enemyHq.y) } : null,
     airArmor,
-    mine: { structures, units: myUnits, squads },
-    enemy: { units: eUnits, byArmor, air, groups, towers: eTowers, antiAir },
+    mine: { structures, units: myUnits, squads, army },
+    enemy: {
+      units: eUnits, byArmor, air, groups, towers: eTowers, antiAir, structs: eStructs,
+      ...(enemyHq && (!seen || seen.has(enemyHq.id)) ? { hqHp: r0((100 * enemyHq.hp) / Math.max(1, entityStat(ctx, enemyHq, 'hp'))) } : {}),
+    },
     spots: { tower: towerSpots, base: baseSpots, building, resource },
     towers, buildings, units, research,
     researching: me.researching.map((r) => r.upgradeId),
     needsLab, hasLab, localUpgrades, ammoNeed,
     spawns: world.map.spawns.filter((s) => s.side === side).map((s) => s.id),
     launch,
+    ...(world.rules.squads.enabled ? { rally: { max: world.rules.squads.maxHolding, set: !!me.rally } } : {}),
     ...(fuel ? { fuel } : {}),
     ...(world.rules.roles[side] !== 'full' ? { role: world.rules.roles[side] as 'structures' | 'units' } : {}),
     ...(world.rules.infiniteAmmo ? { infiniteAmmo: true as const } : {}),

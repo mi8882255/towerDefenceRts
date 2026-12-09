@@ -306,6 +306,13 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
   ].join('\n');
 }
 
+/** The view without the parts only the scripted army plan uses (keeps prompts small). */
+function promptView(view: AiView): unknown {
+  const { rally: _r, ...rest } = view;
+  const { army: _a, ...mine } = view.mine;
+  return { ...rest, mine };
+}
+
 /** JSON schema for response_format (ids from the view enumerated so constrained decoding picks valid ones). */
 function replySchema(view: AiView, max: number): Record<string, unknown> {
   const e = (ids: string[]) => (ids.length ? { type: 'string', enum: ids } : { type: 'string' });
@@ -434,7 +441,7 @@ export class LlmAi implements AiController {
     const prev = this.history.length ? `\nYour previous messages (do not repeat): ${JSON.stringify(this.history)}` : '';
     const messages = [
       { role: 'system', content: system },
-      { role: 'user', content: `STATE: ${JSON.stringify(view)}${prev}\nYour move (JSON only):` },
+      { role: 'user', content: `STATE: ${JSON.stringify(promptView(view))}${prev}\nYour move (JSON only):` },
     ];
     const send = async (withFormat: boolean) => {
       const body: Record<string, unknown> = { model, messages, temperature: this.opts.temperature ?? 0.7, max_tokens: 1500, stream: false };

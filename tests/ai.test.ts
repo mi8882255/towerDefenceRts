@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import rawWorld from '../src/content/default-world.json';
+import rawDuel from '../src/content/duel/01-crossroads.json';
 import { validateWorld } from '../src/core/validate';
 import { Simulation } from '../src/core/sim';
 import { canPlace } from '../src/core/grid';
@@ -195,7 +196,7 @@ describe('launch buildings and fuel (AI)', () => {
   });
 
   it('without barracks it sends nothing that needs them and builds barracks when it can afford them', async () => {
-    const sim = new Simulation(defaultWorld((w) => { w.rules.income.enemy = 8; }));
+    const sim = new Simulation(defaultWorld((w) => { w.rules.income.enemy = 2; }));
     sell(sim, enemyOf(sim, 'barracks')[0].id);
     sim.state.sides.enemy.money = 0;
     // poor: nothing sent, nothing rejected
@@ -570,5 +571,86 @@ describe('AI settings', () => {
     expect(effectiveThinkInterval(w, DEFAULT_AI_SETTINGS)).toBe(12);
     expect(effectiveThinkInterval(w, { ...DEFAULT_AI_SETTINGS, thinkInterval: 3 })).toBe(3);
     expect(effectiveAiMode(defaultWorld(), DEFAULT_AI_SETTINGS)).toBe('none');
+  });
+});
+
+describe('ScriptedAi strike plan (phase 11e)', () => {
+  const duel = (mod: (w: World) => void = () => {}): World => {
+    const r = validateWorld(structuredClone(rawDuel));
+    if (!r.world) throw new Error(r.errors.join('\n'));
+    mod(r.world);
+    return r.world;
+  };
+  const every = 10;
+
+  /** Both sides scripted (or only `sides`), headless; returns every command per side and the rejected ones. */
+  function duelGame(sim: Simulation, seconds: number, sides: ('player' | 'enemy')[] = ['player', 'enemy']) {
+    const ais = { player: new ScriptedAi({ tauntChance: 0 }), enemy: new ScriptedAi({ tauntChance: 0 }) };
+    const tr = sim.world.rules.tickRate;
+    const sent: Record<string, Command[]> = { player: [], enemy: [] };
+    const rejected: string[] = [];
+    for (let i = 0; i < seconds * tr && sim.state.outcome === 'playing'; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        for (const s of sides) for (const c of ais[s].decide(buildAiView(sim, s)).commands) { sent[s].push(c); sim.enqueue(c); }
+      }
+      for (const e of sim.step()) if (e.type === 'commandRejected') rejected.push(`${e.command.side} ${e.command.type}: ${e.reason}`);
+    }
+    return { sent, rejected, ais };
+  }
+
+  it('launches an attack group (matched speed, then released together), every command valid over 600 s', () => {
+    const sim = new Simulation(duel(), 1);
+    const { sent, rejected } = duelGame(sim, 600);
+    expect(rejected).toEqual([]);
+    for (const s of ['player', 'enemy']) {
+      const orders = sent[s].filter((c) => c.type === 'orderUnits') as Extract<Command, { type: 'orderUnits' }>[];
+      const resumes = orders.filter((c) => c.order.type === 'resume');
+      expect(resumes.length).toBeGreaterThan(0);
+      expect(resumes[0].ids.length).toBeGreaterThanOrEqual(3);
+      // the group is speed-matched right before it is released
+      expect(orders.some((c) => c.order.type === 'matchSpeed' && c.ids.join() === resumes[0].ids.join())).toBe(true);
+      // the units wait (entrench) before that
+      expect(orders.findIndex((c) => c.order.type === 'entrench')).toBeLessThan(orders.findIndex((c) => c.order.type === 'resume'));
+    }
+  });
+
+  it('uses the rally point when rules.squads is on', () => {
+    const sim = new Simulation(duel((w) => { w.rules.squads.enabled = true; w.rules.squads.maxHolding = 20; }), 2);
+    const { sent, rejected } = duelGame(sim, 400);
+    expect(rejected).toEqual([]);
+    const cmds = sent.player.concat(sent.enemy);
+    expect(cmds.some((c) => c.type === 'setRally')).toBe(true);
+    expect(cmds.some((c) => c.type === 'releaseSquad')).toBe(true);
+    expect(cmds.some((c) => c.type === 'orderUnits' && c.order.type === 'entrench')).toBe(false);
+  });
+
+  it('keeps its towers capped when nothing threatens it', () => {
+    // the opponent never acts and has no waves: a lone AI must not turtle up
+    const sim = new Simulation(duel((w) => { w.waves = []; }), 3);
+    const { rejected } = duelGame(sim, 600, ['enemy']);
+    expect(rejected).toEqual([]);
+    const towers = Object.values(sim.state.entities).filter((e) => e.side === 'enemy' && e.kind === 'tower').length;
+    expect(towers).toBeLessThanOrEqual(5);
+    // ... but it has built an army to use
+    expect(Object.values(sim.state.entities).filter((e) => e.side === 'enemy' && e.kind === 'unit').length).toBeGreaterThan(3);
+  });
+
+  it('the view mirrors for symmetric sides (ties go to the spot nearer the opponent)', () => {
+    const sim = new Simulation(duel(), 1);
+    const W = sim.world.map.width;
+    const p = buildAiView(sim, 'player'), e = buildAiView(sim, 'enemy');
+    expect(e.hq!.x).toBeCloseTo(W - p.hq!.x, 5);
+    expect(e.spots.resource.map((r) => r.at.length)).toEqual(p.spots.resource.map((r) => r.at.length));
+    const mirrorX = (x: number, w: number) => W - w - x;
+    const b = (v: typeof p) => v.spots.building.map((s) => ({ w: s.w, at: s.at.map(([x, y]) => [v.side === 'player' ? x : mirrorX(x, s.w), y]) }));
+    expect(b(e)).toEqual(b(p));
+  });
+
+  it('a view exposes the army for the plan (not part of LLM prompts)', () => {
+    const sim = new Simulation(duel(), 1);
+    const v = buildAiView(sim, 'player');
+    expect(v.mine.army).toEqual([]);
+    expect(v.enemy.structs).toBeGreaterThan(0);
+    expect(v.enemy.hqHp).toBe(100);
   });
 });
