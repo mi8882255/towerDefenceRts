@@ -1,0 +1,380 @@
+/**
+ * buildAiView(sim, side): compact summary of the game for one side's AI (see AiView).
+ * Read-only on the simulation: only queries stats/grid/pathfinding, never mutates state.
+ */
+import type { Layer, Side } from '../core/schema';
+import type { Entity, EntityKind, SimContext } from '../core/types';
+import { canPlace } from '../core/grid';
+import { findPath, nearestRoadTile } from '../core/pathfinding';
+import {
+  entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
+} from '../core/stats';
+import type {
+  AiBuildingInfo, AiEnemyGroup, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiStructure,
+  AiTowerInfo, AiUnitInfo, AiView, Dps,
+} from './types';
+
+/** A tower must be this close (tiles, centre to road tile centre) to a road for trucks to resupply it. */
+const ROAD_REACH = 2.5;
+const MAX_TOWER_SPOTS = 8;
+const MAX_BASE_SPOTS = 3;
+const MAX_BUILDING_SPOTS = 3;
+const MAX_STRUCTURES = 24;
+const MAX_GROUPS = 6;
+const GROUP_RADIUS = 4;
+
+export const opponentOf = (side: Side): Side => (side === 'player' ? 'enemy' : 'player');
+
+const r0 = (n: number) => Math.round(n);
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+function statCtx(sim: AiSimRef): SimContext {
+  return makeStatContext(sim.world, sim.defs, sim.grid, sim.state);
+}
+
+/** Minimal entity to query effective def stats (global research of `side` applied, no local upgrades). */
+function probe(side: Side, kind: EntityKind, defId: string): Entity {
+  return {
+    id: 0, kind, defId, side, x: 0, y: 0, layer: 'ground', hp: 0, angle: 0,
+    weapons: [], ammo: {}, upgrades: [], buildRemaining: 0,
+  };
+}
+
+/** armor class -> layers it occurs in (aircraft armor = air; everything else ground) */
+export function armorLayers(sim: AiSimRef): Map<string, Set<Layer>> {
+  const m = new Map<string, Set<Layer>>();
+  const add = (ac: string, l: Layer) => { if (!m.has(ac)) m.set(ac, new Set()); m.get(ac)!.add(l); };
+  for (const a of sim.world.armorClasses) m.set(a.id, new Set());
+  for (const u of sim.world.units) add(u.armorClass, u.movement === 'air' ? 'air' : 'ground');
+  for (const t of sim.world.towers) add(t.armorClass, 'ground');
+  for (const b of sim.world.buildings) add(b.armorClass, 'ground');
+  for (const s of m.values()) if (!s.size) s.add('ground');
+  return m;
+}
+
+/** Effective dps of an entity (or a def probe) against every armor class it can hit. */
+export function entityDps(ctx: SimContext, e: Entity, layers: Map<string, Set<Layer>>): { dps: Dps; range: number } {
+  const dps: Dps = {};
+  let range = 0;
+  const det = entityStat(ctx, e, 'detectionRange');
+  for (const w of entityWeapons(ctx, e)) {
+    const targets = weaponTargets(ctx, e, w);
+    const ammo = weaponAmmoTypes(ctx, e, w);
+    const reload = weaponStat(ctx, e, w, 'reloadTime');
+    const acc = weaponStat(ctx, e, w, 'accuracy');
+    const mul = weaponStat(ctx, e, w, 'damageMul');
+    range = Math.max(range, Math.min(weaponStat(ctx, e, w, 'range'), det));
+    for (const [ac, ls] of layers) {
+      if (!targets.some((l) => ls.has(l))) continue;
+      let best = 0;
+      for (const a of ammo) {
+        const ad = ctx.defs.ammoTypes.get(a);
+        if (ad) best = Math.max(best, ad.damage * (ad.vsArmor[ac] ?? 1));
+      }
+      const v = (best * mul * acc) / reload;
+      if (v > 0) dps[ac] = (dps[ac] ?? 0) + v;
+    }
+  }
+  for (const k of Object.keys(dps)) dps[k] = dps[k] >= 10 ? r0(dps[k]) : r1(dps[k]);
+  return { dps, range: r1(range) };
+}
+
+function upgradeSummary(sim: AiSimRef, id: string): string {
+  const up = sim.defs.upgrades.get(id);
+  if (!up) return '';
+  const fx = up.effects.map((f) => {
+    switch (f.type) {
+      case 'stat': return `${f.stat} ${f.op === 'mul' ? 'x' : '+'}${f.value}`;
+      case 'addWeapon': return `+weapon ${f.weaponId}`;
+      case 'addTargetLayer': return `+target ${f.layer}`;
+      case 'addAmmoType': return `+ammo ${f.ammoTypeId}`;
+      case 'unlock': return `unlock ${f.defId}`;
+    }
+  }).join(', ');
+  if (up.effects.every((f) => f.type === 'unlock')) return fx;
+  const who = up.appliesTo.ids.length ? up.appliesTo.ids.join(',') : up.appliesTo.kind === 'any' ? 'all' : `all ${up.appliesTo.kind}s`;
+  return `${who}: ${fx}`;
+}
+
+function isHq(sim: AiSimRef, e: Entity): boolean {
+  return e.kind === 'building' && sim.defs.buildings.get(e.defId)?.kind === 'hq';
+}
+
+function hqOf(sim: AiSimRef, side: Side): Entity | undefined {
+  for (const k in sim.state.entities) {
+    const e = sim.state.entities[k];
+    if (e.side === side && isHq(sim, e)) return e;
+  }
+  return undefined;
+}
+
+/** Is tile (x, y) in `side`'s half of the map: its build zone, or nearer to its HQ when there are no zones. */
+function zoneTest(sim: AiSimRef, side: Side): (x: number, y: number) => boolean {
+  const zones = sim.world.map.buildZones.filter((z) => z.side === side).map((z) => z.rect);
+  if (zones.length) {
+    return (x, y) => zones.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+  }
+  const mine = hqOf(sim, side), theirs = hqOf(sim, opponentOf(side));
+  if (!mine) return () => true;
+  if (!theirs) return () => true;
+  return (x, y) => Math.hypot(x + 0.5 - mine.x, y + 0.5 - mine.y) <= Math.hypot(x + 0.5 - theirs.x, y + 0.5 - theirs.y);
+}
+
+/** Road routes from the opponent's spawns to my HQ: tile index -> weight. Cached per grid version. */
+const routeCache = new WeakMap<object, { key: string; heat: Map<number, number> }>();
+function routeHeat(sim: AiSimRef, side: Side, hq: Entity | undefined): Map<number, number> {
+  const key = `${side}|${sim.grid.version}|${hq?.id ?? 0}`;
+  const c = routeCache.get(sim.grid);
+  if (c && c.key === key) return c.heat;
+  const heat = new Map<number, number>();
+  if (hq) {
+    for (const sp of sim.world.map.spawns) {
+      if (sp.side === side) continue;
+      const path = findPath(sim.grid, sim.defs, 'road', { x: sp.x, y: sp.y }, { x: hq.x, y: hq.y });
+      for (const p of path ?? []) {
+        const i = Math.floor(p.y) * sim.grid.width + Math.floor(p.x);
+        heat.set(i, Math.min(6, (heat.get(i) ?? 0) + 3));
+      }
+    }
+  }
+  routeCache.set(sim.grid, { key, heat });
+  return heat;
+}
+
+/** Picks up to n items in order, skipping ones within `gap` tiles (Chebyshev) of an already picked one. */
+function spread<T extends { x: number; y: number }>(sorted: T[], n: number, gap: number): T[] {
+  const out: T[] = [];
+  for (const s of sorted) {
+    if (out.length >= n) break;
+    if (out.some((o) => Math.max(Math.abs(o.x - s.x), Math.abs(o.y - s.y)) < gap)) continue;
+    out.push(s);
+  }
+  return out;
+}
+
+function countInto(rec: Record<string, number>, key: string, n = 1): void {
+  rec[key] = (rec[key] ?? 0) + n;
+}
+
+export function buildAiView(sim: AiSimRef, side: Side): AiView {
+  const { world, defs, grid, state } = sim;
+  const ctx = statCtx(sim);
+  const opp = opponentOf(side);
+  const me = state.sides[side];
+  const layers = armorLayers(sim);
+  const airArmor = [...layers].filter(([, l]) => l.has('air')).map(([ac]) => ac);
+  const hq = hqOf(sim, side);
+  const enemyHq = hqOf(sim, opp);
+  const inMyZone = zoneTest(sim, side);
+
+  const all = Object.values(state.entities).sort((a, b) => a.id - b.id);
+  const mineAll = all.filter((e) => e.side === side);
+  const theirs = all.filter((e) => e.side === opp);
+
+  // ---- who the opponent is shooting at
+  const attacked = new Set<number>();
+  for (const e of theirs) for (const w of e.weapons) if (w.targetId != null) attacked.add(w.targetId);
+
+  // ---- my structures
+  const structures: AiStructure[] = [];
+  const myUnits: Record<string, number> = {};
+  for (const e of mineAll) {
+    if (e.kind === 'unit') {
+      const u = defs.units.get(e.defId);
+      if (u && u.behavior !== 'supply' && u.behavior !== 'engineer') countInto(myUnits, e.defId);
+      continue;
+    }
+    const def = getDef(ctx, e);
+    const maxHp = entityStat(ctx, e, 'hp');
+    const s: AiStructure = { id: e.id, def: e.defId, x: r0(e.x - 0.5), y: r0(e.y - 0.5), hp: r0((100 * e.hp) / Math.max(1, maxHp)) };
+    const b = defs.buildings.get(e.defId);
+    let ammo = 0;
+    for (const k in e.ammo) ammo += e.ammo[k];
+    if (b?.kind === 'factory') {
+      s.producing = e.producing ?? null;
+      s.stock = r0((100 * ammo) / Math.max(1, entityStat(ctx, e, 'storage')));
+    } else if (!def.infiniteAmmo && def.weapons.length) {
+      const cap = entityStat(ctx, e, 'ammoCapacity');
+      if (cap > 0) s.ammo = r0((100 * ammo) / cap);
+    }
+    if (e.buildRemaining > 0) s.building = true;
+    if (attacked.has(e.id)) s.attacked = true;
+    if (e.upgrades.length) s.ups = [...e.upgrades];
+    structures.push(s);
+  }
+  // keep HQ/attacked/damaged ones when trimming
+  structures.sort((a, b) => Number(!!b.attacked) - Number(!!a.attacked) || a.hp - b.hp || a.id - b.id);
+  structures.length = Math.min(structures.length, MAX_STRUCTURES);
+  structures.sort((a, b) => a.id - b.id);
+
+  // ---- visible opponent units
+  const observers = mineAll.filter((e) => e.buildRemaining <= 0).map((e) => ({
+    x: e.x, y: e.y, r: entityStat(ctx, e, 'detectionRange'), acc: entityStat(ctx, e, 'detectionAccuracy'),
+  }));
+  const eUnits: Record<string, number> = {};
+  const byArmor: Record<string, number> = {};
+  let air = 0;
+  const raw: { x: number; y: number; air: boolean; def: string }[] = [];
+  for (const e of theirs) {
+    if (e.kind !== 'unit') continue;
+    const u = defs.units.get(e.defId);
+    if (!u || u.behavior === 'supply' || u.behavior === 'engineer') continue;
+    const stealth = entityStat(ctx, e, 'stealth');
+    if (stealth > 0 && !observers.some((o) => o.acc >= stealth && Math.hypot(o.x - e.x, o.y - e.y) <= o.r)) continue;
+    countInto(eUnits, e.defId);
+    countInto(byArmor, u.armorClass);
+    if (e.layer === 'air') air++;
+    raw.push({ x: e.x, y: e.y, air: e.layer === 'air', def: e.defId });
+  }
+  const clusters: { sx: number; sy: number; n: number; air: boolean; types: Record<string, number> }[] = [];
+  for (const u of raw) {
+    let c = clusters.find((c) => c.air === u.air && Math.hypot(c.sx / c.n - u.x, c.sy / c.n - u.y) <= GROUP_RADIUS);
+    if (!c) { c = { sx: 0, sy: 0, n: 0, air: u.air, types: {} }; clusters.push(c); }
+    c.sx += u.x; c.sy += u.y; c.n++;
+    countInto(c.types, u.def);
+  }
+  clusters.sort((a, b) => b.n - a.n);
+  const groups: AiEnemyGroup[] = clusters.slice(0, MAX_GROUPS).map((c) => {
+    const x = r0(c.sx / c.n), y = r0(c.sy / c.n);
+    const g: AiEnemyGroup = { x, y, n: c.n, types: c.types };
+    if (c.air) g.air = true;
+    if (inMyZone(Math.min(grid.width - 1, Math.max(0, x)), Math.min(grid.height - 1, Math.max(0, y)))) g.near = true;
+    return g;
+  });
+
+  // ---- opponent towers / anti-air
+  const eTowers: Record<string, number> = {};
+  let antiAir = 0;
+  for (const e of theirs) {
+    if (e.kind === 'unit') continue;
+    if (e.kind === 'tower') countInto(eTowers, e.defId);
+    if (entityWeapons(ctx, e).some((w) => weaponTargets(ctx, e, w).includes('air'))) antiAir++;
+  }
+
+  // ---- defs available to me
+  const towers: AiTowerInfo[] = world.towers.filter((t) => isUnlocked(ctx, side, t.id)).map((t) => {
+    const { dps, range } = entityDps(ctx, probe(side, 'tower', t.id), layers);
+    return { id: t.id, cost: t.cost, hp: t.hp, range, dps };
+  });
+  const buildings: AiBuildingInfo[] = world.buildings.filter((b) => b.kind !== 'hq' && isUnlocked(ctx, side, b.id)).map((b) => {
+    const info: AiBuildingInfo = { id: b.id, cost: b.cost, kind: b.kind, w: b.w, h: b.h };
+    if (b.kind === 'factory') info.produces = [...b.produces];
+    return info;
+  });
+  const units: AiUnitInfo[] = world.units
+    .filter((u) => u.behavior !== 'supply' && u.behavior !== 'engineer' && isUnlocked(ctx, side, u.id))
+    .map((u) => ({
+      id: u.id, cost: u.cost, hp: u.hp, move: u.movement, role: u.behavior, armor: u.armorClass,
+      dps: entityDps(ctx, probe(side, 'unit', u.id), layers).dps,
+    }));
+
+  const research: AiResearchInfo[] = world.upgrades
+    .filter((u) => u.scope === 'global' && !me.researched.includes(u.id) &&
+      !me.researching.some((r) => r.upgradeId === u.id) && u.requires.every((q) => me.researched.includes(q)))
+    .map((u) => ({ id: u.id, cost: u.cost, what: upgradeSummary(sim, u.id), ok: me.money >= u.cost }));
+  const needsLab = world.buildings.some((b) => b.kind === 'lab');
+  const hasLab = mineAll.some((e) => e.kind === 'building' && e.buildRemaining <= 0 && defs.buildings.get(e.defId)?.kind === 'lab');
+
+  const localIds = new Map<string, string[]>();
+  for (const d of [...world.towers, ...world.buildings]) {
+    if (!isUnlocked(ctx, side, d.id)) continue;
+    for (const u of d.upgrades) {
+      if (defs.upgrades.get(u)?.scope !== 'local') continue;
+      if (!localIds.has(u)) localIds.set(u, []);
+      localIds.get(u)!.push(d.id);
+    }
+  }
+  const localUpgrades: AiLocalUpgradeInfo[] = [...localIds].map(([id, forIds]) => {
+    const up = defs.upgrades.get(id)!;
+    const what = upgradeSummary(sim, id).replace(/^[^:]*: /, '');
+    return { id, cost: up.cost, what, for: forIds };
+  });
+
+  // ---- ammo shortfall
+  const ammoNeed: Record<string, number> = {};
+  const airSupply = world.units.some((u) => u.behavior === 'supply' && u.movement === 'air' && isUnlocked(ctx, side, u.id));
+  for (const e of mineAll) {
+    if ((e.kind !== 'tower' && e.kind !== 'unit') || e.buildRemaining > 0) continue;
+    if (e.layer === 'air' && !airSupply) continue; // nothing can resupply it
+    const def = getDef(ctx, e);
+    if (def.infiniteAmmo) continue;
+    const cap = entityStat(ctx, e, 'ammoCapacity');
+    if (cap <= 0) continue;
+    let have = 0;
+    for (const k in e.ammo) have += e.ammo[k];
+    const ws = entityWeapons(ctx, e);
+    if (!ws.length) continue;
+    for (const w of ws) {
+      const t = weaponAmmoTypes(ctx, e, w)[0];
+      // units are hard to resupply on the move: their shortfall counts less
+      if (t) countInto(ammoNeed, t, (e.kind === 'unit' ? 0.3 : 1) * Math.max(0, cap - have) / cap / ws.length);
+    }
+  }
+  for (const k of Object.keys(ammoNeed)) {
+    ammoNeed[k] = r1(ammoNeed[k]);
+    if (ammoNeed[k] <= 0) delete ammoNeed[k];
+  }
+
+  // ---- build spots
+  const W = grid.width;
+  const zoneTiles: { x: number; y: number }[] = [];
+  for (let y = 0; y < grid.height; y++) for (let x = 0; x < W; x++) if (inMyZone(x, y)) zoneTiles.push({ x, y });
+  const roadDist = (cx: number, cy: number) => {
+    const r = nearestRoadTile(grid, defs, { x: cx, y: cy });
+    return r ? Math.hypot(r.x - cx, r.y - cy) : Infinity;
+  };
+  const free1 = zoneTiles.filter((t) => canPlace(grid, defs, world, side, t.x, t.y, 1, 1) && roadDist(t.x + 0.5, t.y + 0.5) <= ROAD_REACH);
+  const ranges = towers.map((t) => t.range).filter((r) => r > 0).sort((a, b) => a - b);
+  const R = ranges.length ? ranges[Math.floor(ranges.length / 2)] : 5;
+  const heat = routeHeat(sim, side, hq);
+  const hot: { x: number; y: number; w: number }[] = [];
+  for (const [i, w] of heat) hot.push({ x: (i % W) + 0.5, y: Math.floor(i / W) + 0.5, w });
+  for (const u of raw) if (!u.air) hot.push({ x: u.x, y: u.y, w: 2 });
+  for (const s of structures) if (s.attacked) hot.push({ x: s.x + 0.5, y: s.y + 0.5, w: 4 });
+  const myTowers = mineAll.filter((e) => e.kind === 'tower');
+  const distHq = (x: number, y: number) => (hq ? Math.hypot(hq.x - x, hq.y - y) : 0);
+  const scored: AiSpot[] = free1.map((t) => {
+    const cx = t.x + 0.5, cy = t.y + 0.5;
+    let s = 0;
+    for (const h of hot) {
+      const d = Math.hypot(h.x - cx, h.y - cy);
+      if (d <= R) s += h.w * (1 - (0.5 * d) / R);
+    }
+    for (const o of myTowers) if (Math.hypot(o.x - cx, o.y - cy) < 1.5) s *= 0.6;
+    return { x: t.x, y: t.y, s: r0(s), d: r0(distHq(cx, cy)) };
+  });
+  const towerSpots = spread(scored.filter((s) => s.s > 0).sort((a, b) => b.s - a.s || a.d - b.d), MAX_TOWER_SPOTS, 2);
+  const baseSpots = hq ? spread([...scored].sort((a, b) => a.d - b.d || b.s - a.s).filter((s) => s.d >= 2.5), MAX_BASE_SPOTS, 2) : [];
+
+  const sizes = new Map<string, { w: number; h: number }>();
+  for (const b of buildings) sizes.set(`${b.w}x${b.h}`, { w: b.w, h: b.h });
+  const building = [...sizes.values()].map(({ w, h }) => {
+    const cands: { x: number; y: number; d: number }[] = [];
+    for (const t of zoneTiles) {
+      if (!canPlace(grid, defs, world, side, t.x, t.y, w, h)) continue;
+      const cx = t.x + w / 2, cy = t.y + h / 2;
+      if (roadDist(cx, cy) > ROAD_REACH + Math.max(w, h) / 2) continue;
+      cands.push({ x: t.x, y: t.y, d: distHq(cx, cy) });
+    }
+    cands.sort((a, b) => a.d - b.d || a.y - b.y || a.x - b.x);
+    const at = spread(cands, MAX_BUILDING_SPOTS, Math.max(w, h) + 1).map((c): [number, number] => [c.x, c.y]);
+    return { w, h, at };
+  });
+
+  return {
+    side,
+    time: r0(state.time),
+    money: r0(me.money),
+    income: world.rules.income[side],
+    hq: hq ? { x: r1(hq.x), y: r1(hq.y) } : null,
+    enemyHq: enemyHq ? { x: r1(enemyHq.x), y: r1(enemyHq.y) } : null,
+    airArmor,
+    mine: { structures, units: myUnits },
+    enemy: { units: eUnits, byArmor, air, groups, towers: eTowers, antiAir },
+    spots: { tower: towerSpots, base: baseSpots, building },
+    towers, buildings, units, research,
+    researching: me.researching.map((r) => r.upgradeId),
+    needsLab, hasLab, localUpgrades, ammoNeed,
+    spawns: world.map.spawns.filter((s) => s.side === side).map((s) => s.id),
+  };
+}

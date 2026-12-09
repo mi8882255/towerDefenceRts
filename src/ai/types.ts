@@ -1,0 +1,156 @@
+/**
+ * Enemy AI contracts (phase 6b). The AI lives outside the deterministic core: it reads a compact,
+ * JSON-serialisable summary of the game (`AiView`) and answers with ordinary `Command`s that the
+ * game loop enqueues into the simulation. The view also goes verbatim into an LLM prompt, so it
+ * is kept small (a few KB): numbers are rounded, lists are capped, ids are used instead of objects.
+ */
+import type { BuildingKind, Movement, Side, UnitBehavior, World } from '../core/schema';
+import type { Command, DefIndex, GameState, Grid } from '../core/types';
+
+/** What the AI modules need from a simulation (read-only). `Simulation` and the UI's SimLike satisfy it. */
+export interface AiSimRef {
+  readonly world: World;
+  readonly defs: DefIndex;
+  readonly grid: Grid;
+  readonly state: GameState;
+}
+
+/** Damage per second against armor classes (best ammo, accuracy included); only non-zero entries. */
+export type Dps = Record<string, number>;
+
+/** One of my towers / buildings. */
+export interface AiStructure {
+  id: number;
+  def: string;
+  /** centre, tiles (rounded) */
+  x: number;
+  y: number;
+  /** hp, % of max */
+  hp: number;
+  /** ammo, % of capacity (only for structures that store ammo for their weapons) */
+  ammo?: number;
+  /** under construction */
+  building?: true;
+  /** an opponent weapon is aiming at it */
+  attacked?: true;
+  /** factory: ammo type in production (null = off) and stock, % of storage */
+  producing?: string | null;
+  stock?: number;
+  /** local upgrades already bought */
+  ups?: string[];
+}
+
+/** A cluster of visible opponent units. */
+export interface AiEnemyGroup {
+  x: number;
+  y: number;
+  n: number;
+  /** unit def id -> count */
+  types: Record<string, number>;
+  air?: true;
+  /** inside my build zone (or nearer to my HQ than to theirs when the map has no zones) */
+  near?: true;
+}
+
+/** Free 1x1 tile for a tower; `s` = how much opponent traffic it covers, `d` = distance to my HQ. */
+export interface AiSpot { x: number; y: number; s: number; d: number }
+
+export interface AiTowerInfo {
+  id: string; cost: number; hp: number; range: number; dps: Dps;
+}
+
+export interface AiBuildingInfo {
+  id: string; cost: number; kind: BuildingKind; w: number; h: number;
+  produces?: string[];
+}
+
+export interface AiUnitInfo {
+  id: string; cost: number; hp: number; move: Movement; role: UnitBehavior;
+  armor: string; dps: Dps;
+}
+
+export interface AiResearchInfo {
+  id: string; cost: number;
+  /** short effect summary, e.g. "unlock missile_tower", "cannon_tower: +target air", "all towers: accuracy x1.15" */
+  what: string;
+}
+
+export interface AiLocalUpgradeInfo {
+  id: string; cost: number; what: string;
+  /** structure def ids that can buy it */
+  for: string[];
+}
+
+export interface AiView {
+  side: Side;
+  /** game time, s */
+  time: number;
+  money: number;
+  /** passive income, money/s */
+  income: number;
+  /** HQ centres */
+  hq: { x: number; y: number } | null;
+  enemyHq: { x: number; y: number } | null;
+  /** armor class ids worn by aircraft (dps against them = anti-air) */
+  airArmor: string[];
+  mine: {
+    structures: AiStructure[];
+    /** my units by def id (supply trucks / engineers excluded) */
+    units: Record<string, number>;
+  };
+  enemy: {
+    /** visible opponent units by def id (supply excluded; undetected stealth units are hidden) */
+    units: Record<string, number>;
+    /** same, by armor class */
+    byArmor: Record<string, number>;
+    /** visible aircraft */
+    air: number;
+    /** up to 6 biggest clusters */
+    groups: AiEnemyGroup[];
+    /** opponent towers by def id */
+    towers: Record<string, number>;
+    /** opponent structures able to shoot aircraft */
+    antiAir: number;
+  };
+  spots: {
+    /** best 1x1 tower tiles by covered opponent traffic (all reachable by supply trucks) */
+    tower: AiSpot[];
+    /** free 1x1 tiles near my HQ (good for anti-air) */
+    base: AiSpot[];
+    /** free top-left tiles for each building footprint, near my HQ and a road */
+    building: { w: number; h: number; at: [number, number][] }[];
+  };
+  towers: AiTowerInfo[];
+  buildings: AiBuildingInfo[];
+  units: AiUnitInfo[];
+  /** global upgrades researchable now (requirements met, not done / in progress) */
+  research: AiResearchInfo[];
+  researching: string[];
+  /** research requires a lab building, and whether I have a finished one */
+  needsLab: boolean;
+  hasLab: boolean;
+  localUpgrades: AiLocalUpgradeInfo[];
+  /** ammo type -> how many "magazines" my structures/units are missing (higher = more urgent) */
+  ammoNeed: Record<string, number>;
+  /** my spawn point ids (for spawnUnit) */
+  spawns: string[];
+}
+
+export interface AiDecision {
+  commands: Command[];
+  /** short chat message to the opponent */
+  say?: string;
+  /** diagnostics for the UI (not part of the decision) */
+  meta?: {
+    source: 'scripted' | 'llm' | 'fallback';
+    /** commands dropped by validation, with reasons */
+    dropped?: string[];
+    /** why the LLM failed (fallback used) */
+    error?: string;
+    latencyMs?: number;
+  };
+}
+
+export interface AiController {
+  think(view: AiView): Promise<AiDecision>;
+}

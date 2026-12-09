@@ -10,6 +10,9 @@ import { Effects } from '../render/effects';
 import { Renderer, footprint, snapshot, type BuildGhost, type PrevSnapshot } from '../render/renderer';
 import { Hud, buildableDefs, structureSize } from './hud';
 import { createSim, type SimLike } from './sim-factory';
+import { createEnemyAi, type AiRunner } from '../ai';
+import { loadAiSettings } from '../ai/settings';
+import { openSettingsDialog } from './settings-dialog';
 
 const MAX_STEPS_PER_FRAME = 40;
 const KEY_PAN_SPEED = 900; // px/s
@@ -44,6 +47,10 @@ export class Game {
   private dpr = 1;
   private ro: ResizeObserver;
   private disposers: (() => void)[] = [];
+  /** enemy AI (null when off); runs outside the deterministic core */
+  private ai: AiRunner | null = null;
+  private aiStatusAt = 0;
+  private closeSettings: (() => void) | null = null;
 
   constructor(private container: HTMLElement, private world: World, private opts: GameOptions) {
     this.sim = createSim(world);
@@ -55,6 +62,7 @@ export class Game {
     this.renderer = new Renderer(this.ctx);
     this.effects = new Effects(this.sim.defs);
     this.hud = this.makeHud();
+    this.startAi();
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(container);
@@ -67,6 +75,9 @@ export class Game {
 
   destroy(): void {
     cancelAnimationFrame(this.raf);
+    this.ai?.dispose();
+    this.ai = null;
+    this.closeSettings?.();
     this.ro.disconnect();
     for (const d of this.disposers) d();
     this.hud.destroy();
@@ -83,6 +94,55 @@ export class Game {
       setSpeed: (s) => this.setSpeed(s),
       exit: () => this.opts.onExit(),
       restart: () => this.restart(),
+      openSettings: () => this.openSettings(),
+    });
+  }
+
+  // ---------------------------------------------------------------- enemy AI
+
+  /** (Re)creates the enemy AI from the world + app settings and wires it to the chat panel. */
+  private startAi(note?: string): void {
+    this.ai?.dispose();
+    const settings = loadAiSettings();
+    const chat = this.hud.chat;
+    this.ai = createEnemyAi(this.sim, settings, (m) => chat.add(m));
+    chat.setVisible(!!this.ai);
+    if (this.ai) {
+      const s = this.ai.stats;
+      const what = s.mode === 'llm' ? `LLM (${settings.model || 'auto model'} @ ${settings.endpoint})` : s.mode;
+      chat.add({ kind: 'system', text: `${note ? note + ' ' : ''}Enemy AI: ${what}.`, time: this.sim.state.time });
+    }
+    this.updateAiStatus();
+  }
+
+  private updateAiStatus(): void {
+    const ai = this.ai;
+    if (!ai) return;
+    const s = ai.stats;
+    const debug = [
+      `mode: ${s.mode}${ai.thinking ? ' (thinking…)' : ''}`,
+      `thinks: ${s.thinks}, skipped (busy): ${s.skipped}`,
+      `commands sent: ${s.commands}`,
+      `rejected by game: ${s.rejected}${s.lastRejectReasons.length ? ` (last: ${s.lastRejectReasons.join(', ')})` : ''}`,
+      `dropped as invalid: ${s.dropped}`,
+      s.mode === 'llm' ? `fallbacks: ${s.fallbacks}, last latency: ${(s.lastLatencyMs / 1000).toFixed(1)} s` : '',
+      s.lastError ? `last error: ${s.lastError}` : '',
+    ].filter(Boolean).join('\n');
+    const label = `${s.mode === 'llm' ? 'LLM' : 'scripted'}${ai.thinking ? ' …' : ''}${s.rejected + s.dropped ? ` · ✗${s.rejected + s.dropped}` : ''}`;
+    this.hud.chat.setStatus(label, debug);
+  }
+
+  private openSettings(): void {
+    if (this.closeSettings) return;
+    const prevSpeed = this.speed;
+    this.setSpeed(0);
+    this.closeSettings = openSettingsDialog({
+      worldMode: this.world.ai.enemy,
+      onClose: (saved) => {
+        this.closeSettings = null;
+        this.setSpeed(prevSpeed);
+        if (saved) this.startAi('Settings applied.');
+      },
     });
   }
 
@@ -92,6 +152,7 @@ export class Game {
     this.renderer.invalidateTerrain();
     this.hud.destroy();
     this.hud = this.makeHud();
+    this.startAi();
     this.prev = null;
     this.acc = 0;
     this.selectedId = null;
@@ -129,6 +190,7 @@ export class Game {
         this.effects.update(nowSec);
         this.effects.push(events, this.sim.state);
         this.hud.onEvents(events);
+        this.ai?.onStep(events);
         this.acc -= tickDt;
         steps++;
       }
@@ -152,6 +214,10 @@ export class Game {
     });
     this.effects.draw(this.ctx, this.cam);
     this.hud.update(this.selectedId);
+    if (this.ai && now - this.aiStatusAt > 400) {
+      this.aiStatusAt = now;
+      this.updateAiStatus();
+    }
     this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
 

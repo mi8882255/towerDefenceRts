@@ -6,6 +6,7 @@ import type { BuildingDef, Side, TowerDef, UnitDef, UpgradeDef, World } from '..
 import type { DefIndex, GameEvent, SideState } from '../core/types';
 import { defOf, totalAmmo } from '../render/renderer';
 import type { SimLike } from './sim-factory';
+import { ChatPanel } from './chat';
 
 export interface HudCallbacks {
   getBuild(): string | null;
@@ -15,6 +16,7 @@ export interface HudCallbacks {
   setSpeed(speed: number): void;
   exit(): void;
   restart(): void;
+  openSettings(): void;
 }
 
 const PLAYER: Side = 'player';
@@ -95,6 +97,8 @@ export class Hud {
   private selEl: HTMLElement;
   private banner: HTMLElement;
   private toasts: HTMLElement;
+  /** enemy AI chat (bottom-left, under the selection panel) */
+  readonly chat: ChatPanel;
   private keys = { build: '', research: '', units: '', sel: '', outcome: '' };
   private spawnChoice = '';
   private lastOutOfAmmoToast = -999;
@@ -113,6 +117,7 @@ export class Hud {
       h('span', { class: 'world-name', text: sim.world.meta.name }),
       this.moneyEl, this.timeEl, speeds,
       h('div', { class: 'spacer' }),
+      btn('Settings', () => cb.openSettings(), { class: 'ghost', title: 'Enemy AI and LLM settings' }),
       btn('Restart', () => cb.restart(), { class: 'ghost' }),
       btn('Menu', () => cb.exit(), { class: 'ghost' }),
     );
@@ -125,7 +130,10 @@ export class Hud {
     this.banner = h('div', { class: 'banner hidden' });
     this.toasts = h('div', { class: 'toasts' });
     const help = h('div', { class: 'help', text: 'LMB select/build · RMB/MMB drag pan · wheel zoom · WASD pan · Esc cancel · Space pause · 1-9 build' });
-    this.root.append(this.top, side, this.selEl, this.banner, this.toasts, help);
+    const bottomLeft = h('div', { class: 'bottom-left' }, this.selEl);
+    this.chat = new ChatPanel(bottomLeft);
+    this.chat.setVisible(false);
+    this.root.append(this.top, side, bottomLeft, this.banner, this.toasts, help);
     // keep clicks on HUD from reaching the canvas
     for (const el of [this.top, side, this.selEl, this.banner]) el.addEventListener('mousedown', (e) => e.stopPropagation());
     parent.append(this.root);

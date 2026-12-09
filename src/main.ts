@@ -6,6 +6,7 @@ import { Game } from './ui/game';
 import { getDefaultWorld, parseWorld } from './ui/sim-factory';
 import { mountEditor, type EditorHandle } from './editor/editor';
 import { AUTOSAVE_SLOT, loadSlot, template } from './editor/io';
+import { openSettingsDialog } from './ui/settings-dialog';
 
 const app = document.getElementById('app')!;
 let game: Game | null = null;
@@ -45,6 +46,7 @@ function showMenu(message?: { text: string; details?: string[] }): void {
     button('Play demo', () => startGame(getDefaultWorld().world), 'primary'),
     button('Editor', showEditorChooser),
     button('Import world JSON…', importWorld),
+    button('Settings', () => openSettingsDialog()),
   );
   menu.append(buttons);
   menu.append(el('div', 'muted small-text', `Demo world: ${source}`));

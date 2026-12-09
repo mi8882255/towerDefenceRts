@@ -171,6 +171,70 @@ ipcMain.handle('td:openWorldFile', async (e) => {
   return fs.readFile(file, 'utf8');
 });
 
+// ---------------------------------------------------------------- LLM proxy (enemy AI)
+
+const AI_MAX_BODY = 1024 * 1024;
+const AI_MAX_RESPONSE = 4 * 1024 * 1024;
+const AI_HEADERS = new Set(['content-type', 'authorization', 'accept']);
+
+/** Validates an ai:chat request from the renderer; throws on anything unexpected. */
+function checkAiRequest(req) {
+  if (!req || typeof req !== 'object') throw new TypeError('expected a request object');
+  const { url, method, headers, body, timeoutMs } = req;
+  if (typeof url !== 'string' || url.length > 2000) throw new TypeError('bad url');
+  const u = new URL(url);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new TypeError('url must be http(s)');
+  if (method !== 'GET' && method !== 'POST') throw new TypeError('method must be GET or POST');
+  if (body !== undefined && body !== null && (typeof body !== 'string' || Buffer.byteLength(body, 'utf8') > AI_MAX_BODY)) {
+    throw new RangeError('body must be a string up to 1 MB');
+  }
+  const h = {};
+  if (headers && typeof headers === 'object') {
+    for (const [k, v] of Object.entries(headers)) {
+      if (!AI_HEADERS.has(k.toLowerCase())) continue;
+      if (typeof v !== 'string' || v.length > 4096 || /[\r\n]/.test(v)) throw new TypeError(`bad header ${k}`);
+      h[k] = v;
+    }
+  }
+  const t = Math.min(120000, Math.max(1000, Number(timeoutMs) || 20000));
+  return { url: u.toString(), method, headers: h, body: method === 'POST' ? (body ?? undefined) : undefined, timeoutMs: t };
+}
+
+async function readLimited(res, limit) {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > limit) {
+      await reader.cancel();
+      throw new RangeError('response too large');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+ipcMain.handle('ai:chat', async (e, rawReq) => {
+  if (!senderOk(e)) throw new Error('forbidden');
+  const req = checkAiRequest(rawReq);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), req.timeoutMs);
+  try {
+    const res = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body, signal: ac.signal, redirect: 'error' });
+    const body = await readLimited(res, AI_MAX_RESPONSE);
+    return { ok: res.ok, status: res.status, body };
+  } catch (err) {
+    const msg = ac.signal.aborted ? `timed out after ${Math.round(req.timeoutMs / 1000)} s` : String((err && err.message) || err);
+    return { ok: false, status: 0, body: msg };
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
 // ---------------------------------------------------------------- lifecycle
 
 app.whenReady().then(() => {
