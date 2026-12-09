@@ -1,0 +1,96 @@
+/**
+ * Localised command-rejection reasons. The core (src/core) rejects commands with fixed English
+ * strings (`{ type: 'commandRejected', reason }`); this maps each of them to en / ru / uk text.
+ * Dynamic reasons (with a def name) are matched by patterns; an unknown reason is returned as is.
+ * tests/reasons.test.ts scans src/core for every reason literal and checks it is covered here.
+ */
+import { getLang, type Lang } from './index';
+
+type Tr = Record<Lang, string>;
+
+/** Fixed reasons: core (economy.ts, orders.ts, waves.ts) plus the UI mock sim (ui/mock-sim.ts). */
+const STATIC: Record<string, Tr> = {
+  // economy.ts — applyCommand / check
+  'role': { en: 'your role does not allow this', ru: 'ваша роль этого не позволяет', uk: 'ваша роль цього не дозволяє' },
+  'unknown side': { en: 'unknown side', ru: 'неизвестная сторона', uk: 'невідома сторона' },
+  'unknown structure': { en: 'unknown structure', ru: 'неизвестная постройка', uk: 'невідома споруда' },
+  'locked': { en: 'not unlocked yet', ru: 'ещё не открыто', uk: 'ще не відкрито' },
+  'not enough money': { en: 'not enough money', ru: 'не хватает денег', uk: 'бракує грошей' },
+  'cannot place here': { en: 'cannot build here', ru: 'здесь нельзя строить', uk: 'тут не можна будувати' },
+  'not your entity': { en: 'not yours', ru: 'это не ваше', uk: 'це не ваше' },
+  'units cannot be sold': { en: 'units cannot be sold', ru: 'юнитов нельзя продать', uk: 'юнітів не можна продати' },
+  'cannot sell HQ': { en: 'the HQ cannot be sold', ru: 'штаб нельзя продать', uk: 'штаб не можна продати' },
+  'unknown upgrade': { en: 'unknown upgrade', ru: 'неизвестное улучшение', uk: 'невідоме покращення' },
+  'not a local upgrade': { en: 'this upgrade is researched, not bought for a structure', ru: 'это улучшение исследуется, а не покупается для постройки', uk: 'це покращення досліджують, а не купують для споруди' },
+  'upgrade not available for this entity': { en: 'this upgrade is not available here', ru: 'это улучшение здесь недоступно', uk: 'це покращення тут недоступне' },
+  'already upgraded': { en: 'already upgraded', ru: 'уже улучшено', uk: 'вже покращено' },
+  'requirements not met': { en: 'requirements not met', ru: 'не выполнены требования', uk: 'не виконано вимог' },
+  'not a global upgrade': { en: 'this upgrade is bought for a structure, not researched', ru: 'это улучшение покупается для постройки, а не исследуется', uk: 'це покращення купують для споруди, а не досліджують' },
+  'already researched': { en: 'already researched', ru: 'уже исследовано', uk: 'вже досліджено' },
+  'already researching': { en: 'already being researched', ru: 'уже исследуется', uk: 'вже досліджується' },
+  'requires a lab': { en: 'requires a lab', ru: 'нужна лаборатория', uk: 'потрібна лабораторія' },
+  'unknown unit': { en: 'unknown unit', ru: 'неизвестный юнит', uk: 'невідомий юніт' },
+  'unknown spawn': { en: 'unknown spawn point', ru: 'неизвестная точка появления', uk: 'невідома точка появи' },
+  'spawn belongs to the other side': { en: 'this spawn point belongs to the other side', ru: 'эта точка появления принадлежит противнику', uk: 'ця точка появи належить супротивникові' },
+  'invalid launch building': { en: 'this building cannot launch the unit', ru: 'эта постройка не может выпустить юнита', uk: 'ця споруда не може випустити юніта' },
+  'squads are disabled': { en: 'squads are disabled', ru: 'отряды отключены', uk: 'загони вимкнено' },
+  'point is outside the map': { en: 'the point is outside the map', ru: 'точка за пределами карты', uk: 'точка поза межами мапи' },
+  'not a factory': { en: 'not a factory', ru: 'это не завод', uk: 'це не завод' },
+  'factory cannot produce this ammo': { en: 'this factory cannot produce that ammo', ru: 'этот завод не выпускает такие боеприпасы', uk: 'цей завод не випускає таких боєприпасів' },
+  'unknown command': { en: 'unknown command', ru: 'неизвестная команда', uk: 'невідома команда' },
+  // orders.ts
+  'no units to order': { en: 'no units to give the order to', ru: 'некому отдать приказ', uk: 'немає кому віддати наказ' },
+  'invalid speed': { en: 'invalid speed', ru: 'недопустимая скорость', uk: 'неприпустима швидкість' },
+  'cannot entrench': { en: 'none of these units can entrench', ru: 'эти юниты не умеют окапываться', uk: 'ці юніти не вміють окопуватися' },
+  'unknown order': { en: 'unknown order', ru: 'неизвестный приказ', uk: 'невідомий наказ' },
+  'guards are disabled': { en: 'guarding is disabled', ru: 'охрана отключена', uk: 'охорону вимкнено' },
+  'invalid guard target': { en: 'only your own structure can be guarded', ru: 'охранять можно только свою постройку', uk: 'охороняти можна лише власну споруду' },
+  'structure is under construction': { en: 'the structure is still under construction', ru: 'постройка ещё строится', uk: 'споруда ще будується' },
+  'cannot guard': { en: 'this unit cannot guard', ru: 'этот юнит не может охранять', uk: 'цей юніт не може охороняти' },
+  'too many guards': { en: 'guard limit reached', ru: 'лимит охраны достигнут', uk: 'ліміт охорони досягнуто' },
+  // ui/mock-sim.ts (offline UI mock)
+  'unknown def': { en: 'unknown object', ru: 'неизвестный объект', uk: 'невідомий об’єкт' },
+  'cannot sell': { en: 'cannot be sold', ru: 'нельзя продать', uk: 'не можна продати' },
+  'invalid upgrade': { en: 'upgrade not possible', ru: 'улучшение невозможно', uk: 'покращення неможливе' },
+  'invalid research': { en: 'research not possible', ru: 'исследование невозможно', uk: 'дослідження неможливе' },
+  'invalid spawn': { en: 'cannot send this unit', ru: 'нельзя отправить этого юнита', uk: 'не можна відправити цього юніта' },
+  'no entity': { en: 'object not found', ru: 'объект не найден', uk: 'об’єкт не знайдено' },
+};
+
+interface Pattern {
+  re: RegExp;
+  /** text per language, `{name}`-style placeholders filled from the named groups */
+  tr: Tr;
+  /** groups holding a def name (passed through `nameOf`) */
+  names?: string[];
+}
+
+/** Dynamic reasons (economy.ts launchBuilding: `requires ${building name or id}`). */
+const PATTERNS: Pattern[] = [
+  { re: /^requires (?<name>.+)$/, tr: { en: 'requires {name}', ru: 'нужно: {name}', uk: 'потрібно: {name}' }, names: ['name'] },
+];
+
+/** True if `reason` has a translation (static or pattern) — i.e. localizeReason will not fall back. */
+export function isKnownReason(reason: string): boolean {
+  return Object.prototype.hasOwnProperty.call(STATIC, reason) || PATTERNS.some((p) => p.re.test(reason));
+}
+
+/**
+ * Localised text of a command-rejection reason. `nameOf` maps a raw def name found in a dynamic
+ * reason (e.g. "requires Airfield") to its localised name; by default the name is kept as is.
+ * Unknown reasons are returned unchanged.
+ */
+export function localizeReason(reason: string, lang: Lang = getLang(), nameOf?: (raw: string) => string): string {
+  const s = Object.prototype.hasOwnProperty.call(STATIC, reason) ? STATIC[reason] : undefined;
+  if (s) return s[lang];
+  for (const p of PATTERNS) {
+    const m = p.re.exec(reason);
+    if (!m) continue;
+    const g = m.groups ?? {};
+    return p.tr[lang].replace(/\{(\w+)\}/g, (all, k: string) => {
+      if (!(k in g)) return all;
+      return nameOf && p.names?.includes(k) ? nameOf(g[k]) : g[k];
+    });
+  }
+  return reason;
+}

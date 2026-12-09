@@ -10,6 +10,7 @@ import { defOf, totalAmmo } from '../render/renderer';
 import type { SimLike } from './sim-factory';
 import { ChatPanel } from './chat';
 import { locDesc, locName, t, tOr } from '../i18n';
+import { localizeReason } from '../i18n/reasons';
 import { langSwitcher } from './lang-switch';
 import { bar, btn, h } from './dom';
 import type { AmbushDraft, OrderPick } from './orders';
@@ -277,12 +278,21 @@ export class Hud {
     this.chat.add({ kind: 'system', text, time: now });
   }
 
+  /** localised rejection reason; a def name inside it (e.g. "requires <building>") is localised too */
+  private reasonText(reason: string): string {
+    return localizeReason(reason, undefined, (raw) => {
+      const { buildings } = this.sim.defs;
+      const def = buildings.get(raw) ?? [...buildings.values()].find((d) => d.name === raw);
+      return def ? locName(def) : raw;
+    });
+  }
+
   onEvents(events: GameEvent[]): void {
     const me = this.side;
     if (!me) return;
     const { state, defs } = this.sim;
     for (const ev of events) {
-      if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(t('hud.rejected', { reason: ev.reason }), 'warn');
+      if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(t('hud.rejected', { reason: this.reasonText(ev.reason) }), 'warn');
       else if (ev.type === 'researched' && ev.side === me) {
         const u = defs.upgrades.get(ev.upgradeId);
         this.toast(t('hud.researchDone', { name: u ? locName(u) : ev.upgradeId }), 'good');
