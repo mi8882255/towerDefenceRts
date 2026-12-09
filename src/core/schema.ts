@@ -134,6 +134,10 @@ export const TowerSchema = z.object({
 });
 export type TowerDef = z.infer<typeof TowerSchema>;
 
+/** Phase 9: player orders a unit may take (see rules.orders). */
+export const UnitAbilitySchema = z.enum(['entrench', 'camouflage']);
+export type UnitAbility = z.infer<typeof UnitAbilitySchema>;
+
 export const UnitBehaviorSchema = z.enum([
   'assault',  // move toward enemy HQ, engage what is in range while moving/stopped
   'entrench', // like assault, but once it engages a structure it digs in: stops for good, gains armor
@@ -171,6 +175,8 @@ export const UnitSchema = z.object({
   retreatAmmo: Prob.nullable().default(0).describe('Retreat to rearm when total ammo <= this fraction of ammoCapacity (0 = only when every weapon is dry; none = never). Ignored with infiniteAmmo'),
   retreatFuel: Prob.default(0.25).describe('Retreat to refuel when fuel <= this fraction of capacity (air units also turn back when only the fuel to get home, +25%, is left)'),
   retreatHp: Prob.nullable().default(null).describe('Retreat when hp <= this fraction of max hp (none = fight to the end); retreated units heal at a base at rules.retreat.baseRepairRate'),
+  fuelPerShot: z.number().nonnegative().default(0).describe('Fuel units burned per shot fired (rules.fuel)'),
+  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger. Global upgrades can grant them (grantAbility)'),
   requiresBuilding: Ref('buildings').optional().describe('Units sent by a side (not waves) must be launched from a completed own building of this def, e.g. an airfield, and appear next to it'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
@@ -182,12 +188,15 @@ export const BuildingKindSchema = z.enum([
   'barracks',// spawn point for allied ground units
   'airfield',// spawn point for allied air units
   'lab',     // required to research global upgrades (optional)
+  'extractor', // earns money (income); usually must stand on a resource deposit
 ]);
 export type BuildingKind = z.infer<typeof BuildingKindSchema>;
 
 export const BuildingSchema = z.object({
   ...CombatantBase,
-  kind: BuildingKindSchema.describe('hq = losing it is defeat; factory = makes ammo, owns trucks; depot = ammo storage; barracks / airfield = unit spawn; lab = research'),
+  kind: BuildingKindSchema.describe('hq = losing it is defeat; factory = makes ammo, owns trucks; depot = ammo storage; barracks / airfield = unit spawn; lab = research; extractor = earns money'),
+  income: z.number().nonnegative().default(0).describe('Money per second it earns while completed (any building kind; extractors are meant for it)'),
+  needsResource: z.boolean().default(false).describe('Can only be built so that its footprint covers at least one resource deposit tile (terrain with resource)'),
   /** footprint in tiles */
   w: z.number().int().positive().default(2).describe('Footprint width, tiles'),
   h: z.number().int().positive().default(2).describe('Footprint height, tiles'),
@@ -242,6 +251,8 @@ export const UpgradeEffectSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('addAmmoType'), ammoTypeId: Ref('ammoTypes').describe('Ammo type the weapons of affected entities may also use') }),
   /** global only: makes a locked tower/unit/building def available */
   z.object({ type: z.literal('unlock'), defId: Ref('anyDef').describe('Locked tower / unit / building made available (global upgrades only)') }),
+  /** phase 9: affected units may take this order (e.g. camouflage researched) */
+  z.object({ type: z.literal('grantAbility'), ability: UnitAbilitySchema.describe('Order affected units may take') }),
 ]);
 export type UpgradeEffect = z.infer<typeof UpgradeEffectSchema>;
 
@@ -278,6 +289,7 @@ export const TerrainTypeSchema = z.object({
   /** 'road' movers may only use tiles with isRoad */
   isRoad: z.boolean().default(false).describe("'road' movers may only use tiles with isRoad"),
   buildable: z.boolean().default(true).describe('Structures may be built on it'),
+  resource: z.boolean().default(false).describe('Resource deposit: buildings with needsResource must cover at least one such tile'),
   color: z.string().describe('Map color (#rrggbb)'),
   loc: LocSchema,
 });
@@ -384,6 +396,22 @@ export const SquadRulesSchema = z.object({
 });
 export type SquadRules = z.infer<typeof SquadRulesSchema>;
 
+export const RepairRulesSchema = z.object({
+  enabled: z.boolean().default(true).describe('Damaged completed structures repair themselves for money (when rules.construction.materials is on, repair uses delivered materials instead)'),
+  delay: z.number().nonnegative().default(5).describe('Seconds without taking damage before repair starts'),
+  rate: z.number().nonnegative().default(0.03).describe('Fraction of max hp restored per second'),
+  costPerHp: z.number().nonnegative().default(0.2).describe('Money per hp restored; repair pauses while the side cannot pay'),
+});
+export type RepairRules = z.infer<typeof RepairRulesSchema>;
+
+export const OrdersRulesSchema = z.object({
+  entrenchRadius: z.number().nonnegative().default(4).describe('An entrench / ambush order may move the unit at most this far from where it stands, tiles'),
+  digInTime: z.number().nonnegative().default(3).describe('Seconds to dig in after reaching the spot'),
+  camoStealth: Prob.default(0.85).describe('Stealth of a dug-in camouflaged unit (seen only by observers with detectionAccuracy >= this)'),
+  revealTime: z.number().nonnegative().default(4).describe('Seconds a camouflaged unit stays revealed after firing'),
+});
+export type OrdersRules = z.infer<typeof OrdersRulesSchema>;
+
 export const RulesSchema = z.object({
   tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
   startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }).describe('Money each side starts with'),
@@ -400,6 +428,8 @@ export const RulesSchema = z.object({
   fuel: FuelRulesSchema.default(FuelRulesSchema.parse({})).describe('Fuel for units'),
   retreat: RetreatRulesSchema.default(RetreatRulesSchema.parse({})).describe('Retreat to rearm / refuel / repair'),
   squads: SquadRulesSchema.default(SquadRulesSchema.parse({})).describe('Rally points for units a side sends (off by default)'),
+  repair: RepairRulesSchema.default(RepairRulesSchema.parse({})).describe('Self-repair of structures for money'),
+  orders: OrdersRulesSchema.default(OrdersRulesSchema.parse({})).describe('Unit orders: speed limit, entrench, ambush'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
 

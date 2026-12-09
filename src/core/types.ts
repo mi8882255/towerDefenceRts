@@ -67,7 +67,7 @@ export interface Entity {
   deliverToId?: EntityId | null;
 
   // ---- factories
-  /** ammo type currently being produced */
+  /** phase 9: null/undefined = automatic (all `produces` types, split by demand); an id = only that type */
   producing?: string | null;
   /** fractional production accumulator */
   productionProgress?: number;
@@ -108,7 +108,29 @@ export interface Entity {
   rearmAtId?: EntityId | null;
   /** seconds at the base without receiving anything and no truck coming (rules.retreat.maxWait) */
   rearmIdle?: number;
+
+  // ---- phase 9
+  /** structures: state.time of the last damage taken (repair delay) */
+  lastDamagedAt?: number;
+  /** units: ordered max speed, tiles/s (<= def speed); missing = full speed */
+  speedLimit?: number;
+  /** units: standing order. entrench = dig in at (x, y) and stay; ambush = same + camouflage (if able) + hold fire until trigger */
+  order?: UnitOrder;
+  /** ambush: seconds left of being revealed after firing */
+  revealed?: number;
 }
+
+/** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
+export interface AmbushTrigger {
+  armorClasses?: string[];
+  unitIds?: string[];
+  minCount?: number;
+}
+
+export type UnitOrder =
+  | { type: 'entrench'; x: number; y: number; dug: boolean; digLeft: number }
+  /** group = units ordered together spring together; sprung = fire freely (stays dug in) */
+  | { type: 'ambush'; x: number; y: number; dug: boolean; digLeft: number; trigger: AmbushTrigger; group: number; sprung: boolean };
 
 /** A remembered danger spot of one side (a supply unit was hit there), see rules.logistics. */
 export interface DangerMark {
@@ -183,7 +205,16 @@ export type Command =
   | { type: 'setRally'; side: Side; point: Vec2 | null }
   /** rules.squads: every unit holding at the rally point attacks */
   | { type: 'releaseSquad'; side: Side }
-  | { type: 'setProduction'; side: Side; entityId: EntityId; ammoTypeId: string | null };
+  /** ammoTypeId null = automatic production of all the factory's types (default) */
+  | { type: 'setProduction'; side: Side; entityId: EntityId; ammoTypeId: string | null }
+  /** phase 9 unit orders (own non-supply / non-engineer units). speed: limit null = full speed.
+   *  entrench / ambush: target spot within rules.orders.entrenchRadius of each unit (else clamped). resume: drop the order, back to its behavior. */
+  | { type: 'orderUnits'; side: Side; ids: EntityId[]; order:
+      | { type: 'speed'; limit: number | null }
+      | { type: 'matchSpeed' }
+      | { type: 'entrench'; x: number; y: number }
+      | { type: 'ambush'; x: number; y: number; trigger: AmbushTrigger }
+      | { type: 'resume' } };
 
 // ---------------------------------------------------------------- events (sim -> render/UI), per tick
 
@@ -204,6 +235,7 @@ export type GameEvent =
   | { type: 'rearmed'; entityId: EntityId }
   | { type: 'departed'; entityId: EntityId; defId: string; side: Side }
   | { type: 'outOfFuel'; entityId: EntityId }
+  | { type: 'ambushSprung'; side: Side; group: number; x: number; y: number }
   | { type: 'outcome'; outcome: Outcome };
 
 // ---------------------------------------------------------------- module interfaces
