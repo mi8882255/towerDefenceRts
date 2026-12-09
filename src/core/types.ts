@@ -130,7 +130,7 @@ export type Command =
 // ---------------------------------------------------------------- events (sim -> render/UI), per tick
 
 export type GameEvent =
-  | { type: 'shot'; sourceId: EntityId; weaponId: string; x: number; y: number; tx: number; ty: number; hit: boolean }
+  | { type: 'shot'; sourceId: EntityId; weaponId: string; ammoTypeId?: string; x: number; y: number; tx: number; ty: number; hit: boolean }
   | { type: 'impact'; x: number; y: number; radius: number; ammoTypeId: string }
   | { type: 'damage'; entityId: EntityId; amount: number }
   | { type: 'destroyed'; entityId: EntityId; defId: string; kind: EntityKind; side: Side; x: number; y: number }
