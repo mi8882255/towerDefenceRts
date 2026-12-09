@@ -78,10 +78,13 @@ function isAlive(ctx: SimContext, t: Entity): boolean {
   return ctx.state.entities[t.id] === t && t.hp > 0;
 }
 
-/** Entity can use its weapons at all (not under construction, not a supply truck). */
+/** Entity can use its weapons at all (not under construction, not a supply truck / engineer). */
 export function canShoot(ctx: SimContext, e: Entity): boolean {
   if (e.buildRemaining > 0 || e.weapons.length === 0) return false;
-  if (e.kind === 'unit' && ctx.defs.units.get(e.defId)?.behavior === 'supply') return false;
+  if (e.kind === 'unit') {
+    const b = ctx.defs.units.get(e.defId)?.behavior;
+    if (b === 'supply' || b === 'engineer') return false;
+  }
   return true;
 }
 

@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands → economy → waves → logistics → units → combat → projectiles → outcome.
+ * commands → economy → construction → waves → logistics → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -9,12 +9,15 @@ import { createGrid, occupy } from './grid';
 import { makeRng } from './rng';
 import { SpatialHash } from './spatial';
 import { applyCommand, placeStructure, updateEconomy } from './economy';
+import { updateConstruction } from './construction';
 import { updateWaves, wavesExhausted } from './waves';
 import { updateLogistics } from './logistics';
 import { updateUnits } from './movement';
 import { updateCombat, updateProjectiles } from './combat';
 
 const SPATIAL_CELL = 4;
+/** Unit behaviours that don't count as remaining enemies for the waves-cleared win. */
+const NON_COMBAT = new Set(['supply', 'engineer']);
 
 /** GameState plus bookkeeping not yet in the contract (see syncGridVersion). */
 type SavedState = GameState & { gridVersion?: number };
@@ -123,6 +126,7 @@ export class Simulation {
     for (const c of cmds) applyCommand(ctx, c);
 
     updateEconomy(ctx);
+    updateConstruction(ctx);
     updateWaves(ctx);
     updateLogistics(ctx);
     this.rebuildSpatial();
@@ -145,7 +149,7 @@ export class Simulation {
     else if (this.world.rules.winOnWavesCleared && this.world.waves.some((w) => w.side === 'enemy') &&
       wavesExhausted(ctx) &&
       !Object.values(this.state.entities).some((e) => e.side === 'enemy' && e.kind === 'unit' &&
-        this.defs.units.get(e.defId)?.behavior !== 'supply')) {
+        !NON_COMBAT.has(this.defs.units.get(e.defId)?.behavior ?? ''))) {
       outcome = 'won';
     }
     if (outcome !== 'playing') {

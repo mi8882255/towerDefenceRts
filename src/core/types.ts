@@ -27,6 +27,7 @@ export type UnitState =
   | 'delivering'  // supply: driving to a consumer
   | 'unloading'   // supply: handing over ammo
   | 'returning'   // supply: back to home factory
+  | 'building'    // engineer: constructing a structure
   | 'idle';
 
 export interface Entity {
@@ -71,6 +72,17 @@ export interface Entity {
   trucks?: EntityId[];
   /** seconds until next truck is rebuilt */
   truckRebuild?: number;
+
+  // ---- construction (phase 6)
+  /** structures: delivered, not yet consumed construction/repair materials */
+  materials?: number;
+  /** hq/barracks: engineer ids it owns; seconds until the next one is replaced */
+  engineers?: EntityId[];
+  engineerRebuild?: number;
+  /** current construction stall reason (event sent once per stall) */
+  stalled?: 'materials' | 'engineer';
+  /** hp restored in the current repair batch, reported in one 'repaired' event */
+  repairedHp?: number;
 
   // ---- serialisable bookkeeping (must live here, not in module-level WeakMaps, so saves are exact)
   /** weapon indices that already emitted 'outOfAmmo' since their last shot */
@@ -154,6 +166,8 @@ export type GameEvent =
   | { type: 'commandRejected'; command: Command; reason: string }
   | { type: 'outOfAmmo'; entityId: EntityId }
   | { type: 'delivered'; truckId: EntityId; toId: EntityId; rounds: number }
+  | { type: 'repaired'; entityId: EntityId; hp: number }
+  | { type: 'constructionStalled'; entityId: EntityId; reason: 'materials' | 'engineer' }
   | { type: 'outcome'; outcome: Outcome };
 
 // ---------------------------------------------------------------- module interfaces

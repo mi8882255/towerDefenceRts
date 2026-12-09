@@ -111,7 +111,24 @@ function crossCheck(w: World): string[] {
     if (b.truckUnit !== undefined && !units.has(b.truckUnit)) {
       err(`buildings[${i}].truckUnit`, `unknown unit '${b.truckUnit}'`);
     }
+    if (b.engineerUnit !== undefined) {
+      const u = w.units.find((x) => x.id === b.engineerUnit);
+      if (!u) err(`buildings[${i}].engineerUnit`, `unknown unit '${b.engineerUnit}'`);
+      else if (u.behavior !== 'engineer') err(`buildings[${i}].engineerUnit`, `unit '${b.engineerUnit}' is not an engineer (behavior must be 'engineer')`);
+    }
   });
+
+  // ---- construction rules
+  const cr = w.rules.construction;
+  if (cr.materialsAmmoType !== undefined && !ammo.has(cr.materialsAmmoType)) {
+    err('rules.construction.materialsAmmoType', `unknown ammo type '${cr.materialsAmmoType}'`);
+  } else if (cr.materials) {
+    if (cr.materialsAmmoType === undefined) {
+      err('rules.construction.materialsAmmoType', 'required when rules.construction.materials is on');
+    } else if (!w.buildings.some((b) => b.kind === 'factory' && b.produces.includes(cr.materialsAmmoType!))) {
+      err('rules.construction.materialsAmmoType', `no factory produces '${cr.materialsAmmoType}'`);
+    }
+  }
 
   // ---- upgrades
   const kindSets = { tower: towers, unit: units, building: buildings } as const;
@@ -198,8 +215,17 @@ function crossCheck(w: World): string[] {
   // ---- waves
   w.waves.forEach((wv, i) => {
     if (!spawns.has(wv.spawnId)) err(`waves[${i}].spawnId`, `unknown spawn '${wv.spawnId}'`);
+    if (!wv.groups.length && !wv.builds.length) err(`waves[${i}]`, 'a wave needs at least one unit group or build');
     wv.groups.forEach((g, j) => {
       if (!units.has(g.unitId)) err(`waves[${i}].groups[${j}].unitId`, `unknown unit '${g.unitId}'`);
+    });
+    wv.builds.forEach((b, j) => {
+      const p = `waves[${i}].builds[${j}]`;
+      const bd = w.buildings.find((d) => d.id === b.defId);
+      if (!bd && !towers.has(b.defId)) { err(`${p}.defId`, `unknown tower/building '${b.defId}'`); return; }
+      const fw = bd ? bd.w : 1;
+      const fh = bd ? bd.h : 1;
+      if (!inMap(b.x, b.y, fw, fh)) err(p, `footprint ${fw}x${fh} at (${b.x}, ${b.y}) is out of map bounds`);
     });
   });
 

@@ -323,6 +323,19 @@ export function blankAt(world: unknown, path: Path, schema?: JsonSchema): unknow
   const root = worldJsonSchema();
   const s = schema ?? schemaAt(root, path, world);
   if (!s) return undefined;
+  const out = blankValue(world, path, s);
+  // validate.ts: a wave needs at least one unit group or build — give a blank wave one group.
+  if (path.length === 2 && path[0] === 'waves' && out && typeof out === 'object') {
+    const wv = out as { groups?: unknown[]; builds?: unknown[] };
+    if (!wv.groups?.length && !wv.builds?.length) {
+      const g = blankAt(world, [...path, 'groups', 0]);
+      if (g !== undefined) wv.groups = [g];
+    }
+  }
+  return out;
+}
+
+function blankValue(world: unknown, path: Path, s: JsonSchema): unknown {
   return blankFromSchema(s, path, (p, ps) => {
     if (schemaType(ps) !== 'string' || ps.enum || ps.const !== undefined) return undefined;
     const t = refTargets(world, p);

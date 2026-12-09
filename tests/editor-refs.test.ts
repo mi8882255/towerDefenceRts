@@ -91,6 +91,12 @@ describe('ref metadata in the schema', () => {
     const fac = w.buildings.find((b: any) => b.truckUnit) ?? w.buildings[0];
     fac.truckUnit ??= w.units[0].id;
     (fac.upgrades ??= []).push('up_all');
+    // phase 6 refs: engineers, construction materials, wave builds
+    w.units.push({ ...structuredClone(w.units[0]), id: 'eng_x', behavior: 'engineer' });
+    const hq = w.buildings.find((b: any) => b.kind === 'hq') ?? w.buildings[0];
+    hq.engineerUnit = 'eng_x';
+    w.rules = { ...(w.rules ?? {}), construction: { ...(w.rules?.construction ?? {}), materialsAmmoType: w.ammoTypes[0].id } };
+    (w.waves[0].builds ??= []).push({ defId: w.towers[0].id, x: 0, y: 0 });
     expect(validateWorld(w).errors).toEqual([]);
 
     const hits: { path: (string | number)[]; key: boolean }[] = [];

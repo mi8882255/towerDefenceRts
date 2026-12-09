@@ -1,5 +1,6 @@
 /**
- * Unit movement and behaviours (assault / entrench / raider; supply is driven by logistics).
+ * Unit movement and behaviours (assault / entrench / raider; supply is driven by logistics,
+ * engineer by construction).
  *
  * Goal: nearest enemy HQ (fallback: nearest enemy structure). Raiders go for the nearest
  * enemy factory/depot first. Paths are recomputed when grid.version changes, the goal
@@ -116,8 +117,8 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     if (e.kind !== 'unit') continue;
     const def = ctx.defs.units.get(e.defId);
     if (!def) continue;
-    // Supply units are driven by logistics.ts via moveAlongPath.
-    if (def.behavior === 'supply') continue;
+    // Supply units are driven by logistics.ts, engineers by construction.ts (via moveAlongPath).
+    if (def.behavior === 'supply' || def.behavior === 'engineer') continue;
 
     if (e.state === 'entrenched') continue;
     const air = def.movement === 'air';

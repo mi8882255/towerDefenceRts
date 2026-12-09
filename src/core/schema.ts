@@ -113,6 +113,8 @@ const CombatantBase = {
 export const TowerSchema = z.object({
   ...CombatantBase,
   buildTime: z.number().nonnegative().default(3).describe('Construction time, seconds'),
+  /** construction materials needed (rules.construction.materials); 0 = none */
+  materials: z.number().int().nonnegative().default(0).describe('Construction materials needed when rules.construction.materials is on (e.g. 300 = three 100-cargo trucks); 0 = none'),
   /** upgrades that may be bought for an individual tower */
   upgrades: z.array(Ref('upgrades')).default([]).describe('Local upgrades that may be bought for an individual tower'),
   /** must be unlocked by a global upgrade before it can be built */
@@ -125,6 +127,7 @@ export const UnitBehaviorSchema = z.enum([
   'entrench', // like assault, but once it engages a structure it digs in: stops for good, gains armor
   'raider',   // prefers logistics targets (trucks, factories, depots)
   'supply',   // logistics truck, driven by the logistics system, never attacks
+  'engineer', // builds structures (rules.construction.requireEngineers), driven by the construction system, never attacks
 ]);
 export type UnitBehavior = z.infer<typeof UnitBehaviorSchema>;
 
@@ -137,7 +140,7 @@ export const UnitSchema = z.object({
   evasion: Prob.default(0).describe('0..1, subtracted from the attacker hit chance'),
   /** 0..1, hidden from observers whose detectionAccuracy < stealth */
   stealth: Prob.default(0).describe('0..1, hidden from observers whose detectionAccuracy < stealth'),
-  behavior: UnitBehaviorSchema.default('assault').describe('assault = push to enemy HQ; entrench = dig in at the first structure; raider = hunt logistics; supply = ammo truck'),
+  behavior: UnitBehaviorSchema.default('assault').describe('assault = push to enemy HQ; entrench = dig in at the first structure; raider = hunt logistics; supply = ammo truck; engineer = builds structures'),
   /** money for killing it */
   bounty: z.number().nonnegative().default(0).describe('Money paid for killing it'),
   /** rounds a supply unit can carry */
@@ -167,6 +170,8 @@ export const BuildingSchema = z.object({
   w: z.number().int().positive().default(2).describe('Footprint width, tiles'),
   h: z.number().int().positive().default(2).describe('Footprint height, tiles'),
   buildTime: z.number().nonnegative().default(5).describe('Construction time, seconds'),
+  /** construction materials needed (rules.construction.materials); 0 = none */
+  materials: z.number().int().nonnegative().default(0).describe('Construction materials needed when rules.construction.materials is on (e.g. 300 = three 100-cargo trucks); 0 = none'),
   /** factory: rounds per second produced */
   productionRate: z.number().nonnegative().default(0).describe('Factory: rounds produced per second'),
   /** factory: ammo types it can be set to produce */
@@ -178,6 +183,10 @@ export const BuildingSchema = z.object({
   truckCount: z.number().int().nonnegative().default(0).describe('Factory: how many supply trucks it keeps alive'),
   /** seconds to rebuild a lost truck */
   truckRebuildTime: z.number().nonnegative().default(10).describe('Seconds to rebuild a lost truck'),
+  /** hq/barracks: engineers it keeps alive (rules.construction.requireEngineers) */
+  engineerUnit: Ref('units').optional().describe('HQ / barracks: unit def of its engineers (used when rules.construction.requireEngineers)'),
+  engineerCount: z.number().int().nonnegative().default(0).describe('HQ / barracks: how many engineers it keeps alive'),
+  engineerRebuildTime: z.number().nonnegative().default(15).describe('Seconds to replace a lost engineer'),
   upgrades: z.array(Ref('upgrades')).default([]).describe('Local upgrades that may be bought for an individual building'),
   locked: z.boolean().default(false).describe('Must be unlocked by a global upgrade before it can be built'),
 });
@@ -300,9 +309,25 @@ export const WaveSchema = z.object({
     count: z.number().int().positive().describe('Number of units'),
     /** seconds between consecutive spawns of this group */
     interval: z.number().nonnegative().default(1).describe('Seconds between consecutive spawns of this group'),
-  })).min(1).describe('Unit groups, spawned in parallel'),
+  })).default([]).describe('Unit groups, spawned in parallel'),
+  /** scripted construction by the wave's side at wave time (free, instant start of construction) */
+  builds: z.array(z.object({
+    defId: Ref('structures').describe('Tower or building def to build'),
+    x: z.number().int().nonnegative().describe('Top-left tile x'),
+    y: z.number().int().nonnegative().describe('Top-left tile y'),
+  })).default([]).describe('Structures the wave side starts building at wave time (free); skipped if the spot is blocked'),
 });
 export type WaveDef = z.infer<typeof WaveSchema>;
+
+export const ConstructionRulesSchema = z.object({
+  hpStartFraction: Prob.default(0.1).describe('0..1: hp of a structure when construction starts; grows linearly to full (1 = full hp at once)'),
+  materials: z.boolean().default(false).describe('Structures need construction materials delivered by trucks (def.materials)'),
+  materialsAmmoType: Ref('ammoTypes').optional().describe('Ammo type used as construction materials (factories produce it, trucks carry it)'),
+  repair: z.boolean().default(true).describe('With materials on: damaged structures request materials and get repaired'),
+  repairHpPerMaterial: z.number().nonnegative().default(5).describe('Hp restored per unit of materials'),
+  requireEngineers: z.boolean().default(false).describe('Construction only progresses while an engineer unit is next to the structure'),
+});
+export type ConstructionRules = z.infer<typeof ConstructionRulesSchema>;
 
 export const RulesSchema = z.object({
   tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
@@ -315,8 +340,17 @@ export const RulesSchema = z.object({
   resupplyThreshold: Prob.default(0.5).describe('0..1: a structure requests resupply when ammo < threshold × capacity'),
   /** win when all waves are spent and no enemy units remain (in addition to destroying enemy HQ) */
   winOnWavesCleared: z.boolean().default(true).describe('Also win when all waves are spent and no enemy units remain (besides destroying the enemy HQ)'),
+  construction: ConstructionRulesSchema.default(ConstructionRulesSchema.parse({})).describe('Construction / repair rules'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
+
+/** Computer opponent settings stored in the world. Endpoint / model / key are app settings, never in the world file. */
+export const AiConfigSchema = z.object({
+  enemy: z.enum(['none', 'scripted', 'llm']).default('none').describe('Enemy controller: none = waves only; scripted = rule-based AI; llm = language-model AI (falls back to scripted)'),
+  thinkInterval: z.number().min(1).default(10).describe('Seconds between AI decisions'),
+  personality: z.string().default('').describe('Flavor for the LLM commander (tone of its chat messages, play style)'),
+});
+export type AiConfig = z.infer<typeof AiConfigSchema>;
 
 export const WorldSchema = z.object({
   formatVersion: z.literal(FORMAT_VERSION).describe('World file format version'),
@@ -336,6 +370,7 @@ export const WorldSchema = z.object({
   terrainTypes: z.array(TerrainTypeSchema).min(1),
   map: MapSchema,
   waves: z.array(WaveSchema).default([]),
+  ai: AiConfigSchema.default(AiConfigSchema.parse({})).describe('Computer opponent'),
 });
 /** Parsed (defaults applied) world. */
 export type World = z.infer<typeof WorldSchema>;

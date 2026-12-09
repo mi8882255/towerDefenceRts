@@ -44,7 +44,8 @@ describe('economy', () => {
   });
 
   it('sells with refund including local upgrades', () => {
-    const sim = new Simulation(quietWorld(withUpgrades));
+    // full hp from the start of construction, so the +50 hp upgrade is checked in isolation
+    const sim = new Simulation(quietWorld((w) => { withUpgrades(w); w.rules!.construction = { hpStartFraction: 1 }; }));
     sim.enqueue({ type: 'build', side: 'player', defId: 'mg', x: 3, y: 1 });
     sim.step();
     const t = Object.values(sim.state.entities).find((e) => e.defId === 'mg')!;

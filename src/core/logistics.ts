@@ -13,6 +13,10 @@
  *   unloading  — UNLOAD_TIME s next to deliverToId (timer in repathAt), then hands ammo over
  *   returning  — driving home; leftover cargo goes back into factory storage on arrival
  *
+ * Consumers (ARCHITECTURE.md "Фаза 6"): with rules.construction.materials, structures also take
+ * construction / repair materials (the materialsAmmoType) into entity.materials. Dispatch priority:
+ * construction materials > repair materials > ammo, then distance. One truck per consumer at a time.
+ *
  * All bookkeeping lives on entities (deliverToId, goalId, repathAt, path, pathVersion): no
  * module-level state, so saves are exact.
  */
@@ -23,6 +27,7 @@ import { distTo } from './combat';
 import { moveAlongPath } from './movement';
 import { spawnUnit } from './economy';
 import { entityStat, entityWeapons, getDef, weaponAmmoTypes } from './stats';
+import { isEngineer, materialsNeed, materialsType } from './construction';
 
 /** A truck can hand over ammo only within this distance of the target (tiles, edge distance). */
 export const SUPPLY_RADIUS = 3;
@@ -211,14 +216,48 @@ function setPath(ctx: SimContext, truck: Entity, path: Vec2[]): void {
 
 // ---------------------------------------------------------------- consumers
 
-/** Tower/unit of the side that wants ammo now (below the resupply threshold). */
-function isConsumer(ctx: SimContext, e: Entity): boolean {
-  if (e.hp <= 0 || e.buildRemaining > 0) return false;
-  if (e.kind === 'building' || isSupply(ctx, e)) return false;
+/**
+ * Something a consumer wants: compatible type lists, how much it takes, where it goes
+ * (entity.materials or entity.ammo) and the dispatch tier (2 construction, 1 repair, 0 ammo).
+ */
+interface Need { lists: string[][]; room: number; materials: boolean; tier: number }
+
+/** Tower/unit that holds weapon ammo a truck may top up. */
+function holdsAmmo(ctx: SimContext, e: Entity): boolean {
+  if (e.hp <= 0 || e.kind === 'building' || isSupply(ctx, e) || isEngineer(ctx, e)) return false;
   if (getDef(ctx, e).infiniteAmmo) return false;
-  const cap = capacityOf(ctx, e);
-  if (cap <= 0) return false;
-  return total(e.ammo) < ctx.world.rules.resupplyThreshold * cap - EPS;
+  return capacityOf(ctx, e) > 0;
+}
+
+/** Tower/unit of the side that wants ammo now (below the resupply threshold). */
+function wantsAmmo(ctx: SimContext, e: Entity): boolean {
+  if (e.buildRemaining > 0 || !holdsAmmo(ctx, e)) return false;
+  return total(e.ammo) < ctx.world.rules.resupplyThreshold * capacityOf(ctx, e) - EPS;
+}
+
+/**
+ * Needs of e in priority order. `dispatch` = needs that justify sending a truck now
+ * (ammo below the resupply threshold); otherwise anything that still fits (for unloading).
+ */
+function needs(ctx: SimContext, e: Entity, dispatch: boolean): Need[] {
+  const out: Need[] = [];
+  const m = materialsNeed(ctx, e);
+  if (m) out.push({ lists: [[materialsType(ctx)!]], room: m.units, materials: true, tier: m.kind === 'construct' ? 2 : 1 });
+  if (dispatch ? wantsAmmo(ctx, e) : holdsAmmo(ctx, e)) {
+    const room = freeSpace(ctx, e);
+    const lists = needLists(ctx, e);
+    if (room > 0 && lists.length) out.push({ lists, room, materials: false, tier: 0 });
+  }
+  return out;
+}
+
+function isConsumer(ctx: SimContext, e: Entity): boolean {
+  return needs(ctx, e, true).length > 0;
+}
+
+/** Some need of e (that still fits) accepts cargo from `ammo`. */
+function accepts(ctx: SimContext, e: Entity, ammo: Record<string, number>): boolean {
+  return needs(ctx, e, false).some((n) => compatible(ammo, n.lists) > 0);
 }
 
 function freeSpace(ctx: SimContext, e: Entity): number {
@@ -330,8 +369,9 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>): vo
         }
       }
       const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
-      transfer(src.ammo, truck.ammo, allocate(src.ammo, needLists(ctx, target), room));
-      const route = compatible(truck.ammo, needLists(ctx, target)) > 0 ? routeTo(ctx, truck, target) : null;
+      const need = needs(ctx, target, true).find((n) => compatible(src.ammo, n.lists) > 0);
+      if (need) transfer(src.ammo, truck.ammo, allocate(src.ammo, need.lists, room));
+      const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
       if (!route) { release(truck, claimed); startReturn(ctx, truck); return; }
       truck.state = 'delivering';
       truck.goalId = target.id;
@@ -343,7 +383,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>): vo
       const target = alive(ctx, truck.deliverToId);
       const depotRun = target !== null && buildingKind(ctx, target) === 'depot';
       const stillWanted = target !== null && (depotRun ? freeSpace(ctx, target) > 0
-        : freeSpace(ctx, target) > 0 && compatible(truck.ammo, needLists(ctx, target)) > 0);
+        : accepts(ctx, target, truck.ammo));
       if (!target || !stillWanted) {
         release(truck, claimed);
         truck.deliverToId = null;
@@ -381,20 +421,28 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>): vo
       }
       if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
       if (!near(truck, target)) { truck.state = 'delivering'; delete truck.path; return; }
-      const depot = buildingKind(ctx, target) === 'depot';
-      const room = freeSpace(ctx, target);
-      let amounts: Record<string, number>;
-      if (depot) {
-        amounts = {};
-        let left = room;
+      let n = 0;
+      if (buildingKind(ctx, target) === 'depot') {
+        const amounts: Record<string, number> = {};
+        let left = freeSpace(ctx, target);
         for (const [t, k] of Object.entries(truck.ammo)) {
-          const n = Math.min(left, Math.floor(k));
-          if (n > 0) { amounts[t] = n; left -= n; }
+          const q = Math.min(left, Math.floor(k));
+          if (q > 0) { amounts[t] = q; left -= q; }
         }
+        n = transfer(truck.ammo, target.ammo, amounts);
       } else {
-        amounts = allocate(truck.ammo, needLists(ctx, target), room);
+        for (const need of needs(ctx, target, false)) {
+          const amounts = allocate(truck.ammo, need.lists, need.room);
+          if (need.materials) {
+            const mats: Record<string, number> = {};
+            const k = transfer(truck.ammo, mats, amounts);
+            target.materials = (target.materials ?? 0) + k;
+            n += k;
+          } else {
+            n += transfer(truck.ammo, target.ammo, amounts);
+          }
+        }
       }
-      const n = transfer(truck.ammo, target.ammo, amounts);
       if (n > 0) ctx.events.push({ type: 'delivered', truckId: truck.id, toId: target.id, rounds: n });
       release(truck, claimed);
       truck.deliverToId = null;
@@ -472,62 +520,76 @@ function sources(ctx: SimContext, truck: Entity): Entity[] {
  * otherwise only the cargo already on board is considered.
  */
 function dispatchConsumer(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, allowLoad: boolean): boolean {
-  const cands: { e: Entity; d: number }[] = [];
+  const cands: { e: Entity; d: number; ns: Need[]; tier: number }[] = [];
   for (const e of Object.values(ctx.state.entities)) {
-    if (e.side !== truck.side || claimed.has(e.id) || !isConsumer(ctx, e)) continue;
-    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
+    if (e.side !== truck.side || claimed.has(e.id)) continue;
+    const ns = needs(ctx, e, true);
+    if (!ns.length) continue;
+    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier });
   }
   if (!cands.length) return false;
-  cands.sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+  cands.sort((a, b) => b.tier - a.tier || a.d - b.d || a.e.id - b.e.id);
   const srcs = allowLoad ? sources(ctx, truck) : [];
   const cargoRoom = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
 
-  for (const { e: c } of cands) {
-    const lists = needLists(ctx, c);
-    const onBoard = compatible(truck.ammo, lists);
-    // Source candidates with compatible stock, closest to the consumer first.
-    let src: Entity | null = null;
-    if (cargoRoom > 0) {
-      let bd = Infinity;
-      for (const s of srcs) {
-        if (compatible(s.ammo, lists) <= 0) continue;
-        const d = Math.hypot(s.x - c.x, s.y - c.y);
-        if (d < bd - EPS) { bd = d; src = s; }
-      }
+  for (const { e: c, ns } of cands) {
+    for (const need of ns) {
+      const r = tryNeed(ctx, truck, c, need, srcs, cargoRoom, allowLoad, claimed);
+      if (r === 'sent') return true;
+      if (r === 'unreachable') break;
     }
-    if (!src && onBoard <= 0) continue;
-    if (allowLoad) {
-      const avail = onBoard + (src ? Math.min(cargoRoom, compatible(src.ammo, lists)) : 0);
-      if (avail < Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), freeSpace(ctx, c)) - EPS) continue;
-    }
-    const route = routeTo(ctx, truck, c);
-    if (!route) continue;
-
-    truck.deliverToId = c.id;
-    claimed.add(c.id);
-    const atSrc = src !== null && (src.id === truck.homeId || near(truck, src));
-    if (src && atSrc) {
-      transfer(src.ammo, truck.ammo, allocate(src.ammo, lists, cargoRoom));
-    } else if (src && onBoard <= 0) {
-      const toSrc = routeTo(ctx, truck, src);
-      if (toSrc) {
-        truck.state = 'loading';
-        truck.goalId = src.id;
-        setPath(ctx, truck, toSrc);
-        return true;
-      }
-      // Can't reach the depot and nothing on board: try the next consumer.
-      claimed.delete(c.id);
-      truck.deliverToId = null;
-      continue;
-    }
-    truck.state = 'delivering';
-    truck.goalId = c.id;
-    truck.repathAt = ctx.state.time + CHASE_REPATH;
-    setPath(ctx, truck, route);
-    return true;
   }
   return false;
+}
+
+/** Tries to send the truck to serve one need of consumer c. */
+function tryNeed(
+  ctx: SimContext, truck: Entity, c: Entity, need: Need, srcs: Entity[], cargoRoom: number,
+  allowLoad: boolean, claimed: Set<EntityId>,
+): 'sent' | 'skip' | 'unreachable' {
+  const lists = need.lists;
+  const onBoard = compatible(truck.ammo, lists);
+  // Source candidates with compatible stock, closest to the consumer first.
+  let src: Entity | null = null;
+  if (cargoRoom > 0) {
+    let bd = Infinity;
+    for (const s of srcs) {
+      if (compatible(s.ammo, lists) <= 0) continue;
+      const d = Math.hypot(s.x - c.x, s.y - c.y);
+      if (d < bd - EPS) { bd = d; src = s; }
+    }
+  }
+  if (!src && onBoard <= 0) return 'skip';
+  if (allowLoad) {
+    const avail = onBoard + (src ? Math.min(cargoRoom, compatible(src.ammo, lists)) : 0);
+    if (avail < Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), need.room) - EPS) return 'skip';
+  }
+  const route = routeTo(ctx, truck, c);
+  if (!route) return 'unreachable';
+
+  truck.deliverToId = c.id;
+  claimed.add(c.id);
+  const atSrc = src !== null && (src.id === truck.homeId || near(truck, src));
+  if (src && atSrc) {
+    transfer(src.ammo, truck.ammo, allocate(src.ammo, lists, cargoRoom));
+  } else if (src && onBoard <= 0) {
+    const toSrc = routeTo(ctx, truck, src);
+    if (toSrc) {
+      truck.state = 'loading';
+      truck.goalId = src.id;
+      setPath(ctx, truck, toSrc);
+      return 'sent';
+    }
+    // Can't reach the depot and nothing on board: try the next consumer / need.
+    claimed.delete(c.id);
+    truck.deliverToId = null;
+    return 'skip';
+  }
+  truck.state = 'delivering';
+  truck.goalId = c.id;
+  truck.repathAt = ctx.state.time + CHASE_REPATH;
+  setPath(ctx, truck, route);
+  return 'sent';
 }
 
 /** Surplus push: a nearly full home factory sends a load to an emptier depot. */

@@ -1,11 +1,13 @@
 /**
- * Economy: income, research, construction, player/AI commands, entity creation/removal.
+ * Economy: income, research, player/AI commands, entity creation/removal
+ * (construction progress: construction.ts).
  */
 import type { Side } from './schema';
 import type { Command, Entity, EntityId, SimContext, Vec2, WeaponState } from './types';
 import { footprint } from './defs';
 import { canPlace, occupy, release } from './grid';
 import { entityStat, entityWeapons, getDef, isUnlocked, weaponAmmoTypes } from './stats';
+import { startingHp } from './construction';
 
 /** Ammo fill (fraction of ammoCapacity) for towers/buildings built by a 'build' command. */
 export const BUILT_STRUCTURE_AMMO_FRACTION = 0.5;
@@ -81,6 +83,8 @@ export function placeStructure(ctx: SimContext, side: Side, defId: string, x: nu
   const def = getDef(ctx, e) as { buildTime: number };
   e.buildRemaining = instant ? 0 : def.buildTime;
   e.hp = entityStat(ctx, e, 'hp');
+  // Under construction: hp grows from hpStartFraction to full with progress (construction.ts).
+  if (e.buildRemaining > 0) e.hp = startingHp(ctx, e.hp);
   syncWeaponStates(ctx, e);
   e.ammo = initialAmmo(ctx, e, instant ? PREPLACED_STRUCTURE_AMMO_FRACTION : BUILT_STRUCTURE_AMMO_FRACTION);
   const b = ctx.defs.buildings.get(defId);
@@ -105,6 +109,7 @@ export function removeEntity(ctx: SimContext, id: EntityId): void {
   for (const e of Object.values(st.entities)) {
     for (const w of e.weapons) if (w.targetId === id) w.targetId = null;
     if (e.trucks && e.trucks.includes(id)) e.trucks = e.trucks.filter((t) => t !== id);
+    if (e.engineers && e.engineers.includes(id)) e.engineers = e.engineers.filter((t) => t !== id);
     if (e.deliverToId === id) e.deliverToId = null;
     if (e.homeId === id) delete e.homeId;
   }
@@ -243,12 +248,5 @@ export function updateEconomy(ctx: SimContext): void {
     }
   }
 
-  for (const e of Object.values(st.entities)) {
-    if (e.buildRemaining <= 0) continue;
-    e.buildRemaining -= ctx.dt;
-    if (e.buildRemaining <= EPS) {
-      e.buildRemaining = 0;
-      ctx.events.push({ type: 'built', entityId: e.id });
-    }
-  }
+  // Construction progress lives in construction.ts (updateConstruction).
 }
