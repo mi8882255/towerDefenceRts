@@ -47,6 +47,12 @@ export type Movement = z.infer<typeof MovementSchema>;
 
 // ---------------------------------------------------------------- defs
 
+/** Per-language overrides of display texts, keyed by UI language code (en, ru, uk, ...). */
+const LocSchema = z.record(z.string(), z.object({
+  name: z.string().optional().describe('Translated display name'),
+  description: z.string().optional().describe('Translated help text'),
+})).default({}).describe('Translations by UI language code (en / ru / uk): name, description');
+
 export const ArmorClassSchema = z.object({
   id: Id.describe('Unique armor class id (referenced by armorClass fields and ammo vsArmor keys)'),
   name: z.string().describe('Display name'),
@@ -108,6 +114,9 @@ const CombatantBase = {
   /** if true, weapons never run dry (e.g. infantry rifles); ammo logic skipped */
   infiniteAmmo: z.boolean().default(false).describe('Weapons never run dry (e.g. infantry rifles); ammo logic skipped'),
   color: z.string().default('#888888').describe('Draw color (#rrggbb)'),
+  description: z.string().default('').describe('Help text: role, strengths, counters (shown in the in-game unit help)'),
+  /** translations of name / description by UI language code (en, ru, uk, ...); missing = name / description */
+  loc: LocSchema,
 };
 
 export const TowerSchema = z.object({
