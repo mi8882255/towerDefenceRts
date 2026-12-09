@@ -16,6 +16,7 @@ import { findPath } from './pathfinding';
 import { isRoad } from './grid';
 import { entityStat } from './stats';
 import { acquireTarget, canShoot, engageableTarget, weaponHasAmmo } from './combat';
+import { updateGuard, updateOrderedUnit } from './orders';
 
 const REPATH_RETRY = 1;
 const AIR_OVERSHOOT = 3;
@@ -45,6 +46,8 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
   const path = e.path;
   if (!path) return false;
   let i = e.pathIndex ?? 0;
+  // Phase 9: an ordered speed limit caps every move (incl. retreat).
+  if (e.speedLimit !== undefined) speed = Math.min(speed, e.speedLimit);
   let budget = speed * ctx.dt;
   // rules.fuel: fuelUse per tile actually travelled; an empty tank stops the unit.
   const burn = e.fuel !== undefined ? (ctx.defs.units.get(e.defId)?.fuelUse ?? 0) : 0;
@@ -167,6 +170,9 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     if (def.behavior === 'supply' || def.behavior === 'engineer') continue;
     // Retreating / rearming units are driven by sustain.ts.
     if (e.state === 'retreating' || e.state === 'rearming') continue;
+    // Phase 9: standing orders (entrench / ambush) are driven by orders.ts.
+    if (e.order) { updateOrderedUnit(ctx, e); continue; }
+    if (e.guardOf !== undefined && updateGuard(ctx, spatial, e)) continue;
     if (e.state === 'holding') { updateHolding(ctx, e, def.movement === 'air'); continue; }
 
     if (e.state === 'entrenched') {

@@ -191,7 +191,7 @@ describe('trucks', () => {
     }));
     const f = one(sim, 'factory');
     const depot = one(sim, 'depot');
-    f.producing = null;
+    sim.defs.buildings.get(f.defId)!.productionRate = 0; // production off (null = automatic since 9a)
     f.ammo = { bullet: 90 };
     const ev = runUntil(sim, 20, (e) => deliveredTo(e, depot.id).length > 0);
     expect(deliveredTo(ev, depot.id)).toHaveLength(1);
@@ -211,7 +211,7 @@ describe('trucks', () => {
       ],
     }));
     const f = one(sim, 'factory');
-    f.producing = null;
+    sim.defs.buildings.get(f.defId)!.productionRate = 0; // production off (null = automatic since 9a)
     f.ammo = { bullet: 10 };
     one(sim, 'depot').ammo = { bullet: 50 };
     const tower = one(sim, 'mg');
@@ -302,7 +302,7 @@ describe('truck safety (rules.logistics)', () => {
 
     const any = new Simulation(logiWorld({ structures, mod: withRules({ maxServiceDistance: 0 }) }));
     const t2 = lowTower(any);
-    expect(deliveredTo(any.run(20), t2.id)).toHaveLength(1);
+    expect(deliveredTo(any.run(20), t2.id).length).toBeGreaterThan(0); // (+ top-ups to full since 9a+)
   });
 
   it('maxServiceDistance counts from own depots too', () => {
@@ -316,7 +316,7 @@ describe('truck safety (rules.logistics)', () => {
     }));
     const tower = lowTower(sim);
     one(sim, 'depot').ammo = { bullet: 50 };
-    one(sim, 'factory').producing = null;
+    sim.defs.buildings.get('factory')!.productionRate = 0; // production off
     expect(deliveredTo(runUntil(sim, 30, (e) => deliveredTo(e, tower.id).length > 0), tower.id)).toHaveLength(1);
   });
 

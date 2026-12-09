@@ -81,7 +81,7 @@ describe('fuel', () => {
     expect(t.x).toBeCloseTo(5.5, 6);
 
     const f = placeStructure(ctxOf(sim), 'player', 'factory', 2, 6, true);
-    f.producing = null;
+    sim.defs.buildings.get(f.defId)!.productionRate = 0; // production off (null = automatic since 9a)
     f.ammo = { fuel: 100 };
     const ev2 = runUntil(sim, 20, (e) => e.some((x) => x.type === 'delivered'));
     const d = ofType(ev2, 'delivered');
@@ -290,7 +290,7 @@ describe('factory surplus to airfields', () => {
     const sim = new Simulation(world());
     const ctx = ctxOf(sim);
     const f = placeStructure(ctx, 'player', 'factory', 2, 6, true);
-    f.producing = null;
+    sim.defs.buildings.get(f.defId)!.productionRate = 0; // production off (null = automatic since 9a)
     f.ammo = { fuel: 190 };
     const af = placeStructure(ctx, 'player', 'airfield', 5, 6, true);
     const ev = runUntil(sim, 20, (e) => e.some((x) => x.type === 'delivered'));

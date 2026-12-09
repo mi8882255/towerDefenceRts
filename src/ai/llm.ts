@@ -117,7 +117,7 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
         if (defs.buildings.get(defId)?.kind === 'hq') { drop('cannot build an HQ'); break; }
         if (!isUnlocked(ctx, side, defId)) { drop(`'${defId}' is locked`); break; }
         const overlaps = reserved.some((q) => x < q.x + q.w && q.x < x + fp.w && y < q.y + q.h && q.y < y + fp.h);
-        if (overlaps || !canPlace(grid, defs, world, side, x, y, fp.w, fp.h)) { drop(`cannot place ${defId} at ${x},${y}`); break; }
+        if (overlaps || !canPlace(grid, defs, world, side, x, y, fp.w, fp.h, defId)) { drop(`cannot place ${defId} at ${x},${y}`); break; }
         if (!afford((defs.towers.get(defId) ?? defs.buildings.get(defId))!.cost)) { drop(`cannot afford ${defId}`); break; }
         reserved.push({ x, y, ...fp });
         commands.push({ type: 'build', side, defId, x, y });
@@ -196,17 +196,17 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     'RULES (brief):',
     '- Tile map, x to the right, y down. Each side has an HQ; whoever loses the HQ loses the game.',
     '- Units appear at your spawn points and march to the opponent HQ (road units use roads, ground units go cross-country, aircraft fly straight), shooting whatever is in range.',
-    '- Towers shoot units in range. Towers and some units need ammo: factories produce the ammo type set by setProduction (it costs money per round) and trucks deliver it. A tower without ammo is useless.',
+    '- Towers shoot units in range. Towers and some units need ammo: factories produce ammo (it costs money per round) and trucks deliver it. Factories are automatic by default: they make every type they can, by demand; setProduction with an ammo id pins one type, null returns to automatic. A tower without ammo is useless.',
     '- dps maps give damage per second against armor classes. Only weapons with dps against airArmor classes can hit aircraft. Units of the opponent have armor classes listed in enemy.byArmor.',
     '- Money comes from passive income and kill bounties. Everything (towers, buildings, units, research, upgrades) costs money; unaffordable commands are rejected.',
     '- Research = global upgrades; if needsLab is true you need a finished lab building first.',
     '- A unit with "needs" (e.g. barracks, airfield) is launched from one of my finished buildings of that def: fromId = an id from launch[needs]',
     '  (spread units over them). launch[needs] = [] means I have none: build one first (if it is in buildings). Units without "needs" use a spawnId from spawns.',
     '- If "fuel" is present, units with a "fuel" tank burn fuel while moving (aircraft all the time; out of fuel: ground units stop, aircraft crash).',
-    '  Fuel is the ammo type fuel.type: a factory producing it (a refinery) must keep producing it, trucks deliver it, units refuel at factories/depots/airfields.',
-    '  Never switch the refinery off while I have fuel units (fuel.units); fuel.makers = 0 means build a refinery before sending fuel units.',
+    '  Fuel is the ammo type fuel.type: a factory producing it (a refinery; automatic mode includes it) must keep producing it, trucks deliver it, units refuel at factories/depots/airfields.',
+    '  Never pin the refinery to another type while I have fuel units (fuel.units); fuel.makers = 0 means build a refinery before sending fuel units.',
     '',
-    'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp %, ammo %, attacked, factory producing/stock %), mine.units,',
+    'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp %, ammo %, attacked, factory producing (null = automatic)/stock %), mine.units,',
     'enemy (the human: visible units, clusters "groups" with near=true when inside your zone, towers, antiAir count), spots (free build tiles: spots.tower ranked by covered enemy traffic',
     '"s", spots.base near your HQ, spots.building top-left tiles per footprint), towers/buildings/units you can buy (cost, dps, hp, range; units: needs, fuel tank),',
     'research, localUpgrades, ammoNeed, spawns, launch (my launch buildings by def), fuel (when fuel is on: my fuel units / low / dry, stock in stores, refineries making / existing).',
@@ -216,13 +216,13 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  {"type":"spawnUnit","unitId":"<unit id>","spawnId":"<one of spawns>"}   units without "needs"',
     '  {"type":"spawnUnit","unitId":"<unit id>","fromId":<id from launch[needs]>}   units with "needs"',
     '  {"type":"research","upgradeId":"<research id>"}',
-    '  {"type":"setProduction","entityId":<factory id>,"ammoTypeId":"<ammo id from produces>" or null}',
+    '  {"type":"setProduction","entityId":<factory id>,"ammoTypeId":"<ammo id from produces>" (pin) or null (automatic)}',
     '  {"type":"upgradeEntity","entityId":<structure id>,"upgradeId":"<local upgrade id>"}',
     '  {"type":"sell","entityId":<structure id>}',
     `At most ${maxCommands} commands per turn; their total cost must fit your money. Keep ~40 money for ammo production. An empty list is fine when saving up.`,
     '',
     'GOOD PLAY: build anti-air near the HQ when the enemy has aircraft; build towers strong against the armor you see on spots with high "s" when enemy groups are near;',
-    'keep factories producing the ammo in ammoNeed; attack in groups (several units in one turn) rather than one by one; research when rich.',
+    'leave factories on automatic (pin a type only for a big shortfall in ammoNeed, then unpin); attack in groups (several units in one turn) rather than one by one; research when rich.',
     '',
     `PERSONALITY: ${opts.personality.trim() || 'a confident, sarcastic veteran general who enjoys mocking the opponent'}`,
     '',

@@ -12,7 +12,7 @@
 import type { Layer, Side } from './schema';
 import type { DangerMark, Entity, SimContext, Vec2 } from './types';
 import { entityDist } from './combat';
-import { entityStat, entityWeapons, weaponStat, weaponTargets } from './stats';
+import { effectiveStealth, entityStat, entityWeapons, weaponStat, weaponTargets } from './stats';
 
 /** Marks closer than this to an existing one just refresh it (tiles). */
 const MERGE_DIST = 1;
@@ -73,7 +73,7 @@ function isThreat(ctx: SimContext, e: Entity): boolean {
 }
 
 function visibleTo(ctx: SimContext, observers: Entity[], t: Entity): boolean {
-  const stealth = t.kind === 'unit' ? entityStat(ctx, t, 'stealth') : 0;
+  const stealth = effectiveStealth(ctx, t);
   for (const o of observers) {
     const det = entityStat(ctx, o, 'detectionRange');
     if (det <= 0 || entityDist(o, t) > det) continue;

@@ -1,8 +1,9 @@
 /**
  * Logistics: ammo production at factories, supply trucks, delivery (ARCHITECTURE.md "Логистика").
  *
- * Factories (completed) produce `productionRate` rounds/s of `producing` into their own storage
- * (entity.ammo, capped by the `storage` stat over all types), paying `ammo.cost` per round.
+ * Factories (completed) produce `productionRate` rounds/s into their own storage (entity.ammo, capped
+ * by the `storage` stat over all types), paying `ammo.cost` per round: the pinned `producing` type, or
+ * (null / undefined, phase 9a) automatically every `produces` type, each round to the largest deficit.
  * Each factory keeps `truckCount` trucks (`truckUnit`) alive; a lost truck is rebuilt after
  * `truckRebuildTime`. A factory's `trucks` is undefined until its first trucks were spawned.
  *
@@ -270,7 +271,12 @@ function fuelCapacity(ctx: SimContext, e: Entity): number {
 
 /** Tower/unit that holds weapon ammo a truck may top up. */
 function holdsAmmo(ctx: SimContext, e: Entity): boolean {
-  if (e.hp <= 0 || e.kind === 'building' || isSupply(ctx, e) || isEngineer(ctx, e) || departing(e)) return false;
+  if (e.hp <= 0 || isSupply(ctx, e) || isEngineer(ctx, e) || departing(e)) return false;
+  // Buildings: only armed ones whose ammo is not a storage (not factory / depot / store airfield).
+  if (e.kind === 'building') {
+    const k = buildingKind(ctx, e);
+    if (k === 'factory' || k === 'depot' || isStore(ctx, e) || !entityWeapons(ctx, e).length) return false;
+  }
   if (getDef(ctx, e).infiniteAmmo) return false;
   return capacityOf(ctx, e) > 0;
 }
@@ -387,9 +393,15 @@ export function updateLogistics(ctx: SimContext): void {
     return v;
   };
   const ents = Object.values(ctx.state.entities);
+  const demand = new Map<Side, Need[]>();
+  const demandOf = (side: Side): Need[] => {
+    let d = demand.get(side);
+    if (!d) { d = sideDemand(ctx, side); demand.set(side, d); }
+    return d;
+  };
   for (const f of ents) {
     if (f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
-    produce(ctx, f);
+    produce(ctx, f, demandOf);
     maintainTrucks(ctx, f);
   }
   const claimed = new Set<EntityId>();
@@ -401,25 +413,70 @@ export function updateLogistics(ctx: SimContext): void {
   }
 }
 
-function produce(ctx: SimContext, f: Entity): void {
-  const type = f.producing;
-  if (!type) return;
-  const ammo = ctx.defs.ammoTypes.get(type);
-  if (!ammo) return;
+/** Open dispatch needs (ammo / fuel / materials) of every consumer of the side, for auto production. */
+function sideDemand(ctx: SimContext, side: Side): Need[] {
+  const out: Need[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== side || e.hp <= 0) continue;
+    out.push(...needs(ctx, e, true));
+  }
+  return out;
+}
+
+/**
+ * Auto production targets for factory f (phase 9a), per type of `produces`: the side's open requests
+ * this factory can serve plus a base share storage / number of types. A need's room is split evenly
+ * between its type lists; each list's share goes to the first type of the list this factory makes.
+ */
+function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[]): number[] {
+  const base = capacityOf(ctx, f) / types.length;
+  const target = types.map(() => base);
+  for (const n of demand) {
+    const share = n.room / n.lists.length;
+    for (const list of n.lists) {
+      const t = list.find((x) => types.includes(x));
+      if (t !== undefined) target[types.indexOf(t)] += share;
+    }
+  }
+  return target;
+}
+
+/**
+ * Production of factory f this tick. Pinned (`producing` = id): only that type. Automatic (null /
+ * undefined): each whole round goes to the `produces` type with the largest deficit
+ * target − stock (ties: `produces` order). A full storage or an empty purse stops it.
+ */
+function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[]): void {
+  const b = ctx.defs.buildings.get(f.defId)!;
+  const types = (f.producing ? [f.producing] : b.produces).filter((t) => ctx.defs.ammoTypes.has(t));
+  if (!types.length) return;
   const rate = entityStat(ctx, f, 'productionRate');
   const cap = capacityOf(ctx, f);
   if (rate <= 0) return;
-  const space = Math.max(0, Math.floor(cap - total(f.ammo) + EPS));
+  let space = Math.max(0, Math.floor(cap - total(f.ammo) + EPS));
   const side = ctx.state.sides[f.side];
-  const affordable = ammo.cost > 0 ? Math.floor(side.money / ammo.cost + EPS) : Infinity;
   let progress = (f.productionProgress ?? 0) + rate * ctx.dt;
   const whole = Math.floor(progress + EPS);
-  const n = Math.min(whole, space, affordable);
-  if (n > 0) {
-    add(f.ammo, type, n);
-    side.money = Math.max(0, side.money - n * ammo.cost);
-    progress -= n;
+  let target: number[] | null = null;
+  let n = 0;
+  while (n < whole && space > 0) {
+    let k = 0;
+    if (types.length > 1) {
+      target ??= autoTargets(ctx, f, types, demandOf(f.side));
+      let best = -Infinity;
+      types.forEach((t, i) => {
+        const d = target![i] - (f.ammo[t] ?? 0);
+        if (d > best + EPS) { best = d; k = i; }
+      });
+    }
+    const cost = ctx.defs.ammoTypes.get(types[k])!.cost;
+    if (cost > 0 && side.money + EPS < cost) break;
+    add(f.ammo, types[k], 1);
+    side.money = Math.max(0, side.money - cost);
+    space--;
+    n++;
   }
+  progress -= n;
   // Blocked (full / broke): don't bank production for later.
   if (n < whole) progress = Math.min(progress, 1);
   f.productionProgress = Math.max(0, progress);
@@ -615,6 +672,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
       if (dispatchConsumer(ctx, truck, claimed, true, dv)) return;
       if (dispatchDepot(ctx, truck, claimed, dv)) return;
+      if (ctx.world.rules.logistics.topUpStructures && dispatchTopUp(ctx, truck, claimed, dv)) return;
       const home = alive(ctx, truck.homeId);
       if (home && !atHome(ctx, truck, home)) startReturn(ctx, truck);
     }
@@ -802,6 +860,46 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
     claimed.add(depot.id);
     truck.state = 'delivering';
     truck.goalId = depot.id;
+    setPath(ctx, truck, route);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Top-up (phase 9a+, rules.logistics.topUpStructures): with no real request and no surplus push, a
+ * truck standing at its home factory takes a load to the own completed armed structure that is the
+ * emptiest (fraction of capacity; ties: nearest, id) below full. One truck per structure (`claimed`),
+ * same service-range / danger checks as consumers, MIN_LOAD_FRACTION like any trip.
+ */
+function dispatchTopUp(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): boolean {
+  const home = alive(ctx, truck.homeId);
+  if (!home || home.buildRemaining > 0 || !atHome(ctx, truck, home) || total(home.ammo) < 1) return false;
+  const cargoRoom = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
+  if (cargoRoom <= 0) return false;
+  const cands: { e: Entity; frac: number; d: number; lists: string[][]; room: number }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || e.kind === 'unit' || e.buildRemaining > 0 || claimed.has(e.id) || !holdsAmmo(ctx, e)) continue;
+    const room = freeSpace(ctx, e);
+    const lists = needLists(ctx, e);
+    if (room <= 0 || !lists.length || compatible(home.ammo, lists) <= 0) continue;
+    cands.push({ e, frac: total(e.ammo) / capacityOf(ctx, e), d: Math.hypot(e.x - truck.x, e.y - truck.y), lists, room });
+  }
+  cands.sort((a, b) => a.frac - b.frac || a.d - b.d || a.e.id - b.e.id);
+  const view = dv(truck.side);
+  for (const c of cands) {
+    const amounts = allocate(home.ammo, c.lists, Math.min(cargoRoom, c.room));
+    let n = 0;
+    for (const k of Object.values(amounts)) n += k;
+    if (n <= 0 || n < Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), c.room) - EPS) continue;
+    const route = routeTo(ctx, truck, c.e);
+    if (!route || !inServiceRange(ctx, truck, c.e) || routeDangerous(view, truck.layer, truck, route)) continue;
+    transfer(home.ammo, truck.ammo, amounts);
+    truck.deliverToId = c.e.id;
+    claimed.add(c.e.id);
+    truck.state = 'delivering';
+    truck.goalId = c.e.id;
+    truck.repathAt = ctx.state.time + CHASE_REPATH;
     setPath(ctx, truck, route);
     return true;
   }

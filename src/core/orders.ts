@@ -1,0 +1,419 @@
+/**
+ * Phase 9b: unit orders (ARCHITECTURE.md "Фаза 9" → 9b).
+ *
+ *   orderUnits   own living units, not supply / engineer; foreign / dead / unknown ids are skipped,
+ *                nothing left → rejected. Per command:
+ *     speed      speedLimit = min(limit, effective speed); null = full speed again.
+ *     matchSpeed speedLimit of every unit = the slowest effective speed (with upgrades) of the group.
+ *     entrench   needs ability 'entrench' (def.abilities / grantAbility research); air units, units
+ *     ambush     without the ability and retreating / rearming units are skipped. The spot is clamped
+ *                to rules.orders.entrenchRadius from each unit; it drives there (own movement type,
+ *                unreachable / road-end = where the path ends), digs in for digInTime s, then stays
+ *                'entrenched' (damage × entrenchedDamageTaken) with no auto dig-out until 'resume'.
+ *                Ambush: the group (one id per command, from state.nextId) holds fire until any member
+ *                sees ≥ minCount matching enemy units within range of one of its weapons → the whole
+ *                group is sprung ('ambushSprung' once) and fires freely. Dug-in camouflaged members are
+ *                hidden (stats.effectiveStealth) until they fire (revealed for revealTime s).
+ *     resume     drops the order (the speed limit stays), the unit goes back to its behavior.
+ *     guard      (9b+, rules.guards) guardOf = an own completed structure, ≤ maxPerStructure guards
+ *                (extra units skipped; none fits → rejected). Also requested by spawnUnit.guardId.
+ *   Retreat (sustain.ts) drops the order but keeps guardOf (back to the post after rearming).
+ *   All state lives on the entity (order, speedLimit, revealed, guardOf).
+ *
+ * Guards (updateGuard, from movement.updateUnits): stand within GUARD_POST tiles of the structure's
+ * edge; chase enemy units seen by the structure or by themselves, at most leash = max(GUARD_POST,
+ * structure detectionRange − own max weapon range) from the edge (combat lets guards shoot what the
+ * structure sees, guardSees); no target → back to the post. Next to a damaged structure each guard
+ * repairs repairRate × maxHp per s for rules.repair.costPerHp money per hp. Structure gone → guardOf
+ * dropped, back to the unit's behavior.
+ */
+import type { UnitDef } from './schema';
+import type { AmbushTrigger, Command, Entity, EntityId, SimContext, UnitOrder, Vec2 } from './types';
+import type { SpatialHash } from './spatial';
+import { entityAbilities, effectiveStealth, entityStat, weaponStat, weaponTargets } from './stats';
+import { canShoot, distTo, entityDist } from './combat';
+import { computePath, moveAlongPath } from './movement';
+
+const EPS = 1e-9;
+
+type OrderCommand = Extract<Command, { type: 'orderUnits' }>;
+
+function clearNav(e: Entity): void {
+  delete e.path;
+  e.pathIndex = 0;
+  delete e.pathVersion;
+  delete e.repathAt;
+  e.goalId = null;
+}
+
+/** Own living combat units named by the command (deduplicated, in id order). */
+function orderable(ctx: SimContext, cmd: OrderCommand): Entity[] {
+  const out: Entity[] = [];
+  if (!Array.isArray(cmd.ids)) return out;
+  const seen = new Set<number>();
+  for (const id of cmd.ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const e = ctx.state.entities[id];
+    if (!e || e.kind !== 'unit' || e.side !== cmd.side || e.hp <= 0) continue;
+    const b = ctx.defs.units.get(e.defId)?.behavior;
+    if (!b || b === 'supply' || b === 'engineer') continue;
+    out.push(e);
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+
+function canDigIn(ctx: SimContext, e: Entity): boolean {
+  if (e.layer === 'air' || ctx.defs.units.get(e.defId)?.movement === 'air') return false;
+  if (e.state === 'retreating' || e.state === 'rearming') return false;
+  return entityAbilities(ctx, e).includes('entrench');
+}
+
+function strings(a: unknown): string[] | undefined {
+  return Array.isArray(a) ? a.filter((s): s is string => typeof s === 'string') : undefined;
+}
+
+function normTrigger(t: AmbushTrigger | undefined): AmbushTrigger {
+  const out: AmbushTrigger = {};
+  const ac = strings(t?.armorClasses);
+  const ui = strings(t?.unitIds);
+  if (ac?.length) out.armorClasses = ac;
+  if (ui?.length) out.unitIds = ui;
+  const n = t?.minCount;
+  out.minCount = typeof n === 'number' && Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
+  return out;
+}
+
+/** Handles 'orderUnits'; returns a rejection reason or null. */
+export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | null {
+  const units = orderable(ctx, cmd);
+  if (!units.length) return 'no units to order';
+  const o = cmd.order;
+  switch (o?.type) {
+    case 'speed': {
+      if (o.limit === null) { for (const e of units) delete e.speedLimit; return null; }
+      if (typeof o.limit !== 'number' || !Number.isFinite(o.limit) || o.limit <= 0) return 'invalid speed';
+      for (const e of units) e.speedLimit = Math.min(o.limit, entityStat(ctx, e, 'speed'));
+      return null;
+    }
+    case 'matchSpeed': {
+      let slow = Infinity;
+      for (const e of units) slow = Math.min(slow, entityStat(ctx, e, 'speed'));
+      for (const e of units) e.speedLimit = slow;
+      return null;
+    }
+    case 'entrench':
+    case 'ambush': {
+      const { x, y } = o;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= ctx.grid.width || y >= ctx.grid.height) {
+        return 'point is outside the map';
+      }
+      const able = units.filter((e) => canDigIn(ctx, e));
+      if (!able.length) return 'cannot entrench';
+      const rules = ctx.world.rules.orders;
+      const trigger = o.type === 'ambush' ? normTrigger(o.trigger) : undefined;
+      const group = o.type === 'ambush' ? ctx.state.nextId++ : 0;
+      for (const e of able) {
+        let px = x, py = y;
+        const dx = x - e.x, dy = y - e.y;
+        const d = Math.hypot(dx, dy);
+        if (d > rules.entrenchRadius) {
+          px = e.x + (dx / d) * rules.entrenchRadius;
+          py = e.y + (dy / d) * rules.entrenchRadius;
+        }
+        const base = { x: px, y: py, dug: false, digLeft: rules.digInTime };
+        const order: UnitOrder = trigger
+          ? { type: 'ambush', ...base, trigger: structuredClone(trigger), group, sprung: false }
+          : { type: 'entrench', ...base };
+        e.order = order;
+        delete e.guardOf;
+        delete e.revealed;
+        delete e.entrenchIdle;
+        e.state = 'moving';
+        clearNav(e);
+      }
+      return null;
+    }
+    case 'resume': {
+      for (const e of units) {
+        if (!e.order && e.guardOf === undefined) continue;
+        delete e.order;
+        delete e.guardOf;
+        delete e.revealed;
+        delete e.entrenchIdle;
+        if (e.state !== 'retreating' && e.state !== 'rearming') e.state = 'moving';
+        clearNav(e);
+      }
+      return null;
+    }
+    case 'guard': {
+      const err = guardableError(ctx, cmd.side, o.targetId);
+      if (err) return err;
+      let n = guardCount(ctx, o.targetId), ok = 0;
+      for (const e of units) {
+        if (e.guardOf === o.targetId) { ok++; continue; }
+        if (n >= ctx.world.rules.guards.maxPerStructure) continue;
+        assignGuard(e, o.targetId);
+        n++; ok++;
+      }
+      return ok ? null : 'too many guards';
+    }
+  }
+  return 'unknown order';
+}
+
+// ---------------------------------------------------------------- per tick: movement (movement.updateUnits)
+
+/**
+ * A unit with an entrench / ambush order ('moving' → drive to the spot, 'idle' → digging,
+ * 'entrenched' → dug in). Called by movement.updateUnits instead of its behavior.
+ */
+export function updateOrderedUnit(ctx: SimContext, e: Entity): void {
+  const o = e.order!;
+  if (o.dug) { e.state = 'entrenched'; return; }
+  if (e.state === 'moving') {
+    let arrived = Math.hypot(o.x - e.x, o.y - e.y) <= EPS;
+    if (!arrived) {
+      if (e.pathVersion === undefined || e.pathVersion !== ctx.grid.version) {
+        e.path = computePath(ctx, e, { x: o.x, y: o.y }) ?? undefined;
+        e.pathIndex = 0;
+        e.pathVersion = ctx.grid.version;
+        e.goalId = null;
+      }
+      // Unreachable: dig in where it stands.
+      arrived = !e.path || moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
+    }
+    if (!arrived) return;
+    e.state = 'idle';
+    clearNav(e);
+  } else if (e.state !== 'idle') {
+    e.state = 'idle';
+  }
+  o.digLeft = Math.max(0, o.digLeft - ctx.dt);
+  if (o.digLeft > EPS) return;
+  o.digLeft = 0;
+  o.dug = true;
+  e.state = 'entrenched';
+}
+
+// ---------------------------------------------------------------- per tick: ambush (start of combat.updateCombat)
+
+/** Un-sprung ambush units don't fire (combat.updateCombat). */
+export function holdsFire(e: Entity): boolean {
+  return e.order?.type === 'ambush' && !e.order.sprung;
+}
+
+/** Called by combat when e fires: an ambusher is revealed for revealTime s. */
+export function onFired(ctx: SimContext, e: Entity): void {
+  if (e.order?.type !== 'ambush') return;
+  const t = ctx.world.rules.orders.revealTime;
+  if (t > 0) e.revealed = t;
+}
+
+function matches(ctx: SimContext, t: Entity, tr: AmbushTrigger): boolean {
+  const ac = tr.armorClasses ?? [], ui = tr.unitIds ?? [];
+  if (!ac.length && !ui.length) return true;
+  if (ui.includes(t.defId)) return true;
+  const armor = ctx.defs.units.get(t.defId)?.armorClass;
+  return armor !== undefined && ac.includes(armor);
+}
+
+/** Matching enemy units e sees within range of any of its weapons. */
+function triggerCount(ctx: SimContext, spatial: SpatialHash, e: Entity, tr: AmbushTrigger): number {
+  const det = entityStat(ctx, e, 'detectionRange');
+  const acc = entityStat(ctx, e, 'detectionAccuracy');
+  const ws = e.weapons.map((w) => ({
+    range: weaponStat(ctx, e, w.weaponId, 'range'),
+    min: ctx.defs.weapons.get(w.weaponId)?.minRange ?? 0,
+    layers: weaponTargets(ctx, e, w.weaponId),
+  }));
+  let r = 0;
+  for (const w of ws) r = Math.max(r, w.range);
+  r = Math.min(r, det);
+  if (r <= 0) return 0;
+  let n = 0;
+  for (const t of spatial.queryRadius(e.x, e.y, r)) {
+    if (t.kind !== 'unit' || t.side === e.side || t.hp <= 0 || ctx.state.entities[t.id] !== t) continue;
+    const d = entityDist(e, t);
+    if (d > det || effectiveStealth(ctx, t) > acc) continue;
+    if (!ws.some((w) => d <= w.range && d >= w.min && w.layers.includes(t.layer))) continue;
+    if (matches(ctx, t, tr)) n++;
+  }
+  return n;
+}
+
+/** Reveal timers, then ambush triggers: a triggered member springs its whole group. */
+export function updateAmbushes(ctx: SimContext, spatial: SpatialHash): void {
+  const ents = Object.values(ctx.state.entities);
+  for (const e of ents) {
+    if (e.revealed === undefined) continue;
+    e.revealed -= ctx.dt;
+    if (e.revealed <= EPS) delete e.revealed;
+  }
+  for (const e of ents) {
+    const o = e.order;
+    if (o?.type !== 'ambush' || o.sprung || e.hp <= 0 || !canShoot(ctx, e)) continue;
+    if (triggerCount(ctx, spatial, e, o.trigger) < (o.trigger.minCount ?? 1)) continue;
+    for (const m of ents) {
+      if (m.side === e.side && m.order?.type === 'ambush' && m.order.group === o.group) m.order.sprung = true;
+    }
+    ctx.events.push({ type: 'ambushSprung', side: e.side, group: o.group, x: e.x, y: e.y });
+  }
+}
+
+// ---------------------------------------------------------------- guards (9b+)
+
+/** Guards stand within this distance of their structure's edge; also the minimum leash (tiles). */
+export const GUARD_POST = 2;
+/** Chasing / returning guards recompute their path this often (s). */
+const GUARD_REPATH = 0.5;
+
+function guardableError(ctx: SimContext, side: Entity['side'], id: EntityId): string | null {
+  if (!ctx.world.rules.guards.enabled) return 'guards are disabled';
+  const s = ctx.state.entities[id];
+  if (!s || s.kind === 'unit' || s.side !== side || s.hp <= 0) return 'invalid guard target';
+  if (s.buildRemaining > 0) return 'structure is under construction';
+  return null;
+}
+
+function guardCount(ctx: SimContext, id: EntityId): number {
+  let n = 0;
+  for (const e of Object.values(ctx.state.entities)) if (e.kind === 'unit' && e.guardOf === id) n++;
+  return n;
+}
+
+/** spawnUnit with guardId: rejection reason (checked before paying) or null. */
+export function guardRequestError(ctx: SimContext, side: Entity['side'], id: EntityId, def: UnitDef): string | null {
+  const err = guardableError(ctx, side, id);
+  if (err) return err;
+  if (def.behavior === 'supply' || def.behavior === 'engineer') return 'cannot guard';
+  if (guardCount(ctx, id) >= ctx.world.rules.guards.maxPerStructure) return 'too many guards';
+  return null;
+}
+
+/** Makes e a guard of structure id (drops an entrench / ambush order; a retreating unit keeps retreating). */
+export function assignGuard(e: Entity, id: EntityId): void {
+  e.guardOf = id;
+  delete e.order;
+  delete e.revealed;
+  delete e.entrenchIdle;
+  if (e.state === 'retreating' || e.state === 'rearming') return;
+  e.state = 'moving';
+  clearNav(e);
+}
+
+function guarded(ctx: SimContext, e: Entity): Entity | null {
+  if (e.guardOf === undefined) return null;
+  const s = ctx.state.entities[e.guardOf];
+  return s && s.kind !== 'unit' && s.side === e.side && s.hp > 0 ? s : null;
+}
+
+function sees(ctx: SimContext, o: Entity, t: Entity): boolean {
+  if (o.buildRemaining > 0) return false;
+  return entityDist(o, t) <= entityStat(ctx, o, 'detectionRange') &&
+    effectiveStealth(ctx, t) <= entityStat(ctx, o, 'detectionAccuracy');
+}
+
+/** Combat hook: e guards a structure that sees t. */
+export function guardSees(ctx: SimContext, e: Entity, t: Entity): boolean {
+  if (e.guardOf === undefined) return false;
+  const s = guarded(ctx, e);
+  return !!s && sees(ctx, s, t);
+}
+
+interface GuardWeapon { range: number; min: number; layers: Entity['layer'][] }
+
+function guardWeapons(ctx: SimContext, e: Entity): GuardWeapon[] {
+  if (!canShoot(ctx, e)) return [];
+  return e.weapons.map((w) => ({
+    range: weaponStat(ctx, e, w.weaponId, 'range'),
+    min: ctx.defs.weapons.get(w.weaponId)?.minRange ?? 0,
+    layers: weaponTargets(ctx, e, w.weaponId),
+  }));
+}
+
+/** Enemy unit to chase: seen by the structure or the guard, reachable within the leash; nearest to the structure. */
+function guardTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, s: Entity, ws: GuardWeapon[], reach: number): Entity | null {
+  const half = s.tile ? Math.hypot(s.tile.w, s.tile.h) / 2 : 0;
+  let best: Entity | null = null, bd = Infinity;
+  for (const t of spatial.queryRadius(s.x, s.y, reach + half)) {
+    if (t.kind !== 'unit' || t.side === e.side || t.hp <= 0 || ctx.state.entities[t.id] !== t) continue;
+    if (!ws.some((w) => w.layers.includes(t.layer))) continue;
+    const d = entityDist(s, t);
+    if (d > reach + EPS || d >= bd) continue;
+    if (!sees(ctx, s, t) && !sees(ctx, e, t)) continue;
+    best = t; bd = d;
+  }
+  return best;
+}
+
+/** Moves e toward `to` without stepping beyond the leash (a step that leaves it is undone). Returns path done. */
+function guardMove(ctx: SimContext, e: Entity, to: Vec2, goalId: EntityId, s: Entity, leash: number): boolean {
+  const st = ctx.state;
+  if (e.goalId !== goalId || e.pathVersion !== ctx.grid.version || st.time >= (e.repathAt ?? 0) - EPS) {
+    e.path = computePath(ctx, e, to) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.goalId = goalId;
+    e.repathAt = st.time + GUARD_REPATH;
+  }
+  if (!e.path) return true;
+  const prev = { x: e.x, y: e.y, i: e.pathIndex, fuel: e.fuel, angle: e.angle };
+  const done = moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
+  const d = distTo(e.x, e.y, s);
+  if (d > leash + EPS && d > distTo(prev.x, prev.y, s)) {
+    e.x = prev.x; e.y = prev.y; e.pathIndex = prev.i; e.angle = prev.angle;
+    if (prev.fuel !== undefined) e.fuel = prev.fuel;
+    return false;
+  }
+  return done;
+}
+
+function guardRepair(ctx: SimContext, e: Entity, s: Entity): void {
+  const rate = ctx.world.rules.guards.repairRate;
+  if (rate <= 0 || s.buildRemaining > 0 || distTo(e.x, e.y, s) > GUARD_POST + EPS) return;
+  const max = entityStat(ctx, s, 'hp');
+  let hp = Math.min(max - s.hp, rate * max * ctx.dt);
+  if (hp <= EPS) return;
+  const cost = ctx.world.rules.repair.costPerHp;
+  const side = ctx.state.sides[e.side];
+  if (cost > 0) hp = Math.min(hp, Math.max(0, side.money) / cost);
+  if (hp <= EPS) return;
+  s.hp += hp;
+  side.money -= hp * cost;
+}
+
+/**
+ * Guard behavior (movement.updateUnits). Returns false (and drops guardOf) when the structure is gone:
+ * the unit goes back to its own behavior.
+ */
+export function updateGuard(ctx: SimContext, spatial: SpatialHash, e: Entity): boolean {
+  const s = guarded(ctx, e);
+  if (!s) {
+    delete e.guardOf;
+    e.state = 'moving';
+    clearNav(e);
+    return false;
+  }
+  const ws = guardWeapons(ctx, e);
+  let wr = 0;
+  for (const w of ws) wr = Math.max(wr, w.range);
+  const leash = Math.max(GUARD_POST, entityStat(ctx, s, 'detectionRange') - wr);
+  const t = ws.length ? guardTarget(ctx, spatial, e, s, ws, leash + wr) : null;
+  if (t) {
+    const d = entityDist(e, t);
+    if (ws.some((w) => d <= w.range && d >= w.min && w.layers.includes(t.layer))) e.state = 'engaging';
+    else {
+      e.state = 'moving';
+      guardMove(ctx, e, { x: t.x, y: t.y }, t.id, s, leash);
+    }
+  } else if (distTo(e.x, e.y, s) <= GUARD_POST + EPS) {
+    if (e.state !== 'idle') clearNav(e);
+    e.state = 'idle';
+  } else {
+    e.state = 'moving';
+    if (guardMove(ctx, e, { x: s.x, y: s.y }, s.id, s, Infinity)) e.state = 'idle';
+  }
+  guardRepair(ctx, e, s);
+  return true;
+}

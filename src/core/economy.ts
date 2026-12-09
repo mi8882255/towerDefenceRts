@@ -9,13 +9,7 @@ import { canPlace, occupy, release } from './grid';
 import { entityStat, entityWeapons, getDef, isUnlocked, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
-
-/** Ammo fill (fraction of ammoCapacity) for towers/buildings built by a 'build' command. */
-export const BUILT_STRUCTURE_AMMO_FRACTION = 0.5;
-/** Ammo fill for structures pre-placed on the map. */
-export const PREPLACED_STRUCTURE_AMMO_FRACTION = 1;
-/** Ammo fill for spawned units (commands and waves). */
-export const SPAWNED_UNIT_AMMO_FRACTION = 1;
+import { applyOrderCommand, assignGuard, guardRequestError } from './orders';
 
 const EPS = 1e-9;
 
@@ -64,7 +58,7 @@ export function spawnUnit(ctx: SimContext, side: Side, unitId: string, at: Vec2)
   };
   e.hp = entityStat(ctx, e, 'hp');
   syncWeaponStates(ctx, e);
-  e.ammo = initialAmmo(ctx, e, SPAWNED_UNIT_AMMO_FRACTION);
+  e.ammo = initialAmmo(ctx, e, ctx.world.rules.startAmmo.units);
   // rules.fuel: combat units with a fuel tank start full (trucks / engineers never need fuel).
   if (ctx.world.rules.fuel.enabled && def.fuel > 0 && def.behavior !== 'supply' && def.behavior !== 'engineer') {
     e.fuel = def.fuel;
@@ -130,10 +124,11 @@ export function placeStructure(ctx: SimContext, side: Side, defId: string, x: nu
   // Under construction: hp grows from hpStartFraction to full with progress (construction.ts).
   if (e.buildRemaining > 0) e.hp = startingHp(ctx, e.hp);
   syncWeaponStates(ctx, e);
-  e.ammo = initialAmmo(ctx, e, instant ? PREPLACED_STRUCTURE_AMMO_FRACTION : BUILT_STRUCTURE_AMMO_FRACTION);
+  const sa = ctx.world.rules.startAmmo; // phase 9a+: fractions of capacity from the rules
+  e.ammo = initialAmmo(ctx, e, instant ? sa.placedStructures : sa.builtStructures);
   const b = ctx.defs.buildings.get(defId);
   if (b?.kind === 'factory') {
-    e.producing = b.produces[0] ?? null;
+    e.producing = null; // phase 9: automatic production (logistics.ts) until a type is pinned
     e.productionProgress = 0;
     // e.trucks stays undefined until logistics spawns the initial trucks (on completion).
     e.truckRebuild = 0;
@@ -196,7 +191,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
       if (!isUnlocked(ctx, cmd.side, cmd.defId)) return 'locked';
       if (side.money < def.cost) return 'not enough money';
       const fp = footprint(ctx.defs, cmd.defId)!;
-      if (!canPlace(ctx.grid, ctx.defs, ctx.world, cmd.side, cmd.x, cmd.y, fp.w, fp.h)) return 'cannot place here';
+      if (!canPlace(ctx.grid, ctx.defs, ctx.world, cmd.side, cmd.x, cmd.y, fp.w, fp.h, cmd.defId)) return 'cannot place here';
       side.money -= def.cost;
       placeStructure(ctx, cmd.side, cmd.defId, cmd.x, cmd.y, false);
       return null;
@@ -259,6 +254,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
         if (sp.side !== cmd.side) return 'spawn belongs to the other side';
         at = { x: sp.x, y: sp.y };
       }
+      if (cmd.guardId !== undefined) { const g = guardRequestError(ctx, cmd.side, cmd.guardId, def); if (g) return g; }
       if (side.money < def.cost) return 'not enough money';
       side.money -= def.cost;
       const u = spawnUnit(ctx, cmd.side, cmd.unitId, at);
@@ -268,8 +264,10 @@ function check(ctx: SimContext, cmd: Command): string | null {
           holdingCount(ctx, cmd.side) < sq.maxHolding) {
         u.state = 'holding';
       }
+      if (cmd.guardId !== undefined) assignGuard(u, cmd.guardId); // phase 9b: guard request (orders.ts)
       return null;
     }
+    case 'orderUnits': return applyOrderCommand(ctx, cmd);
     case 'setRally': {
       if (!ctx.world.rules.squads.enabled) return 'squads are disabled';
       const p = cmd.point;
@@ -292,7 +290,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
       const b = ctx.defs.buildings.get(e.defId);
       if (e.kind !== 'building' || b?.kind !== 'factory') return 'not a factory';
       if (cmd.ammoTypeId !== null && !b.produces.includes(cmd.ammoTypeId)) return 'factory cannot produce this ammo';
-      e.producing = cmd.ammoTypeId;
+      e.producing = cmd.ammoTypeId; // null = automatic (by demand), an id = pinned to that type
       return null;
     }
   }

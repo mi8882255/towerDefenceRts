@@ -156,6 +156,9 @@ function startRetreat(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason):
   e.rearmAtId = chooseBase(ctx, e, def)?.id ?? null;
   delete e.rearmIdle;
   delete e.entrenchIdle;
+  // Phase 9: retreating drops a standing order (entrench / ambush); the speed limit stays.
+  delete e.order;
+  delete e.revealed;
   clearNav(e);
 }
 

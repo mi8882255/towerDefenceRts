@@ -211,6 +211,7 @@ describe('construction: materials', () => {
     const sim = new Simulation(quietWorld((w) => {
       withMaterials(w);
       w.rules!.construction!.repair = false;
+      w.rules!.repair = { enabled: false } as never; // no repair for money either (phase 9a)
       w.map.structures!.push({ defId: 'mg', side: 'player', x: 4, y: 4 });
     }));
     const tower = byDef(sim, 'mg')[0];

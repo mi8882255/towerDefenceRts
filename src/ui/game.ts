@@ -536,7 +536,7 @@ export class Game {
     const side = this.localSide;
     if (!side) return null;
     const affordable = !!def && this.sim.state.sides[side].money >= def.cost;
-    const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h);
+    const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h, this.buildDef);
     return { defId: this.buildDef, x, y, w, h, valid };
   }
 

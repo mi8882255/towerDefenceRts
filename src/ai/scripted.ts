@@ -3,9 +3,9 @@
  * Data-driven: towers/units are chosen by their dps against armor classes, never by id.
  *
  * Each think, in priority order:
- *   1. factory production follows the ammo my towers/units are short of (off when stock is full);
- *      with rules.fuel a refinery (a factory able to make the fuel type) keeps making fuel while
- *      I have / will send units that burn it,
+ *   1. factories run on automatic production; one is pinned to an ammo type only while my towers/units
+ *      are badly short of it (back to automatic after); with rules.fuel a mixed factory able to make
+ *      fuel stays automatic, a dedicated refinery keeps making fuel,
  *   2. a lost factory is rebuilt (and a refinery when my units need fuel and I have none),
  *   3. anti-air near the HQ once the opponent has shown aircraft; cost-effective towers against the
  *      armor seen on the best traffic spots while the opponent is attacking (or the defence is thin),
@@ -136,16 +136,13 @@ export class ScriptedAi implements AiController {
       let best: string | null = null, bn = 0;
       for (const a of b.produces) if ((need[a] ?? 0) > bn) { bn = need[a]; best = a; }
       if (best) need[best] -= 1; // a second factory takes the next shortfall
+      // Factories run on automatic production (by demand, phase 9a); pin a type only on a big
+      // shortfall of it, and go back to automatic (null) once it is covered.
       let want: string | null | undefined;
-      if (best && bn >= 0.3 && s.producing !== best) want = best;
-      else if (bn < 0.1 && (s.stock ?? 0) >= 90 && s.producing != null) want = null;
-      else if (s.producing == null && best) want = best;
-      if (fuelType && fuelMatters && b.produces.includes(fuelType)) {
-        // Fuel keeps flowing: a dedicated refinery never stops (a full one costs nothing, its surplus
-        // fills depots / airfields where retreated units refuel); a mixed factory does not stop fuel.
-        if (b.produces.length === 1) want = s.producing === fuelType ? undefined : fuelType;
-        else if (want === null && s.producing === fuelType) want = undefined;
-      }
+      const fuelFactory = !!fuelType && fuelMatters && b.produces.includes(fuelType);
+      if (fuelFactory && b.produces.length === 1) want = s.producing === fuelType ? undefined : fuelType; // a refinery: fuel
+      else if (best && bn >= 1 && !fuelFactory && b.produces.length > 1) want = s.producing === best ? undefined : best;
+      else if (s.producing != null && (bn < 0.3 || fuelFactory) && b.produces.length > 1) want = null;
       if (want !== undefined) cmds.push({ type: 'setProduction', side, entityId: s.id, ammoTypeId: want });
     }
 

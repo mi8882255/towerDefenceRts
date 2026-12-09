@@ -6,7 +6,7 @@
  * and invalidated whenever either side's researched list grows. Pure function of inputs —
  * the memo never affects results, so determinism is preserved.
  */
-import type { BuildingDef, Layer, Side, StatName, TowerDef, UnitDef, UpgradeDef, WeaponDef } from './schema';
+import type { BuildingDef, Layer, Side, StatName, TowerDef, UnitAbility, UnitDef, UpgradeDef, WeaponDef } from './schema';
 import type { World } from './schema';
 import type { DefIndex, Entity, GameState, Grid, SimContext } from './types';
 
@@ -22,6 +22,7 @@ interface Mods {
   weapons: string[];
   layers: Layer[];
   ammo: string[];
+  abilities: UnitAbility[];
 }
 
 interface Memo { key: string; map: Map<string, Mods> }
@@ -53,7 +54,7 @@ function modsFor(ctx: SimContext, e: Entity): Mods {
   let m = memo.map.get(key);
   if (m) return m;
 
-  m = { add: new Map(), mul: new Map(), weapons: [], layers: [], ammo: [] };
+  m = { add: new Map(), mul: new Map(), weapons: [], layers: [], ammo: [], abilities: [] };
   const ids = [...st.sides[e.side].researched, ...e.upgrades];
   for (const id of ids) {
     const up = ctx.defs.upgrades.get(id);
@@ -67,6 +68,7 @@ function modsFor(ctx: SimContext, e: Entity): Mods {
         case 'addWeapon': m.weapons.push(fx.weaponId); break;
         case 'addTargetLayer': if (!m.layers.includes(fx.layer)) m.layers.push(fx.layer); break;
         case 'addAmmoType': if (!m.ammo.includes(fx.ammoTypeId)) m.ammo.push(fx.ammoTypeId); break;
+        case 'grantAbility': if (!m.abilities.includes(fx.ability)) m.abilities.push(fx.ability); break;
         case 'unlock': break;
       }
     }
@@ -124,6 +126,30 @@ export function weaponAmmoTypes(ctx: SimContext, e: Entity, weaponId: string): s
   const out = [...base];
   for (const a of m.ammo) if (!out.includes(a)) out.push(a);
   return out;
+}
+
+/** Phase 9: orders a unit may take — def.abilities plus abilities granted by matching upgrades (grantAbility). */
+export function entityAbilities(ctx: SimContext, e: Entity): UnitAbility[] {
+  if (e.kind !== 'unit') return [];
+  const base = ctx.defs.units.get(e.defId)?.abilities ?? [];
+  const m = modsFor(ctx, e);
+  if (!m.abilities.length) return base;
+  const out = [...base];
+  for (const a of m.abilities) if (!out.includes(a)) out.push(a);
+  return out;
+}
+
+/**
+ * Stealth as seen by observers (units only; structures 0). Phase 9: a camouflaged unit dug in on an
+ * ambush order and not revealed (by firing) has max(stealth, rules.orders.camoStealth).
+ */
+export function effectiveStealth(ctx: SimContext, e: Entity): number {
+  if (e.kind !== 'unit') return 0;
+  const s = entityStat(ctx, e, 'stealth');
+  const o = e.order;
+  if (o?.type !== 'ambush' || !o.dug || (e.revealed ?? 0) > 0) return s;
+  if (!entityAbilities(ctx, e).includes('camouflage')) return s;
+  return Math.max(s, ctx.world.rules.orders.camoStealth);
 }
 
 /** Not locked, or unlocked by a researched global upgrade of this side. */

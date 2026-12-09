@@ -215,6 +215,16 @@ function crossCheck(w: World): string[] {
       err(p, `footprint ${fw}x${fh} at (${s.x}, ${s.y}) is out of map bounds`);
       return;
     }
+    // phase 9: a needsResource building must cover at least one resource-deposit tile.
+    if (b?.needsResource && m.rows.length === m.height) {
+      let found = false;
+      for (let y = s.y; y < s.y + fh && !found; y++) {
+        for (let x = s.x; x < s.x + fw && !found; x++) {
+          if (w.terrainTypes.find((t) => t.char === m.rows[y]?.[x])?.resource) found = true;
+        }
+      }
+      if (!found) err(p, `'${s.defId}' needs a resource deposit: its footprint at (${s.x}, ${s.y}) covers no resource tile`);
+    }
     for (let y = s.y; y < s.y + fh; y++) {
       for (let x = s.x; x < s.x + fw; x++) {
         const k = y * m.width + x;

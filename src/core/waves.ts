@@ -4,7 +4,7 @@
  *
  * Wave builds (`wave.builds`) are placed for the wave side on the first tick with time ≥ wave.at
  * (derived from state.time alone, so no extra saved state): free, construction starts (not instant),
- * placement checked with canPlace (build zones apply); a blocked spot is skipped with a
+ * placement checked with canPlace (build zones and needsResource apply); a blocked spot is skipped with a
  * 'commandRejected' event carrying a synthetic 'build' command.
  */
 import type { Command, SimContext } from './types';
@@ -43,7 +43,7 @@ function placeBuilds(ctx: SimContext, wi: number): void {
     const command: Command = { type: 'build', side: wave.side, defId: b.defId, x: b.x, y: b.y };
     const fp = footprint(ctx.defs, b.defId);
     if (!fp) { ctx.events.push({ type: 'commandRejected', command, reason: 'unknown structure' }); continue; }
-    if (!canPlace(ctx.grid, ctx.defs, ctx.world, wave.side, b.x, b.y, fp.w, fp.h)) {
+    if (!canPlace(ctx.grid, ctx.defs, ctx.world, wave.side, b.x, b.y, fp.w, fp.h, b.defId)) {
       ctx.events.push({ type: 'commandRejected', command, reason: 'cannot place here' });
       continue;
     }

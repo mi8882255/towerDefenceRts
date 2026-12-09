@@ -7,7 +7,7 @@ import type { Entity, EntityKind, SimContext } from '../core/types';
 import { canPlace } from '../core/grid';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
 import {
-  entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
+  effectiveStealth, entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
 import type {
   AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiStructure,
@@ -220,7 +220,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (e.kind !== 'unit') continue;
     const u = defs.units.get(e.defId);
     if (!u || u.behavior === 'supply' || u.behavior === 'engineer') continue;
-    const stealth = entityStat(ctx, e, 'stealth');
+    const stealth = effectiveStealth(ctx, e);
     if (stealth > 0 && !observers.some((o) => o.acc >= stealth && Math.hypot(o.x - e.x, o.y - e.y) <= o.r)) continue;
     countInto(eUnits, e.defId);
     countInto(byArmor, u.armorClass);
@@ -347,7 +347,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       if (!b) continue;
       if (b.kind === 'factory' && b.produces.includes(fuelType)) {
         fuel.makers++;
-        if (e.buildRemaining <= 0 && e.producing === fuelType) fuel.making++;
+        if (e.buildRemaining <= 0 && (e.producing === fuelType || e.producing == null)) fuel.making++; // null = automatic
       }
       if (b.kind === 'factory' || b.kind === 'depot' || b.kind === 'airfield') fuel.stock += e.ammo[fuelType] ?? 0;
     }

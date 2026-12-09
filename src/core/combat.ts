@@ -9,10 +9,11 @@
 import type { Layer, Side } from './schema';
 import type { DefIndex, Entity, Projectile, SimContext, WeaponState } from './types';
 import type { SpatialHash } from './spatial';
-import { getDef, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
+import { getDef, effectiveStealth, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
+import { guardSees, holdsFire, onFired, updateAmbushes } from './orders';
 
 const MISS_MIN = 0.5;
 const MISS_MAX = 1.5;
@@ -107,9 +108,9 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
   if (t.side === e.side || !isAlive(ctx, t)) return false;
   if (!w.layers.includes(t.layer)) return false;
   const d = entityDist(e, t);
-  if (d > w.detRange || d > w.range || d < w.minRange) return false;
-  if (t.kind === 'unit' && entityStat(ctx, t, 'stealth') > w.detAcc) return false;
-  return true;
+  if (d > w.range || d < w.minRange) return false;
+  const seen = d <= w.detRange && !(t.kind === 'unit' && effectiveStealth(ctx, t) > w.detAcc);
+  return seen || guardSees(ctx, e, t); // phase 9b: guards also shoot what their structure sees
 }
 
 /**
@@ -122,7 +123,7 @@ export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, 
     const cur = ctx.state.entities[ws.targetId];
     if (cur && validTarget(ctx, e, cur, w)) return cur;
   }
-  const r = Math.min(w.range, w.detRange);
+  const r = e.guardOf !== undefined ? w.range : Math.min(w.range, w.detRange);
   if (r <= 0) return null;
   let best: Entity | null = null;
   let bp = -Infinity, ba = Infinity, bd = Infinity;
@@ -175,11 +176,13 @@ export function engageableTarget(ctx: SimContext, spatial: SpatialHash, e: Entit
 
 export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
   const dt = ctx.dt;
+  updateAmbushes(ctx, spatial); // phase 9: reveal timers, ambush triggers (orders.ts)
   for (const e of Object.values(ctx.state.entities)) {
     if (!isAlive(ctx, e)) continue; // killed earlier this tick
     syncWeaponStates(ctx, e);
     for (const ws of e.weapons) ws.cooldown = Math.max(0, ws.cooldown - dt);
     if (!canShoot(ctx, e)) continue;
+    if (holdsFire(e)) { for (const ws of e.weapons) ws.targetId = null; continue; }
     const turnRate = entityStat(ctx, e, 'turnRate');
     for (let i = 0; i < e.weapons.length; i++) {
       const ws = e.weapons[i];
@@ -202,9 +205,33 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
         e.outOfAmmoReported = e.outOfAmmoReported.filter((k) => k !== i);
         if (!e.outOfAmmoReported.length) delete e.outOfAmmoReported;
       }
+      if (!fuelForShot(ctx, e)) continue; // phase 9a: fuelPerShot
       fire(ctx, spatial, e, ws, t, ammoId);
       if (!isAlive(ctx, e)) break;
     }
+  }
+}
+
+/** rules.fuel: fuel a shot of e burns (unit def fuelPerShot; 0 = none or e burns no fuel). */
+function shotFuel(ctx: SimContext, e: Entity): number {
+  if (e.kind !== 'unit' || e.fuel === undefined || !ctx.world.rules.fuel.enabled) return 0;
+  return ctx.defs.units.get(e.defId)?.fuelPerShot ?? 0;
+}
+
+/** e has the fuel for one more shot (phase 9a). */
+export function fuelForShot(ctx: SimContext, e: Entity): boolean {
+  const k = shotFuel(ctx, e);
+  return k <= 0 || e.fuel! + 1e-9 >= k;
+}
+
+/** Burns the fuel of one shot; an emptied ground unit reports 'outOfFuel' (as when moving). */
+function burnShotFuel(ctx: SimContext, e: Entity): void {
+  const k = shotFuel(ctx, e);
+  if (k <= 0 || e.fuel! <= 0) return;
+  e.fuel = Math.max(0, e.fuel! - k);
+  if (e.fuel <= 1e-9) {
+    e.fuel = 0;
+    if (e.layer !== 'air') ctx.events.push({ type: 'outOfFuel', entityId: e.id });
   }
 }
 
@@ -215,6 +242,8 @@ function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState,
     e.ammo[ammoId] = (e.ammo[ammoId] ?? 0) - wdef.ammoPerShot;
   }
   ws.cooldown = weaponStat(ctx, e, ws.weaponId, 'reloadTime');
+  burnShotFuel(ctx, e);
+  onFired(ctx, e);
 
   const accuracy = weaponStat(ctx, e, ws.weaponId, 'accuracy');
   const detAcc = entityStat(ctx, e, 'detectionAccuracy');
@@ -298,6 +327,7 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   }
   if (amount <= 0) return;
   target.hp -= amount;
+  if (target.kind !== 'unit') target.lastDamagedAt = ctx.state.time; // phase 9a repair delay
   ctx.events.push({ type: 'damage', entityId: target.id, amount });
   // A supply unit destroyed or badly hit by a ground / structure shooter: its side remembers the
   // spot (logistics routes around it). Aircraft move on, so the road spot says little about them.

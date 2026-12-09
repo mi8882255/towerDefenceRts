@@ -53,10 +53,12 @@ export function groundCost(grid: Grid, defs: DefIndex, x: number, y: number): nu
  * Whole footprint must be in bounds, buildable, non-road and free. If the map has any
  * buildZones for this side, every footprint tile must lie inside one of them
  * (zones may be combined to cover a footprint).
+ * With `defId` of a building that `needsResource` (phase 9), the footprint must also cover at
+ * least one resource-deposit tile (terrain `resource`).
  */
 export function canPlace(
   grid: Grid, defs: DefIndex, world: World, side: Side,
-  x: number, y: number, w: number, h: number,
+  x: number, y: number, w: number, h: number, defId?: string,
 ): boolean {
   if (!Number.isInteger(x) || !Number.isInteger(y)) return false;
   if (!inBounds(grid, x, y) || !inBounds(grid, x + w - 1, y + h - 1)) return false;
@@ -73,7 +75,20 @@ export function canPlace(
       }
     }
   }
+  if (defId !== undefined && defs.buildings.get(defId)?.needsResource && !coversResource(grid, defs, x, y, w, h)) {
+    return false;
+  }
   return true;
+}
+
+/** The w×h footprint at (x, y) covers at least one in-bounds resource-deposit tile. */
+export function coversResource(grid: Grid, defs: DefIndex, x: number, y: number, w: number, h: number): boolean {
+  for (let ty = Math.max(0, y); ty < Math.min(grid.height, y + h); ty++) {
+    for (let tx = Math.max(0, x); tx < Math.min(grid.width, x + w); tx++) {
+      if (defs.terrainTypes[grid.terrain[ty * grid.width + tx]].resource) return true;
+    }
+  }
+  return false;
 }
 
 /** Marks the footprint as occupied by entityId (clipped to the map). */

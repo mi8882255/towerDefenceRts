@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands → economy → construction → waves → logistics → sustain → units → combat → projectiles → outcome.
+ * commands → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -10,6 +10,7 @@ import { makeRng } from './rng';
 import { SpatialHash } from './spatial';
 import { applyCommand, placeStructure, updateEconomy } from './economy';
 import { updateConstruction } from './construction';
+import { updateUpkeep } from './upkeep';
 import { updateWaves, wavesExhausted } from './waves';
 import { updateLogistics } from './logistics';
 import { updateUnits } from './movement';
@@ -130,6 +131,7 @@ export class Simulation {
 
     updateEconomy(ctx);
     updateConstruction(ctx);
+    updateUpkeep(ctx);
     updateWaves(ctx);
     updateLogistics(ctx);
     updateSustain(ctx);
