@@ -246,8 +246,11 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
 
 // ---------------------------------------------------------------- prompt
 
-export function buildSystemPrompt(opts: { side: Side; personality: string; language: string; maxCommands: number }): string {
+export function buildSystemPrompt(opts: { side: Side; personality: string; language: string; maxCommands: number; primer?: string; lessons?: string[] }): string {
   const { maxCommands } = opts;
+  const extra: string[] = [];
+  if (opts.primer?.trim()) extra.push('', 'RULES PRIMER (extra, read carefully):', opts.primer.trim());
+  if (opts.lessons?.length) extra.push('', 'LESSONS FROM YOUR PREVIOUS GAMES (follow them):', ...opts.lessons.map((l, i) => `${i + 1}. ${l}`));
   return [
     `You are the computer commander of the "${opts.side}" side in a real-time tower-defense / RTS game against a human player.`,
     '',
@@ -292,6 +295,8 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '',
     'GOOD PLAY: extractors on free deposits early; build anti-air near the HQ when the enemy has aircraft; build towers strong against the armor you see on spots with high "s" when enemy groups are near;',
     'leave factories on automatic (pin a type only for a big shortfall in ammoNeed, then unpin); attack in groups (several units in one turn) rather than one by one; research when rich.',
+    '',
+    ...extra,
     '',
     `PERSONALITY: ${opts.personality.trim() || 'a confident, sarcastic veteran general who enjoys mocking the opponent'}`,
     '',
@@ -355,6 +360,10 @@ export interface LlmAiOptions {
   fallback?: AiController;
   maxCommands?: number;
   temperature?: number;
+  /** extra rules text appended to the system prompt (default none) */
+  primer?: string;
+  /** lessons from earlier games, listed in the system prompt (default none) */
+  lessons?: string[];
 }
 
 export class LlmAi implements AiController {
@@ -421,7 +430,7 @@ export class LlmAi implements AiController {
   private async ask(view: AiView, timeoutMs: number): Promise<string> {
     const { settings, side, sim } = this.opts;
     const model = await this.resolveModel(timeoutMs);
-    const system = buildSystemPrompt({ side, personality: sim.world.ai.personality, language: settings.language, maxCommands: this.max });
+    const system = buildSystemPrompt({ side, personality: sim.world.ai.personality, language: settings.language, maxCommands: this.max, primer: this.opts.primer, lessons: this.opts.lessons });
     const prev = this.history.length ? `\nYour previous messages (do not repeat): ${JSON.stringify(this.history)}` : '';
     const messages = [
       { role: 'system', content: system },

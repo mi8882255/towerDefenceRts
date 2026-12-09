@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "probe": "tsx tools/sim-probe.ts",
+    "match": "tsx tools/llm-match.ts",
     "electron:dev": "node electron/dev.cjs",
     "electron:build": "vite build && electron-builder --mac --dir"
   },
