@@ -3,16 +3,23 @@
  * Data-driven: towers/units are chosen by their dps against armor classes, never by id.
  *
  * Each think, in priority order:
- *   1. factory production follows the ammo my towers/units are short of (off when stock is full),
- *   2. a lost factory is rebuilt,
+ *   1. factory production follows the ammo my towers/units are short of (off when stock is full);
+ *      with rules.fuel a refinery (a factory able to make the fuel type) keeps making fuel while
+ *      I have / will send units that burn it,
+ *   2. a lost factory is rebuilt (and a refinery when my units need fuel and I have none),
  *   3. anti-air near the HQ once the opponent has shown aircraft; cost-effective towers against the
  *      armor seen on the best traffic spots while the opponent is attacking (or the defence is thin),
  *   4. research when rich (building a lab first if research needs one),
  *   5. an ammo-capacity upgrade for a tower that keeps running dry,
- *   6. spare money goes into a mixed squad sent in one go (bigger as the game goes on).
+ *   6. spare money goes into a mixed squad sent in one go (bigger as the game goes on), only of units
+ *      I can launch (def.requiresBuilding: from my own building of that def, `fromId` spread over
+ *      them); a missing launch building (barracks, airfield) is built when affordable.
  */
 import type { Command, EntityId } from '../core/types';
 import type { AiController, AiDecision, AiTowerInfo, AiUnitInfo, AiView, Dps } from './types';
+
+/** Can the unit be sent right now (no launch building needed, or I own a finished one)? */
+export const launchable = (v: AiView, u: AiUnitInfo): boolean => !u.needs || (v.launch[u.needs]?.length ?? 0) > 0;
 
 const RESERVE = 40;
 const RICH = 300;
@@ -62,6 +69,7 @@ export class ScriptedAi implements AiController {
   private lastSayAt = -Infinity;
   private squads = 0;
   private spawnIdx = 0;
+  private launchIdx = 0;
   private readonly random: () => number;
 
   constructor(private opts: ScriptedAiOptions = {}) {
@@ -110,8 +118,18 @@ export class ScriptedAi implements AiController {
     const myTowers = v.mine.structures.filter((s) => towerInfo.has(s.def));
     const isAA = (t: AiTowerInfo | undefined) => !!t && airScore(t.dps) > 0;
 
+    // ---- fuel (rules.fuel): does anything of mine burn it (now or in the squads I'd send)?
+    const fuel = v.fuel;
+    const fuelType = fuel?.type;
+    // (a full refinery costs nothing, so it keeps going even while my launch building is being replaced)
+    const fuelMatters = !!fuel && (fuel.units > 0 || v.units.some((u) => u.fuel));
+    const fuelNeeded = !!fuel && (fuel.units > 0 || v.units.some((u) => u.fuel && launchable(v, u)));
+    // fuel in stores is short: less than about half a tank per fuel-burning unit (and a minimum)
+    const fuelShort = !!fuel && fuelNeeded && fuel.stock < 60 + 50 * fuel.units;
+
     // ---- 1. production
     const need = { ...v.ammoNeed };
+    if (fuelType && fuelShort) need[fuelType] = (need[fuelType] ?? 0) + 1;
     for (const s of v.mine.structures) {
       const b = buildingInfo.get(s.def);
       if (!b?.produces || s.building) continue;
@@ -122,6 +140,12 @@ export class ScriptedAi implements AiController {
       if (best && bn >= 0.3 && s.producing !== best) want = best;
       else if (bn < 0.1 && (s.stock ?? 0) >= 90 && s.producing != null) want = null;
       else if (s.producing == null && best) want = best;
+      if (fuelType && fuelMatters && b.produces.includes(fuelType)) {
+        // Fuel keeps flowing: a dedicated refinery never stops (a full one costs nothing, its surplus
+        // fills depots / airfields where retreated units refuel); a mixed factory does not stop fuel.
+        if (b.produces.length === 1) want = s.producing === fuelType ? undefined : fuelType;
+        else if (want === null && s.producing === fuelType) want = undefined;
+      }
       if (want !== undefined) cmds.push({ type: 'setProduction', side, entityId: s.id, ammoTypeId: want });
     }
 
@@ -138,6 +162,18 @@ export class ScriptedAi implements AiController {
       const at = buildingSpot(factoryDef.w, factoryDef.h);
       if (at && spend(factoryDef.cost, 0)) {
         cmds.push({ type: 'build', side, defId: factoryDef.id, x: at[0], y: at[1] });
+        notable = true;
+      }
+    }
+    // my units burn fuel but nothing of mine can make it: a refinery (the most specialised fuel factory)
+    let noFuel = !!fuel && fuel.makers === 0;
+    if (fuelType && noFuel && fuelNeeded && factories.length && (fuel!.units > 0 || v.time >= 30)) {
+      const ref = v.buildings.filter((b) => b.kind === 'factory' && b.produces?.includes(fuelType))
+        .sort((a, b) => (a.produces?.length ?? 0) - (b.produces?.length ?? 0) || a.cost - b.cost)[0];
+      const at = ref && buildingSpot(ref.w, ref.h);
+      if (ref && at && spend(ref.cost, 0)) {
+        cmds.push({ type: 'build', side, defId: ref.id, x: at[0], y: at[1] });
+        noFuel = false;
         notable = true;
       }
     }
@@ -207,14 +243,18 @@ export class ScriptedAi implements AiController {
       }
     }
 
-    // ---- 6. attack with spare money
-    const squad = saving || threatNear > 0 || v.time < 45 ? [] : this.squad(v, money - RESERVE);
-    if (squad.length && v.spawns.length) {
-      const spawnId = v.spawns[this.spawnIdx++ % v.spawns.length];
+    // ---- 6. attack with spare money: only units I can launch (and fuel burners only if I make fuel)
+    const sendable = v.units.filter((u) => launchable(v, u) && !(noFuel && u.fuel) && (u.needs || v.spawns.length));
+    if (!saving && !full() && threatNear === 0 && v.time >= 45) this.launchBuilding(v, sendable, buildingInfo, money, cmds, buildingSpot, (c) => spend(c));
+    const squad = saving || threatNear > 0 || v.time < 45 ? [] : this.squad(v, sendable, money - RESERVE);
+    if (squad.length) {
+      const spawnId = v.spawns.length ? v.spawns[this.spawnIdx++ % v.spawns.length] : undefined;
       for (const u of squad) {
         if (full()) break;
         if (!spend(u.cost)) break;
-        cmds.push({ type: 'spawnUnit', side, unitId: u.id, spawnId });
+        const from = u.needs ? v.launch[u.needs] : undefined;
+        if (from) cmds.push({ type: 'spawnUnit', side, unitId: u.id, fromId: from[this.launchIdx++ % from.length] });
+        else cmds.push({ type: 'spawnUnit', side, unitId: u.id, spawnId });
       }
       this.squads++;
       notable = true;
@@ -230,9 +270,33 @@ export class ScriptedAi implements AiController {
     return d;
   }
 
-  /** A mixed squad that fits the budget, or [] if not even the minimal squad does. */
-  private squad(v: AiView, budget: number): AiUnitInfo[] {
-    const ground = v.units.filter((u) => u.move !== 'air' && u.role !== 'raider').sort((a, b) => a.cost - b.cost);
+  /**
+   * No ground unit can be launched (or no aircraft while the opponent lacks anti-air and I'm rich):
+   * build the launch building they need (barracks / airfield) if it is unlocked and affordable.
+   */
+  private launchBuilding(
+    v: AiView, sendable: AiUnitInfo[], buildingInfo: Map<string, AiView['buildings'][number]>, money: number,
+    cmds: Command[], spot: (w: number, h: number) => [number, number] | undefined, spend: (cost: number) => boolean,
+  ): void {
+    const pending = new Set(v.mine.structures.filter((s) => s.building).map((s) => s.def));
+    const missing = (u: AiUnitInfo) => !!u.needs && !launchable(v, u) && buildingInfo.has(u.needs) && !pending.has(u.needs);
+    const groundOk = sendable.some((u) => u.move !== 'air' && u.role !== 'raider');
+    let want: AiUnitInfo | undefined;
+    if (!groundOk) want = v.units.filter((u) => u.move !== 'air' && missing(u)).sort((a, b) => a.cost - b.cost)[0];
+    if (!want && !sendable.some((u) => u.move === 'air') && v.enemy.antiAir <= 1) {
+      want = v.units.filter((u) => u.move === 'air' && u.role === 'assault' && missing(u)).sort((a, b) => a.cost - b.cost)[0];
+      const b = want && buildingInfo.get(want.needs!);
+      if (b && money - b.cost < RICH + want.cost) want = undefined; // aircraft are a luxury: only when rich
+    }
+    const b = want && buildingInfo.get(want.needs!);
+    if (!b) return;
+    const at = spot(b.w, b.h);
+    if (at && spend(b.cost)) cmds.push({ type: 'build', side: v.side, defId: b.id, x: at[0], y: at[1] });
+  }
+
+  /** A mixed squad of `units` that fits the budget, or [] if not even the minimal squad does. */
+  private squad(v: AiView, units: AiUnitInfo[], budget: number): AiUnitInfo[] {
+    const ground = units.filter((u) => u.move !== 'air' && u.role !== 'raider').sort((a, b) => a.cost - b.cost);
     if (!ground.length) return [];
     const size = Math.min(8, 3 + Math.floor(v.time / 150));
     const cheap = ground[0];
@@ -240,9 +304,9 @@ export class ScriptedAi implements AiController {
     const mid = ground[Math.floor(ground.length / 2)];
     const plan: AiUnitInfo[] = [tough, mid];
     // aircraft when the opponent has little anti-air (every other squad)
-    const plane = v.units.filter((u) => u.move === 'air' && u.role === 'assault').sort((a, b) => a.cost - b.cost)[0];
+    const plane = units.filter((u) => u.move === 'air' && u.role === 'assault').sort((a, b) => a.cost - b.cost)[0];
     if (plane && v.enemy.antiAir <= 1 && this.squads % 2 === 1) plan.push(plane);
-    const raider = v.units.find((u) => u.role === 'raider' && u.move !== 'air');
+    const raider = units.find((u) => u.role === 'raider' && u.move !== 'air');
     if (raider && this.squads % 3 === 2) plan.push(raider);
     while (plan.length < size) plan.push(cheap);
     const minimal = [mid, cheap, cheap];

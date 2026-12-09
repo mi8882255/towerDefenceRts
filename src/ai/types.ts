@@ -67,6 +67,25 @@ export interface AiBuildingInfo {
 export interface AiUnitInfo {
   id: string; cost: number; hp: number; move: Movement; role: UnitBehavior;
   armor: string; dps: Dps;
+  /** fuel tank (rules.fuel on and the unit burns fuel) */
+  fuel?: number;
+  /** building def it must be launched from (def.requiresBuilding): spawnUnit fromId = one of launch[needs] */
+  needs?: string;
+}
+
+/** rules.fuel summary for my side (present only when fuel is on). */
+export interface AiFuelInfo {
+  /** ammo type used as fuel (factories producing it = refineries) */
+  type: string;
+  /** my units with a fuel tank; how many are low (at / below resupply threshold) and dry */
+  units: number;
+  low: number;
+  dry: number;
+  /** fuel kept in my factories / depots / airfields */
+  stock: number;
+  /** my finished factories currently producing fuel; factories (also unfinished) that can make it */
+  making: number;
+  makers: number;
 }
 
 export interface AiResearchInfo {
@@ -132,8 +151,12 @@ export interface AiView {
   localUpgrades: AiLocalUpgradeInfo[];
   /** ammo type -> how many "magazines" my structures/units are missing (higher = more urgent) */
   ammoNeed: Record<string, number>;
-  /** my spawn point ids (for spawnUnit) */
+  /** my spawn point ids (for spawnUnit of units without `needs`) */
   spawns: string[];
+  /** building def named by some unit's `needs` -> my finished buildings of it (spawnUnit fromId); [] = none */
+  launch: Record<string, number[]>;
+  /** rules.fuel on: my fuel situation */
+  fuel?: AiFuelInfo;
 }
 
 export interface AiDecision {

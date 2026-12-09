@@ -5,7 +5,7 @@
  * canPlace) and invalid ones are dropped. Errors / timeouts fall back to the ScriptedAi.
  */
 import type { Side } from '../core/schema';
-import type { Command } from '../core/types';
+import type { Command, Entity } from '../core/types';
 import { footprint } from '../core/defs';
 import { canPlace } from '../core/grid';
 import { isUnlocked, makeStatContext } from '../core/stats';
@@ -128,6 +128,17 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
         const u = unitId ? defs.units.get(unitId) : undefined;
         if (!u || !unitId) { drop(`unknown unit '${String(o.unitId)}'`); break; }
         if (!isUnlocked(ctx, side, unitId)) { drop(`'${unitId}' is locked`); break; }
+        if (u.requiresBuilding) {
+          // launched from an own finished building of that def: fromId if it is one, else the first one
+          const need = u.requiresBuilding;
+          const ok = (e: Entity | undefined) => !!e && e.kind === 'building' && e.defId === need && e.buildRemaining <= 0;
+          const asked = own(int(o.fromId));
+          const from = ok(asked) ? asked : Object.values(state.entities).filter((e) => e.side === side && ok(e)).sort((a, b) => a.id - b.id)[0];
+          if (!from) { drop(`${unitId} needs a finished ${need}`); break; }
+          if (!afford(u.cost)) { drop(`cannot afford ${unitId}`); break; }
+          commands.push({ type: 'spawnUnit', side, unitId, fromId: from.id });
+          break;
+        }
         const sp = str(o.spawnId);
         const spawn = sp ? ownSpawns.find((s) => s.id === sp) : ownSpawns[0];
         if (!spawn) { drop(`unknown spawn '${String(o.spawnId)}'`); break; }
@@ -189,14 +200,21 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '- dps maps give damage per second against armor classes. Only weapons with dps against airArmor classes can hit aircraft. Units of the opponent have armor classes listed in enemy.byArmor.',
     '- Money comes from passive income and kill bounties. Everything (towers, buildings, units, research, upgrades) costs money; unaffordable commands are rejected.',
     '- Research = global upgrades; if needsLab is true you need a finished lab building first.',
+    '- A unit with "needs" (e.g. barracks, airfield) is launched from one of my finished buildings of that def: fromId = an id from launch[needs]',
+    '  (spread units over them). launch[needs] = [] means I have none: build one first (if it is in buildings). Units without "needs" use a spawnId from spawns.',
+    '- If "fuel" is present, units with a "fuel" tank burn fuel while moving (aircraft all the time; out of fuel: ground units stop, aircraft crash).',
+    '  Fuel is the ammo type fuel.type: a factory producing it (a refinery) must keep producing it, trucks deliver it, units refuel at factories/depots/airfields.',
+    '  Never switch the refinery off while I have fuel units (fuel.units); fuel.makers = 0 means build a refinery before sending fuel units.',
     '',
     'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp %, ammo %, attacked, factory producing/stock %), mine.units,',
     'enemy (the human: visible units, clusters "groups" with near=true when inside your zone, towers, antiAir count), spots (free build tiles: spots.tower ranked by covered enemy traffic',
-    '"s", spots.base near your HQ, spots.building top-left tiles per footprint), towers/buildings/units you can buy (cost, dps, hp, range), research, localUpgrades, ammoNeed, spawns.',
+    '"s", spots.base near your HQ, spots.building top-left tiles per footprint), towers/buildings/units you can buy (cost, dps, hp, range; units: needs, fuel tank),',
+    'research, localUpgrades, ammoNeed, spawns, launch (my launch buildings by def), fuel (when fuel is on: my fuel units / low / dry, stock in stores, refineries making / existing).',
     '',
     'COMMANDS (your side is implied; use only ids and tiles from the state):',
     '  {"type":"build","defId":"<tower or building id>","x":<int>,"y":<int>}   x,y = top-left tile, pick from spots',
-    '  {"type":"spawnUnit","unitId":"<unit id>","spawnId":"<one of spawns>"}',
+    '  {"type":"spawnUnit","unitId":"<unit id>","spawnId":"<one of spawns>"}   units without "needs"',
+    '  {"type":"spawnUnit","unitId":"<unit id>","fromId":<id from launch[needs]>}   units with "needs"',
     '  {"type":"research","upgradeId":"<research id>"}',
     '  {"type":"setProduction","entityId":<factory id>,"ammoTypeId":"<ammo id from produces>" or null}',
     '  {"type":"upgradeEntity","entityId":<structure id>,"upgradeId":"<local upgrade id>"}',
@@ -219,11 +237,22 @@ function replySchema(view: AiView, max: number): Record<string, unknown> {
   const e = (ids: string[]) => (ids.length ? { type: 'string', enum: ids } : { type: 'string' });
   const variants: Record<string, unknown>[] = [
     { type: 'object', properties: { type: { const: 'build' }, defId: e([...view.towers.map((t) => t.id), ...view.buildings.map((b) => b.id)]), x: { type: 'integer' }, y: { type: 'integer' } }, required: ['type', 'defId', 'x', 'y'] },
-    { type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(view.units.map((u) => u.id)), spawnId: e(view.spawns) }, required: ['type', 'unitId', 'spawnId'] },
+  ];
+  // spawnUnit: only units I can launch now; those with a launch building take fromId instead of spawnId
+  const fromSpawn = view.units.filter((u) => !u.needs).map((u) => u.id);
+  const fromBuilding = view.units.filter((u) => u.needs && view.launch[u.needs]?.length);
+  if (fromSpawn.length && view.spawns.length) {
+    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromSpawn), spawnId: e(view.spawns) }, required: ['type', 'unitId', 'spawnId'] });
+  }
+  if (fromBuilding.length) {
+    const ids = [...new Set(fromBuilding.flatMap((u) => view.launch[u.needs!]))];
+    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromBuilding.map((u) => u.id)), fromId: { type: 'integer', enum: ids } }, required: ['type', 'unitId', 'fromId'] });
+  }
+  variants.push(
     { type: 'object', properties: { type: { const: 'setProduction' }, entityId: { type: 'integer' }, ammoTypeId: { type: ['string', 'null'] } }, required: ['type', 'entityId', 'ammoTypeId'] },
     { type: 'object', properties: { type: { const: 'upgradeEntity' }, entityId: { type: 'integer' }, upgradeId: e(view.localUpgrades.map((u) => u.id)) }, required: ['type', 'entityId', 'upgradeId'] },
     { type: 'object', properties: { type: { const: 'sell' }, entityId: { type: 'integer' } }, required: ['type', 'entityId'] },
-  ];
+  );
   if (view.research.length) {
     variants.push({ type: 'object', properties: { type: { const: 'research' }, upgradeId: e(view.research.map((r) => r.id)) }, required: ['type', 'upgradeId'] });
   }

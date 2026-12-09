@@ -10,7 +10,7 @@ import {
   entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
 import type {
-  AiBuildingInfo, AiEnemyGroup, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiStructure,
+  AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiStructure,
   AiTowerInfo, AiUnitInfo, AiView, Dps,
 } from './types';
 
@@ -202,8 +202,9 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (e.upgrades.length) s.ups = [...e.upgrades];
     structures.push(s);
   }
-  // keep HQ/attacked/damaged ones when trimming
-  structures.sort((a, b) => Number(!!b.attacked) - Number(!!a.attacked) || a.hp - b.hp || a.id - b.id);
+  // when trimming keep buildings (HQ, factories, launch buildings: the AI acts on them), then attacked / damaged towers
+  const isBuilding = (s: AiStructure) => Number(defs.buildings.has(s.def));
+  structures.sort((a, b) => isBuilding(b) - isBuilding(a) || Number(!!b.attacked) - Number(!!a.attacked) || a.hp - b.hp || a.id - b.id);
   structures.length = Math.min(structures.length, MAX_STRUCTURES);
   structures.sort((a, b) => a.id - b.id);
 
@@ -261,17 +262,32 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (b.kind === 'factory') info.produces = [...b.produces];
     return info;
   });
+  const fuelType = world.rules.fuel.enabled ? world.rules.fuel.ammoType : undefined;
+  // completed own buildings by def (launch points for units with requiresBuilding)
+  const launchFrom = new Map<string, number[]>();
+  for (const e of mineAll) {
+    if (e.kind !== 'building' || e.buildRemaining > 0) continue;
+    if (!launchFrom.has(e.defId)) launchFrom.set(e.defId, []);
+    launchFrom.get(e.defId)!.push(e.id);
+  }
   const units: AiUnitInfo[] = world.units
     .filter((u) => u.behavior !== 'supply' && u.behavior !== 'engineer' && isUnlocked(ctx, side, u.id))
-    .map((u) => ({
-      id: u.id, cost: u.cost, hp: u.hp, move: u.movement, role: u.behavior, armor: u.armorClass,
-      dps: entityDps(ctx, probe(side, 'unit', u.id), layers).dps,
-    }));
+    .map((u) => {
+      const info: AiUnitInfo = {
+        id: u.id, cost: u.cost, hp: u.hp, move: u.movement, role: u.behavior, armor: u.armorClass,
+        dps: entityDps(ctx, probe(side, 'unit', u.id), layers).dps,
+      };
+      if (fuelType && u.fuel > 0) info.fuel = u.fuel;
+      if (u.requiresBuilding) info.needs = u.requiresBuilding;
+      return info;
+    });
+  const launch: Record<string, number[]> = {};
+  for (const u of units) if (u.needs) launch[u.needs] = [...(launchFrom.get(u.needs) ?? [])];
 
   const research: AiResearchInfo[] = world.upgrades
     .filter((u) => u.scope === 'global' && !me.researched.includes(u.id) &&
       !me.researching.some((r) => r.upgradeId === u.id) && u.requires.every((q) => me.researched.includes(q)))
-    .map((u) => ({ id: u.id, cost: u.cost, what: upgradeSummary(sim, u.id), ok: me.money >= u.cost }));
+    .map((u) => ({ id: u.id, cost: u.cost, what: upgradeSummary(sim, u.id) }));
   const needsLab = world.buildings.some((b) => b.kind === 'lab');
   const hasLab = mineAll.some((e) => e.kind === 'building' && e.buildRemaining <= 0 && defs.buildings.get(e.defId)?.kind === 'lab');
 
@@ -309,6 +325,33 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       // units are hard to resupply on the move: their shortfall counts less
       if (t) countInto(ammoNeed, t, (e.kind === 'unit' ? 0.3 : 1) * Math.max(0, cap - have) / cap / ws.length);
     }
+  }
+  // ---- fuel (rules.fuel): units' shortfall counts like ammo (in tanks), plus the stock kept in stores
+  let fuel: AiFuelInfo | undefined;
+  if (fuelType) {
+    fuel = { type: fuelType, units: 0, low: 0, dry: 0, stock: 0, making: 0, makers: 0 };
+    const threshold = world.rules.resupplyThreshold;
+    for (const e of mineAll) {
+      if (e.kind === 'unit') {
+        const cap = defs.units.get(e.defId)?.fuel ?? 0;
+        if (e.fuel === undefined || cap <= 0) continue;
+        fuel.units++;
+        if (e.fuel <= 0) fuel.dry++;
+        if (e.fuel <= threshold * cap) {
+          fuel.low++;
+          countInto(ammoNeed, fuelType, (cap - e.fuel) / cap);
+        } else countInto(ammoNeed, fuelType, (0.3 * (cap - e.fuel)) / cap);
+        continue;
+      }
+      const b = defs.buildings.get(e.defId);
+      if (!b) continue;
+      if (b.kind === 'factory' && b.produces.includes(fuelType)) {
+        fuel.makers++;
+        if (e.buildRemaining <= 0 && e.producing === fuelType) fuel.making++;
+      }
+      if (b.kind === 'factory' || b.kind === 'depot' || b.kind === 'airfield') fuel.stock += e.ammo[fuelType] ?? 0;
+    }
+    fuel.stock = r0(fuel.stock);
   }
   for (const k of Object.keys(ammoNeed)) {
     ammoNeed[k] = r1(ammoNeed[k]);
@@ -376,5 +419,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     researching: me.researching.map((r) => r.upgradeId),
     needsLab, hasLab, localUpgrades, ammoNeed,
     spawns: world.map.spawns.filter((s) => s.side === side).map((s) => s.id),
+    launch,
+    ...(fuel ? { fuel } : {}),
   };
 }

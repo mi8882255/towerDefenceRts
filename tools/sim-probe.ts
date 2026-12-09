@@ -18,7 +18,8 @@
  *         2 tanks + the mid unit + 2 of the cheapest), with a refinery first if they burn fuel.
  * --air   the push bot going for air power instead: lab, the research chain that unlocks the
  *         airfield and aircraft, an airfield, then strike aircraft launched from it (spawnUnit fromId).
- * A world with ai.enemy != 'none' runs the enemy ScriptedAi every ai.thinkInterval s (--no-ai: waves only).
+ * A world with ai.enemy != 'none' runs the enemy ScriptedAi every ai.thinkInterval s (--no-ai: waves only;
+ * --ai: run it even when the world says 'none'; --ai-player: the player side is a ScriptedAi too, computer vs computer).
  * --log   prints structure/truck/allied losses (with the enemies nearby), builds, research.
  * Debug env: TRACE=from-to dumps entities every 2 s in that window; BOTDBG=1 prints bot decisions.
  *
@@ -84,6 +85,8 @@ const stats = {
   kills: new Map<string, number>(), // enemy unit types killed
   losses: new Map<string, number>(), // player entities destroyed, by def
   rejected: 0,
+  /** rejected commands by side and reason */
+  rejectedBy: new Map<string, number>(),
   upgrades: 0,
   allied: 0,
   sustain: new Map<string, number>(), // phase 8: retreat / rearmed / departed / outOfFuel / crashed, by side and def
@@ -144,7 +147,7 @@ function record(ev: GameEvent[]): void {
         break;
       }
       case 'departed': inc(stats.sustain, `${e.side[0]}:departed:${e.defId}`); break;
-      case 'commandRejected': stats.rejected++; if (log) console.log(`  ${sim.state.time.toFixed(1)} rejected ${JSON.stringify(e.command)}: ${e.reason}`); break;
+      case 'commandRejected': stats.rejected++; inc(stats.rejectedBy, `${e.command.side}: ${e.command.type} ${e.reason}`); if (log) console.log(`  ${sim.state.time.toFixed(1)} rejected ${JSON.stringify(e.command)}: ${e.reason}`); break;
       default: break;
     }
   }
@@ -729,8 +732,9 @@ if (bot) seedHeat();
 const printEvery = Math.max(1, Math.round(every * tickRate));
 // world.ai.enemy 'scripted' / 'llm': the enemy is run by the ScriptedAi (the LLM falls back to it too), as in the game.
 let rs = seed >>> 0 || 1;
-const enemyAi = world.ai.enemy !== 'none' && !flags.has('--no-ai')
+const enemyAi = (world.ai.enemy !== 'none' || flags.has('--ai')) && !flags.has('--no-ai')
   ? new ScriptedAi({ random: () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296), tauntChance: 0 }) : null;
+const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0 }) : null;
 const aiEvery = Math.max(1, Math.round(world.ai.thinkInterval * tickRate));
 let aiCmds = 0;
 for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
@@ -738,6 +742,10 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   if (enemyAi && i > 0 && i % aiEvery === 0) for (const c of enemyAi.decide(buildAiView(sim, 'enemy')).commands) {
     sim.enqueue(c); aiCmds++;
     if (log) console.log(`  ${sim.state.time.toFixed(1)} ai ${JSON.stringify(c)}  (money ${sim.state.sides.enemy.money.toFixed(0)})`);
+  }
+  if (playerAi && i > 0 && i % aiEvery === 0) for (const c of playerAi.decide(buildAiView(sim, 'player')).commands) {
+    sim.enqueue(c);
+    if (log) console.log(`  ${sim.state.time.toFixed(1)} pai ${JSON.stringify(c)}  (money ${sim.state.sides.player.money.toFixed(0)})`);
   }
   record(sim.step());
   if (i % tickRate === 0) trackHeat();
@@ -765,6 +773,17 @@ console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.truck
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);
 console.log(`kills by unit type: ${list(stats.kills)}`);
 console.log(`player losses: ${list(stats.losses)}`);
+if (stats.rejectedBy.size) console.log(`rejected: ${list(stats.rejectedBy)}`);
+if (world.rules.fuel.enabled) {
+  // fuel at the end: units with a tank (alive, not leaving) by side: total / with fuel left / dry; stores' fuel stock
+  const ft = world.rules.fuel.ammoType ?? '';
+  for (const s of ['player', 'enemy'] as Side[]) {
+    const tanks = Object.values(sim.state.entities).filter((e) => e.side === s && e.kind === 'unit' && e.fuel !== undefined);
+    const stock = Object.values(sim.state.entities).filter((e) => e.side === s && e.kind === 'building').reduce((a, e) => a + (e.ammo[ft] ?? 0), 0);
+    const refin = Object.values(sim.state.entities).filter((e) => e.side === s && e.producing === ft).length;
+    console.log(`fuel ${s}: units ${tanks.length} (with fuel ${tanks.filter((e) => (e.fuel ?? 0) > 0).length}, dry ${tanks.filter((e) => (e.fuel ?? 0) <= 0).length}), stock ${stock.toFixed(0)}, producing ${refin}`);
+  }
+}
 if (stats.sustain.size) console.log(`sustain: ${[...stats.sustain].sort().map(([k, v]) => `${k} ${v}`).join(', ')}`);
 const hq = Object.values(sim.state.entities).find((e) => e.side === ME && sim.defs.buildings.get(e.defId)?.kind === 'hq');
 if (hq) console.log(`player HQ hp: ${hq.hp.toFixed(0)}`);

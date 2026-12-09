@@ -217,6 +217,33 @@ describe('retreat and rearm', () => {
     expect(t.state).toBe('moving');
   });
 
+  it('an aircraft short of fuel at an airfield with no fuel (and no truck) stays grounded after maxWait', () => {
+    const sim = new Simulation(world((w) => { fuelOn(w); w.rules!.retreat = { maxWait: 2 }; }));
+    const ctx = ctxOf(sim);
+    const af = placeStructure(ctx, 'player', 'airfield', 2, 0, true);
+    af.ammo = {}; // nothing to hand over; the player has no factory → no truck
+    const j = spawnUnit(ctx, 'player', 'jet', { x: 9.5, y: 1.5 });
+    j.ammo = { shell: 10 }; // full of ammo: the "has ammo → back to battle" give-up branch would apply
+    j.fuel = 7; // retreatFuel 0.25 × 30 = 7.5
+    const ev = runUntil(sim, 20, () => j.state === 'rearming');
+    expect(ofType(ev, 'retreat')[0]).toMatchObject({ entityId: j.id, reason: 'fuel' });
+    expect(j.state).toBe('rearming');
+    const fuel = j.fuel!;
+    const ev2 = sim.run(10); // well past maxWait
+    expect(sim.state.entities[j.id]).toBe(j);
+    expect(j.state).toBe('rearming');
+    expect(j.rearmAtId).toBe(af.id);
+    expect(j.rearmIdle!).toBeGreaterThanOrEqual(2 - 1e-6);
+    expect(j.fuel).toBe(fuel); // grounded: burns nothing
+    expect(ofType(ev2, 'destroyed')).toEqual([]);
+    expect(ofType(ev2, 'departed')).toEqual([]);
+    // fuel arriving later lets it rearm and take off
+    af.ammo = { fuel: 100 };
+    const ev3 = runUntil(sim, 10, (e) => e.some((x) => x.type === 'rearmed'));
+    expect(ofType(ev3, 'rearmed')).toHaveLength(1);
+    expect(j.fuel!).toBeGreaterThanOrEqual(0.9 * 30 - 1e-6);
+  });
+
   it('retreats on low hp, heals at the base and returns', () => {
     const sim = new Simulation(world((w) => {
       w.rules!.retreat = { baseRepairRate: 0.25 };
