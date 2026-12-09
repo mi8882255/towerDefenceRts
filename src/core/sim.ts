@@ -5,7 +5,7 @@
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
 import { buildDefIndex } from './defs';
-import { createGrid } from './grid';
+import { createGrid, occupy } from './grid';
 import { makeRng } from './rng';
 import { SpatialHash } from './spatial';
 import { applyCommand, placeStructure, updateEconomy } from './economy';
@@ -16,6 +16,9 @@ import { updateCombat, updateProjectiles } from './combat';
 
 const SPATIAL_CELL = 4;
 
+/** GameState plus bookkeeping not yet in the contract (see syncGridVersion). */
+type SavedState = GameState & { gridVersion?: number };
+
 export class Simulation {
   readonly world: World;
   readonly defs: DefIndex;
@@ -23,8 +26,8 @@ export class Simulation {
   state: GameState;
   private queue: Command[] = [];
   private spatial = new SpatialHash(SPATIAL_CELL);
-  /** sides that had an HQ at game start (only those can lose by HQ destruction) */
-  private hadHq: Record<Side, boolean> = { player: false, enemy: false };
+  /** sides that had an HQ at game start (only those can lose by HQ destruction); derived from the world */
+  private hadHq: Record<Side, boolean>;
 
   constructor(world: World, seed = 1) {
     this.world = world;
@@ -46,7 +49,47 @@ export class Simulation {
     };
     const ctx = this.context([]);
     for (const s of world.map.structures) placeStructure(ctx, s.side, s.defId, s.x, s.y, true);
-    for (const side of ['player', 'enemy'] as const) this.hadHq[side] = this.hasHq(side);
+    this.hadHq = { player: false, enemy: false };
+    for (const s of world.map.structures) {
+      if (this.defs.buildings.get(s.defId)?.kind === 'hq') this.hadHq[s.side] = true;
+    }
+    this.syncGridVersion();
+  }
+
+  /** Builds a simulation that continues from a saved state (deep-copied). */
+  static fromState(world: World, state: GameState): Simulation {
+    const sim = new Simulation(world);
+    sim.loadState(state);
+    return sim;
+  }
+
+  /**
+   * Replaces the current state with a deep copy of `state` (e.g. JSON from a save).
+   * The grid occupancy is rebuilt from structure entities; pending commands are dropped.
+   */
+  loadState(state: GameState): void {
+    const st = structuredClone(state) as SavedState;
+    this.state = st;
+    this.queue = [];
+    this.grid.occupancy.fill(0);
+    for (const e of Object.values(st.entities)) {
+      if (e.tile) occupy(this.grid, e.id, e.tile.x, e.tile.y, e.tile.w, e.tile.h);
+    }
+    // Paths remember the grid version they were computed for, so the version must survive too.
+    if (typeof st.gridVersion === 'number') {
+      this.grid.version = st.gridVersion;
+    } else {
+      let v = 0;
+      for (const e of Object.values(st.entities)) v = Math.max(v, e.pathVersion ?? 0);
+      this.grid.version = v;
+    }
+  }
+
+  /**
+   * Mirrors grid.version into the state so saves restore it exactly.
+   */
+  private syncGridVersion(): void {
+    (this.state as SavedState).gridVersion = this.grid.version;
   }
 
   enqueue(cmd: Command): void {
@@ -91,6 +134,7 @@ export class Simulation {
     this.checkOutcome(ctx);
     this.state.tick++;
     this.state.time = this.state.tick * ctx.dt;
+    this.syncGridVersion();
     return events;
   }
 

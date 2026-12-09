@@ -18,9 +18,7 @@ const MISS_MAX = 1.5;
 const HIT_MIN = 0.05;
 const HIT_MAX = 0.98;
 
-/** (entity, weapon index) pairs that already reported outOfAmmo since they last fired. */
-const dryWeapons = new WeakMap<Entity, Set<number>>();
-
+/** Pure cache derived from defs (never affects outcomes, so it may live outside GameState). */
 const halfDiagCache = new WeakMap<DefIndex, number>();
 /** Largest centre-to-corner distance of any structure footprint (spatial query margin). */
 function structMargin(defs: DefIndex): number {
@@ -192,12 +190,14 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
 
       const ammoId = pickAmmo(ctx, e, ws.weaponId, t);
       if (ammoId === null) {
-        let dry = dryWeapons.get(e);
-        if (!dry) dryWeapons.set(e, (dry = new Set()));
-        if (!dry.has(i)) { dry.add(i); ctx.events.push({ type: 'outOfAmmo', entityId: e.id }); }
+        const dry = e.outOfAmmoReported ?? (e.outOfAmmoReported = []);
+        if (!dry.includes(i)) { dry.push(i); ctx.events.push({ type: 'outOfAmmo', entityId: e.id }); }
         continue;
       }
-      dryWeapons.get(e)?.delete(i);
+      if (e.outOfAmmoReported?.includes(i)) {
+        e.outOfAmmoReported = e.outOfAmmoReported.filter((k) => k !== i);
+        if (!e.outOfAmmoReported.length) delete e.outOfAmmoReported;
+      }
       fire(ctx, spatial, e, ws, t, ammoId);
       if (!isAlive(ctx, e)) break;
     }
@@ -230,7 +230,7 @@ function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState,
   const proj: Projectile = {
     id: ctx.state.nextId++, side: e.side, ammoTypeId: ammoId, weaponId: ws.weaponId, sourceId: e.id,
     x: e.x, y: e.y, tx, ty, speed: weaponStat(ctx, e, ws.weaponId, 'projectileSpeed'),
-    hit, targetId: t.id, damage,
+    hit, targetId: t.id, damage, layer: t.layer,
   };
   if (proj.speed <= 0) impact(ctx, spatial, proj);
   else ctx.state.projectiles.push(proj);
@@ -265,7 +265,7 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
   const ammo = ctx.defs.ammoTypes.get(p.ammoTypeId)!;
   ctx.events.push({ type: 'impact', x: p.tx, y: p.ty, radius: ammo.splashRadius, ammoTypeId: p.ammoTypeId });
   const target = p.targetId !== null ? ctx.state.entities[p.targetId] : undefined;
-  const layer: Layer = target?.layer ?? 'ground';
+  const layer: Layer = p.layer;
   const vs = (t: Entity) => ammo.vsArmor[getDef(ctx, t).armorClass] ?? 1;
 
   if (p.hit && target && isAlive(ctx, target)) {

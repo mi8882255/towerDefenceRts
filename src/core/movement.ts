@@ -5,6 +5,7 @@
  * enemy factory/depot first. Paths are recomputed when grid.version changes, the goal
  * changes, or (if unreachable) every REPATH_RETRY seconds.
  * Air units never stop: they fly through the goal to a point past it and come back.
+ * Navigation bookkeeping lives on the entity (pathVersion / goalId / repathAt) so saves are exact.
  */
 import type { Entity, SimContext, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
@@ -16,13 +17,6 @@ import { engageableTarget } from './combat';
 const REPATH_RETRY = 1;
 const AIR_OVERSHOOT = 3;
 const ARRIVE_EPS = 1e-6;
-
-/**
- * Bookkeeping not stored in GameState (cache-like; rebuilt on demand). Keyed by entity object,
- * so it is per-simulation and deterministic.
- */
-interface NavMemo { version: number; goalId: number; retryAt: number; overshoot: boolean }
-const nav = new WeakMap<Entity, NavMemo>();
 
 /** Target-priority hook used by combat target selection (higher = preferred). */
 export function targetPriority(ctx: SimContext, shooter: Entity, target: Entity): number {
@@ -122,7 +116,7 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     if (e.kind !== 'unit') continue;
     const def = ctx.defs.units.get(e.defId);
     if (!def) continue;
-    // TODO(logistics phase): supply units are driven by logistics.ts via moveAlongPath.
+    // Supply units are driven by logistics.ts via moveAlongPath.
     if (def.behavior === 'supply') continue;
 
     if (e.state === 'entrenched') continue;
@@ -141,14 +135,15 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     if (!goal) { e.state = 'idle'; continue; }
     e.state = 'moving';
 
-    let m = nav.get(e);
-    const needPath = !m || m.goalId !== goal.id || (!air && m.version !== ctx.grid.version) ||
-      (!e.path && st.time >= m.retryAt);
+    const needPath = e.pathVersion === undefined || e.goalId !== goal.id ||
+      (!air && e.pathVersion !== ctx.grid.version) ||
+      (!e.path && st.time >= (e.repathAt ?? 0));
     if (needPath) {
       e.path = computePath(ctx, e, { x: goal.x, y: goal.y }) ?? undefined;
       e.pathIndex = 0;
-      m = { version: ctx.grid.version, goalId: goal.id, retryAt: st.time + REPATH_RETRY, overshoot: false };
-      nav.set(e, m);
+      e.pathVersion = ctx.grid.version;
+      e.goalId = goal.id;
+      e.repathAt = st.time + REPATH_RETRY;
     }
     if (!e.path) { e.state = 'idle'; continue; }
 
@@ -156,9 +151,11 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     const done = moveAlongPath(ctx, e, speed);
     if (done) {
       if (air) {
-        // Loop: fly past the goal, then come back.
-        m!.overshoot = !m!.overshoot;
-        e.path = m!.overshoot ? [overshootPoint(ctx, e)] : [{ x: goal.x, y: goal.y }];
+        // Loop: fly past the goal, then come back. Whether we just reached the goal or the
+        // overshoot point is derived from the finished path, so no extra state is needed.
+        const last = e.path[e.path.length - 1];
+        const atGoal = last.x === goal.x && last.y === goal.y;
+        e.path = atGoal ? [overshootPoint(ctx, e)] : [{ x: goal.x, y: goal.y }];
         e.pathIndex = 0;
       } else {
         e.state = 'idle';

@@ -1,10 +1,571 @@
 /**
- * Logistics: ammo production, supply trucks, delivery.
- * TODO(phase 3): stub — a later worker replaces this with the real implementation
- * (see ARCHITECTURE.md "Логистика"). Supply units are skipped by movement.ts and are
- * expected to be driven from here via moveAlongPath.
+ * Logistics: ammo production at factories, supply trucks, delivery (ARCHITECTURE.md "Логистика").
+ *
+ * Factories (completed) produce `productionRate` rounds/s of `producing` into their own storage
+ * (entity.ammo, capped by the `storage` stat over all types), paying `ammo.cost` per round.
+ * Each factory keeps `truckCount` trucks (`truckUnit`) alive; a lost truck is rebuilt after
+ * `truckRebuildTime`. A factory's `trucks` is undefined until its first trucks were spawned.
+ *
+ * Truck state machine (supply units only, moved here via moveAlongPath; cargo = entity.ammo):
+ *   idle       — waiting; every DISPATCH_INTERVAL looks for a job (consumer, then depot push)
+ *   loading    — driving to a depot (goalId) to load for deliverToId
+ *   delivering — driving to deliverToId (consumer or, for surplus pushes, a depot)
+ *   unloading  — UNLOAD_TIME s next to deliverToId (timer in repathAt), then hands ammo over
+ *   returning  — driving home; leftover cargo goes back into factory storage on arrival
+ *
+ * All bookkeeping lives on entities (deliverToId, goalId, repathAt, path, pathVersion): no
+ * module-level state, so saves are exact.
  */
-import type { SimContext } from './types';
+import type { Movement } from './schema';
+import type { Entity, EntityId, SimContext, Vec2 } from './types';
+import { findPath, nearestRoadTile } from './pathfinding';
+import { distTo } from './combat';
+import { moveAlongPath } from './movement';
+import { spawnUnit } from './economy';
+import { entityStat, entityWeapons, getDef, weaponAmmoTypes } from './stats';
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export function updateLogistics(_ctx: SimContext): void {}
+/** A truck can hand over ammo only within this distance of the target (tiles, edge distance). */
+export const SUPPLY_RADIUS = 3;
+/** Seconds a truck spends unloading. */
+export const UNLOAD_TIME = 1.5;
+/** Idle trucks look for work at most this often (seconds). */
+export const DISPATCH_INTERVAL = 0.5;
+/** Trucks re-path to a moving consumer this often (seconds). */
+export const CHASE_REPATH = 1;
+/** Factory pushes surplus to depots when fuller than this fraction of its storage... */
+export const DEPOT_PUSH_FACTORY_FILL = 0.75;
+/** ...and only to depots emptier than this fraction of theirs. */
+export const DEPOT_PUSH_DEPOT_FILL = 0.5;
+
+/**
+ * A truck leaving home waits until it can bring at least this fraction of its cargo
+ * (or the consumer's whole free capacity, if smaller) — no 2-round trips at game start.
+ */
+export const MIN_LOAD_FRACTION = 0.25;
+
+const EPS = 1e-9;
+
+// ---------------------------------------------------------------- helpers
+
+function total(ammo: Record<string, number>): number {
+  let n = 0;
+  for (const k in ammo) n += ammo[k];
+  return n;
+}
+
+function add(ammo: Record<string, number>, type: string, n: number): void {
+  ammo[type] = (ammo[type] ?? 0) + n;
+}
+
+function take(ammo: Record<string, number>, type: string, n: number): void {
+  const left = (ammo[type] ?? 0) - n;
+  if (left > EPS) ammo[type] = left;
+  else delete ammo[type];
+}
+
+/** Moves `amounts` from one store to another. */
+function transfer(from: Record<string, number>, to: Record<string, number>, amounts: Record<string, number>): number {
+  let n = 0;
+  for (const [t, k] of Object.entries(amounts)) {
+    if (k <= 0) continue;
+    take(from, t, k);
+    add(to, t, k);
+    n += k;
+  }
+  return n;
+}
+
+function buildingKind(ctx: SimContext, e: Entity): string | undefined {
+  return e.kind === 'building' ? ctx.defs.buildings.get(e.defId)?.kind : undefined;
+}
+
+function isSupply(ctx: SimContext, e: Entity): boolean {
+  return e.kind === 'unit' && ctx.defs.units.get(e.defId)?.behavior === 'supply';
+}
+
+function movementOf(ctx: SimContext, e: Entity): Movement {
+  return ctx.defs.units.get(e.defId)?.movement ?? 'road';
+}
+
+function alive(ctx: SimContext, id: EntityId | null | undefined): Entity | null {
+  if (id === null || id === undefined) return null;
+  const e = ctx.state.entities[id];
+  return e && e.hp > 0 ? e : null;
+}
+
+/** Max rounds the entity can hold: factory/depot storage, otherwise ammoCapacity. */
+function capacityOf(ctx: SimContext, e: Entity): number {
+  const k = buildingKind(ctx, e);
+  if (k === 'factory' || k === 'depot') return Math.floor(entityStat(ctx, e, 'storage'));
+  return Math.floor(entityStat(ctx, e, 'ammoCapacity'));
+}
+
+/**
+ * Ammo-type preference lists of e's weapons (one list per weapon, duplicates removed),
+ * each in the weapon's preference order.
+ */
+function needLists(ctx: SimContext, e: Entity): string[][] {
+  const out: string[][] = [];
+  const seen = new Set<string>();
+  for (const w of entityWeapons(ctx, e)) {
+    const types = weaponAmmoTypes(ctx, e, w);
+    const key = types.join(',');
+    if (!types.length || seen.has(key)) continue;
+    seen.add(key);
+    out.push(types);
+  }
+  return out;
+}
+
+/**
+ * Picks up to `amount` whole rounds from `source` for a consumer with the given per-weapon
+ * preference lists: the amount is split evenly between weapons (each takes its preferred
+ * types first), then any remainder is filled from whatever compatible type is left.
+ */
+export function allocate(source: Record<string, number>, lists: string[][], amount: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  let left = Math.floor(amount);
+  if (left <= 0 || !lists.length) return out;
+  const avail = (t: string) => Math.floor((source[t] ?? 0) - (out[t] ?? 0));
+  const share = Math.floor(left / lists.length);
+  for (const list of lists) {
+    let want = share;
+    for (const t of list) {
+      if (want <= 0) break;
+      const k = Math.min(want, avail(t));
+      if (k > 0) { out[t] = (out[t] ?? 0) + k; want -= k; left -= k; }
+    }
+  }
+  for (const list of lists) {
+    for (const t of list) {
+      if (left <= 0) return out;
+      const k = Math.min(left, avail(t));
+      if (k > 0) { out[t] = (out[t] ?? 0) + k; left -= k; }
+    }
+  }
+  return out;
+}
+
+/** Compatible rounds available in `source` for the lists. */
+function compatible(source: Record<string, number>, lists: string[][]): number {
+  const seen = new Set<string>();
+  let n = 0;
+  for (const l of lists) for (const t of l) if (!seen.has(t)) { seen.add(t); n += Math.floor(source[t] ?? 0); }
+  return n;
+}
+
+/**
+ * Where a truck of this movement type parks to serve `target`, or null if it can't get
+ * within SUPPLY_RADIUS. Road: nearest road tile to the target. Air: the target centre.
+ */
+function servicePoint(ctx: SimContext, movement: Movement, target: Entity): Vec2 | null {
+  if (movement === 'air') return { x: target.x, y: target.y };
+  const p = movement === 'road'
+    ? nearestRoadTile(ctx.grid, ctx.defs, { x: target.x, y: target.y })
+    : { x: target.x, y: target.y };
+  if (!p || distTo(p.x, p.y, target) > SUPPLY_RADIUS + EPS) return null;
+  return p;
+}
+
+/** Path from the truck to a service point of target, or null if unreachable. */
+function routeTo(ctx: SimContext, truck: Entity, target: Entity): Vec2[] | null {
+  const mv = movementOf(ctx, truck);
+  const p = servicePoint(ctx, mv, target);
+  if (!p) return null;
+  if (mv !== 'air' && distTo(truck.x, truck.y, target) <= SUPPLY_RADIUS + EPS &&
+      Math.floor(truck.x) === Math.floor(p.x) && Math.floor(truck.y) === Math.floor(p.y)) {
+    return [{ x: p.x, y: p.y }];
+  }
+  return findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p);
+}
+
+function near(truck: Entity, target: Entity): boolean {
+  return distTo(truck.x, truck.y, target) <= SUPPLY_RADIUS + EPS;
+}
+
+/**
+ * Truck is at its home factory: within SUPPLY_RADIUS, or (road trucks of a factory placed
+ * far from the road) on the road tile it spawns on.
+ */
+function atHome(ctx: SimContext, truck: Entity, home: Entity): boolean {
+  if (near(truck, home)) return true;
+  if (movementOf(ctx, truck) === 'air') return false;
+  const p = nearestRoadTile(ctx.grid, ctx.defs, { x: home.x, y: home.y });
+  return !!p && Math.floor(p.x) === Math.floor(truck.x) && Math.floor(p.y) === Math.floor(truck.y);
+}
+
+/** Path home (to the spawn road tile when home is far from the road). */
+function routeHome(ctx: SimContext, truck: Entity, home: Entity): Vec2[] | null {
+  const r = routeTo(ctx, truck, home);
+  if (r) return r;
+  const mv = movementOf(ctx, truck);
+  const p = nearestRoadTile(ctx.grid, ctx.defs, { x: home.x, y: home.y });
+  return p ? findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p) : null;
+}
+
+function setPath(ctx: SimContext, truck: Entity, path: Vec2[]): void {
+  truck.path = path;
+  truck.pathIndex = 0;
+  truck.pathVersion = ctx.grid.version;
+}
+
+// ---------------------------------------------------------------- consumers
+
+/** Tower/unit of the side that wants ammo now (below the resupply threshold). */
+function isConsumer(ctx: SimContext, e: Entity): boolean {
+  if (e.hp <= 0 || e.buildRemaining > 0) return false;
+  if (e.kind === 'building' || isSupply(ctx, e)) return false;
+  if (getDef(ctx, e).infiniteAmmo) return false;
+  const cap = capacityOf(ctx, e);
+  if (cap <= 0) return false;
+  return total(e.ammo) < ctx.world.rules.resupplyThreshold * cap - EPS;
+}
+
+function freeSpace(ctx: SimContext, e: Entity): number {
+  return Math.max(0, Math.floor(capacityOf(ctx, e) - total(e.ammo) + EPS));
+}
+
+// ---------------------------------------------------------------- per tick
+
+export function updateLogistics(ctx: SimContext): void {
+  const ents = Object.values(ctx.state.entities);
+  for (const f of ents) {
+    if (f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
+    produce(ctx, f);
+    maintainTrucks(ctx, f);
+  }
+  const claimed = new Set<EntityId>();
+  for (const e of Object.values(ctx.state.entities)) {
+    if (isSupply(ctx, e) && e.deliverToId != null) claimed.add(e.deliverToId);
+  }
+  for (const t of Object.values(ctx.state.entities)) {
+    if (isSupply(ctx, t) && t.hp > 0) updateTruck(ctx, t, claimed);
+  }
+}
+
+function produce(ctx: SimContext, f: Entity): void {
+  const type = f.producing;
+  if (!type) return;
+  const ammo = ctx.defs.ammoTypes.get(type);
+  if (!ammo) return;
+  const rate = entityStat(ctx, f, 'productionRate');
+  const cap = capacityOf(ctx, f);
+  if (rate <= 0) return;
+  const space = Math.max(0, Math.floor(cap - total(f.ammo) + EPS));
+  const side = ctx.state.sides[f.side];
+  const affordable = ammo.cost > 0 ? Math.floor(side.money / ammo.cost + EPS) : Infinity;
+  let progress = (f.productionProgress ?? 0) + rate * ctx.dt;
+  const whole = Math.floor(progress + EPS);
+  const n = Math.min(whole, space, affordable);
+  if (n > 0) {
+    add(f.ammo, type, n);
+    side.money = Math.max(0, side.money - n * ammo.cost);
+    progress -= n;
+  }
+  // Blocked (full / broke): don't bank production for later.
+  if (n < whole) progress = Math.min(progress, 1);
+  f.productionProgress = Math.max(0, progress);
+}
+
+function spawnTruck(ctx: SimContext, f: Entity, unitId: string): void {
+  const def = ctx.defs.units.get(unitId);
+  if (!def) return;
+  let at: Vec2 = { x: f.x, y: f.y };
+  if (def.movement !== 'air') at = nearestRoadTile(ctx.grid, ctx.defs, at) ?? at;
+  const t = spawnUnit(ctx, f.side, unitId, at);
+  t.homeId = f.id;
+  t.deliverToId = null;
+  t.state = 'idle';
+  t.ammo = {};
+  delete t.path;
+  (f.trucks ??= []).push(t.id);
+}
+
+function maintainTrucks(ctx: SimContext, f: Entity): void {
+  const b = ctx.defs.buildings.get(f.defId)!;
+  if (!b.truckUnit || b.truckCount <= 0) return;
+  if (f.trucks === undefined) {
+    // First activation (pre-placed at game start, or construction just finished).
+    f.trucks = [];
+    for (let i = 0; i < b.truckCount; i++) spawnTruck(ctx, f, b.truckUnit);
+    f.truckRebuild = 0;
+    return;
+  }
+  // removeEntity keeps `trucks` free of dead ids.
+  if (f.trucks.length >= b.truckCount) { f.truckRebuild = 0; return; }
+  if ((f.truckRebuild ?? 0) <= EPS) f.truckRebuild = b.truckRebuildTime; // loss noticed: start timer
+  f.truckRebuild! -= ctx.dt;
+  if (f.truckRebuild! <= EPS) {
+    spawnTruck(ctx, f, b.truckUnit);
+    f.truckRebuild = f.trucks.length < b.truckCount ? b.truckRebuildTime : 0;
+  }
+}
+
+// ---------------------------------------------------------------- trucks
+
+function goIdle(truck: Entity): void {
+  truck.state = 'idle';
+  truck.deliverToId = null;
+  truck.goalId = null;
+  delete truck.path;
+  truck.pathIndex = 0;
+}
+
+function release(truck: Entity, claimed: Set<EntityId>): void {
+  if (truck.deliverToId != null) claimed.delete(truck.deliverToId);
+}
+
+function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>): void {
+  const speed = entityStat(ctx, truck, 'speed');
+  switch (truck.state) {
+    case 'loading': {
+      const target = alive(ctx, truck.deliverToId);
+      const src = alive(ctx, truck.goalId);
+      if (!target || !src || !isConsumer(ctx, target)) { release(truck, claimed); startReturn(ctx, truck); return; }
+      if (!near(truck, src)) {
+        const done = truck.path ? moveAlongPath(ctx, truck, speed) : true;
+        if (!near(truck, src)) {
+          if (done) { release(truck, claimed); startReturn(ctx, truck); }
+          return;
+        }
+      }
+      const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
+      transfer(src.ammo, truck.ammo, allocate(src.ammo, needLists(ctx, target), room));
+      const route = compatible(truck.ammo, needLists(ctx, target)) > 0 ? routeTo(ctx, truck, target) : null;
+      if (!route) { release(truck, claimed); startReturn(ctx, truck); return; }
+      truck.state = 'delivering';
+      truck.goalId = target.id;
+      truck.repathAt = ctx.state.time + CHASE_REPATH;
+      setPath(ctx, truck, route);
+      return;
+    }
+    case 'delivering': {
+      const target = alive(ctx, truck.deliverToId);
+      const depotRun = target !== null && buildingKind(ctx, target) === 'depot';
+      const stillWanted = target !== null && (depotRun ? freeSpace(ctx, target) > 0
+        : freeSpace(ctx, target) > 0 && compatible(truck.ammo, needLists(ctx, target)) > 0);
+      if (!target || !stillWanted) {
+        release(truck, claimed);
+        truck.deliverToId = null;
+        if (!dispatchConsumer(ctx, truck, claimed, false)) startReturn(ctx, truck);
+        return;
+      }
+      if (near(truck, target)) { startUnload(ctx, truck); return; }
+      // Moving consumers: refresh the route periodically; static ones when the grid changed.
+      const moving = target.kind === 'unit';
+      if ((moving && ctx.state.time >= (truck.repathAt ?? 0)) ||
+          (movementOf(ctx, truck) !== 'air' && truck.pathVersion !== ctx.grid.version) || !truck.path) {
+        truck.repathAt = ctx.state.time + CHASE_REPATH;
+        const route = routeTo(ctx, truck, target);
+        if (!route) {
+          release(truck, claimed);
+          truck.deliverToId = null;
+          if (!dispatchConsumer(ctx, truck, claimed, false)) startReturn(ctx, truck);
+          return;
+        }
+        setPath(ctx, truck, route);
+      }
+      if (moveAlongPath(ctx, truck, speed) && !near(truck, target)) {
+        // Arrived but out of reach (a moving target drove off): force a re-path next tick.
+        delete truck.path;
+      }
+      if (near(truck, target)) startUnload(ctx, truck);
+      return;
+    }
+    case 'unloading': {
+      const target = alive(ctx, truck.deliverToId);
+      if (!target) {
+        truck.deliverToId = null;
+        if (!dispatchConsumer(ctx, truck, claimed, false)) startReturn(ctx, truck);
+        return;
+      }
+      if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
+      if (!near(truck, target)) { truck.state = 'delivering'; delete truck.path; return; }
+      const depot = buildingKind(ctx, target) === 'depot';
+      const room = freeSpace(ctx, target);
+      let amounts: Record<string, number>;
+      if (depot) {
+        amounts = {};
+        let left = room;
+        for (const [t, k] of Object.entries(truck.ammo)) {
+          const n = Math.min(left, Math.floor(k));
+          if (n > 0) { amounts[t] = n; left -= n; }
+        }
+      } else {
+        amounts = allocate(truck.ammo, needLists(ctx, target), room);
+      }
+      const n = transfer(truck.ammo, target.ammo, amounts);
+      if (n > 0) ctx.events.push({ type: 'delivered', truckId: truck.id, toId: target.id, rounds: n });
+      release(truck, claimed);
+      truck.deliverToId = null;
+      if (total(truck.ammo) > 0 && dispatchConsumer(ctx, truck, claimed, false)) return;
+      startReturn(ctx, truck);
+      return;
+    }
+    case 'returning': {
+      const home = alive(ctx, truck.homeId);
+      if (!home) { goIdle(truck); return; }
+      if (!atHome(ctx, truck, home)) {
+        if (truck.path && !moveAlongPath(ctx, truck, speed)) return;
+        if (!atHome(ctx, truck, home)) { goIdle(truck); return; }
+      }
+      // Home: leftover cargo back into storage.
+      const room = Math.max(0, capacityOf(ctx, home) - total(home.ammo));
+      let left = Math.floor(room);
+      const back: Record<string, number> = {};
+      for (const [t, k] of Object.entries(truck.ammo)) {
+        const n = Math.min(left, Math.floor(k));
+        if (n > 0) { back[t] = n; left -= n; }
+      }
+      transfer(truck.ammo, home.ammo, back);
+      goIdle(truck);
+      truck.repathAt = ctx.state.time; // look for work right away
+      return;
+    }
+    default: {
+      // idle (or freshly spawned)
+      if (truck.state !== 'idle') goIdle(truck);
+      if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
+      truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
+      if (dispatchConsumer(ctx, truck, claimed, true)) return;
+      if (dispatchDepot(ctx, truck, claimed)) return;
+      const home = alive(ctx, truck.homeId);
+      if (home && !atHome(ctx, truck, home)) startReturn(ctx, truck);
+    }
+  }
+}
+
+function startUnload(ctx: SimContext, truck: Entity): void {
+  truck.state = 'unloading';
+  truck.repathAt = ctx.state.time + UNLOAD_TIME;
+  delete truck.path;
+  truck.pathIndex = 0;
+}
+
+function startReturn(ctx: SimContext, truck: Entity): void {
+  truck.deliverToId = null;
+  const home = alive(ctx, truck.homeId);
+  if (!home) { goIdle(truck); return; }
+  truck.state = 'returning';
+  truck.goalId = home.id;
+  if (atHome(ctx, truck, home)) { truck.path = []; truck.pathIndex = 0; return; }
+  const route = routeHome(ctx, truck, home);
+  if (route) setPath(ctx, truck, route);
+  else delete truck.path;
+}
+
+/** Sources a truck may load from: its home factory when standing at it, plus depots of its side. */
+function sources(ctx: SimContext, truck: Entity): Entity[] {
+  const out: Entity[] = [];
+  const home = alive(ctx, truck.homeId);
+  if (home && home.buildRemaining <= 0 && atHome(ctx, truck, home)) out.push(home);
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side === truck.side && e.buildRemaining <= 0 && e.hp > 0 && buildingKind(ctx, e) === 'depot' &&
+        total(e.ammo) >= 1) out.push(e);
+  }
+  return out;
+}
+
+/**
+ * Finds the nearest consumer the truck can reach and supply, and sends the truck there
+ * (via a depot to load if that is the chosen source). `allowLoad` = may load from sources;
+ * otherwise only the cargo already on board is considered.
+ */
+function dispatchConsumer(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, allowLoad: boolean): boolean {
+  const cands: { e: Entity; d: number }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || claimed.has(e.id) || !isConsumer(ctx, e)) continue;
+    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
+  }
+  if (!cands.length) return false;
+  cands.sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+  const srcs = allowLoad ? sources(ctx, truck) : [];
+  const cargoRoom = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
+
+  for (const { e: c } of cands) {
+    const lists = needLists(ctx, c);
+    const onBoard = compatible(truck.ammo, lists);
+    // Source candidates with compatible stock, closest to the consumer first.
+    let src: Entity | null = null;
+    if (cargoRoom > 0) {
+      let bd = Infinity;
+      for (const s of srcs) {
+        if (compatible(s.ammo, lists) <= 0) continue;
+        const d = Math.hypot(s.x - c.x, s.y - c.y);
+        if (d < bd - EPS) { bd = d; src = s; }
+      }
+    }
+    if (!src && onBoard <= 0) continue;
+    if (allowLoad) {
+      const avail = onBoard + (src ? Math.min(cargoRoom, compatible(src.ammo, lists)) : 0);
+      if (avail < Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), freeSpace(ctx, c)) - EPS) continue;
+    }
+    const route = routeTo(ctx, truck, c);
+    if (!route) continue;
+
+    truck.deliverToId = c.id;
+    claimed.add(c.id);
+    const atSrc = src !== null && (src.id === truck.homeId || near(truck, src));
+    if (src && atSrc) {
+      transfer(src.ammo, truck.ammo, allocate(src.ammo, lists, cargoRoom));
+    } else if (src && onBoard <= 0) {
+      const toSrc = routeTo(ctx, truck, src);
+      if (toSrc) {
+        truck.state = 'loading';
+        truck.goalId = src.id;
+        setPath(ctx, truck, toSrc);
+        return true;
+      }
+      // Can't reach the depot and nothing on board: try the next consumer.
+      claimed.delete(c.id);
+      truck.deliverToId = null;
+      continue;
+    }
+    truck.state = 'delivering';
+    truck.goalId = c.id;
+    truck.repathAt = ctx.state.time + CHASE_REPATH;
+    setPath(ctx, truck, route);
+    return true;
+  }
+  return false;
+}
+
+/** Surplus push: a nearly full home factory sends a load to an emptier depot. */
+function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>): boolean {
+  const home = alive(ctx, truck.homeId);
+  if (!home || home.buildRemaining > 0 || !atHome(ctx, truck, home)) return false;
+  const cap = capacityOf(ctx, home);
+  if (cap <= 0 || total(home.ammo) <= DEPOT_PUSH_FACTORY_FILL * cap + EPS) return false;
+  const depots: { e: Entity; d: number }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || e.buildRemaining > 0 || claimed.has(e.id) || buildingKind(ctx, e) !== 'depot') continue;
+    const dc = capacityOf(ctx, e);
+    if (dc <= 0 || total(e.ammo) >= DEPOT_PUSH_DEPOT_FILL * dc - EPS) continue;
+    depots.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
+  }
+  depots.sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+  for (const { e: depot } of depots) {
+    const route = routeTo(ctx, truck, depot);
+    if (!route) continue;
+    const room = Math.min(
+      Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS),
+      freeSpace(ctx, depot),
+    );
+    // Take the most plentiful types first (ties: id order).
+    const types = Object.keys(home.ammo).sort((a, b) => home.ammo[b] - home.ammo[a] || (a < b ? -1 : 1));
+    const amounts: Record<string, number> = {};
+    let left = room;
+    for (const t of types) {
+      const n = Math.min(left, Math.floor(home.ammo[t]));
+      if (n > 0) { amounts[t] = n; left -= n; }
+    }
+    if (transfer(home.ammo, truck.ammo, amounts) <= 0) return false;
+    truck.deliverToId = depot.id;
+    claimed.add(depot.id);
+    truck.state = 'delivering';
+    truck.goalId = depot.id;
+    setPath(ctx, truck, route);
+    return true;
+  }
+  return false;
+}

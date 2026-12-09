@@ -87,7 +87,7 @@ export function placeStructure(ctx: SimContext, side: Side, defId: string, x: nu
   if (b?.kind === 'factory') {
     e.producing = b.produces[0] ?? null;
     e.productionProgress = 0;
-    e.trucks = [];
+    // e.trucks stays undefined until logistics spawns the initial trucks (on completion).
     e.truckRebuild = 0;
   }
   ctx.state.entities[e.id] = e;

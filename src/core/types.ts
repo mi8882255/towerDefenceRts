@@ -71,6 +71,16 @@ export interface Entity {
   trucks?: EntityId[];
   /** seconds until next truck is rebuilt */
   truckRebuild?: number;
+
+  // ---- serialisable bookkeeping (must live here, not in module-level WeakMaps, so saves are exact)
+  /** weapon indices that already emitted 'outOfAmmo' since their last shot */
+  outOfAmmoReported?: number[];
+  /** grid.version the current path was computed for */
+  pathVersion?: number;
+  /** entity id the unit is navigating to */
+  goalId?: EntityId | null;
+  /** state.time after which an unreachable path may be retried */
+  repathAt?: number;
 }
 
 export interface Projectile {
@@ -87,6 +97,8 @@ export interface Projectile {
   hit: boolean;
   targetId: EntityId | null;
   damage: number;
+  /** layer of the original target, used for splash after the target is gone */
+  layer: Layer;
 }
 
 export interface Research {
@@ -115,6 +127,8 @@ export interface GameState {
   /** per wave index: how many units of each group already spawned */
   waveProgress: { spawned: number[] }[];
   outcome: Outcome;
+  /** Grid.version at save time, so units' pathVersion stays meaningful after load */
+  gridVersion?: number;
 }
 
 // ---------------------------------------------------------------- commands (UI -> sim)

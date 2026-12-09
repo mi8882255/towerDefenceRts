@@ -380,7 +380,7 @@ export class MockSim implements SimLike {
         const tx = best.x + (hit ? 0 : (this.rng() - 0.5) * 2), ty = best.y + (hit ? 0 : (this.rng() - 0.5) * 2);
         const dmg = ammo.damage * wd.damageMul;
         if (wd.projectileSpeed > 0) {
-          st.projectiles.push({ id: this.projId++, side: e.side, ammoTypeId: ammoType, weaponId: wd.id, sourceId: e.id, x: e.x, y: e.y, tx, ty, speed: wd.projectileSpeed, hit, targetId: best.id, damage: dmg });
+          st.projectiles.push({ id: this.projId++, side: e.side, ammoTypeId: ammoType, weaponId: wd.id, sourceId: e.id, x: e.x, y: e.y, tx, ty, speed: wd.projectileSpeed, hit, targetId: best.id, damage: dmg, layer: best.layer });
         } else {
           events.push({ type: 'shot', sourceId: e.id, weaponId: wd.id, x: e.x, y: e.y, tx, ty, hit });
           if (hit) this.damage(best, dmg, events);
