@@ -4,7 +4,7 @@
  */
 import type { Side, WorldInput } from '../core/schema';
 import { Camera } from '../render/camera';
-import { SIDE_COLOR } from '../render/renderer';
+import { SIDE_COLOR, drawDepositTile } from '../render/renderer';
 import type { EditorStore } from './store';
 import { parsePath } from './json-schema';
 import { t as tr, tOr } from '../i18n';
@@ -652,8 +652,9 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
   let cacheT = 8;
   function syncCache(m: RawMap): void {
     const ts = terrains();
-    const key = `${m.width}x${m.height}|${ts.map((t) => t.char + t.color).join(',')}`;
+    const key = `${m.width}x${m.height}|${ts.map((t) => t.char + t.color + (t.resource ? '$' : '')).join(',')}`;
     const colors = new Map(ts.map((t) => [t.char, t.color]));
+    const deposits = new Set(ts.filter((t) => t.resource).map((t) => t.char));
     let full = false;
     if (!cache || key !== cacheKey) {
       cacheT = Math.max(2, Math.min(16, Math.floor(4096 / Math.max(m.width, m.height, 1))));
@@ -674,6 +675,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
         g.fillStyle = ch === undefined ? '#000' : colors.get(ch) ?? '#ff00ff';
         g.fillRect(x * T, y * T, T, T);
         if (((x * 73856093) ^ (y * 19349663)) >>> 9 & 1) { g.fillStyle = 'rgba(255,255,255,0.025)'; g.fillRect(x * T, y * T, T, T); }
+        if (ch !== undefined && deposits.has(ch)) drawDepositTile(g, x * T, y * T, T);
       }
     }
     cacheRows = m.rows.slice(0, m.height);

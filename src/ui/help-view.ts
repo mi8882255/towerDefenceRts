@@ -78,6 +78,15 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
     if (u.stealth > 0) rows.push([t('help.stealth'), pct(u.stealth)]);
     if (u.cargo > 0) rows.push([t('help.cargo'), num(u.cargo)]);
     if (u.fuel) rows.push([t('help.fuel'), t('help.fuelVal', { cap: num(u.fuel.capacity), use: num(u.fuel.use) }) + (u.fuel.ammoName ? ` (${u.fuel.ammoName})` : '')]);
+    if (u.fuelPerShot) rows.push([t('help.fuelPerShot'), num(u.fuelPerShot)]);
+    if (u.abilities.length) {
+      rows.push([t('help.abilities'), u.abilities.map((a) => {
+        const how = a.innate ? t('help.abilityInnate')
+          : t('help.abilityResearch', { list: a.grantedBy.map((g) => (g.researched ? `${g.name} ✓` : g.name)).join(', ') });
+        return `${t(`help.ability.${a.id}`)} (${how})`;
+      }).join('; ')]);
+    }
+    if (u.canGuard) rows.push([t('help.guards'), t('help.canGuard')]);
     if (u.bounty > 0) rows.push([t('help.bounty'), `${num(u.bounty)}$`]);
     if (u.retreat) {
       const r: string[] = [];
@@ -92,6 +101,10 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
     rows.push([t('help.buildTime'), `${num(s.buildTime)} ${t('unit.s')}`]);
     if (s.materials > 0) rows.push([t('help.materials'), num(s.materials)]);
   }
+  const b0 = card.building;
+  if (b0 && b0.income > 0) rows.push([t('help.income'), t('str.incomeVal', { v: num(b0.income) })]);
+  if (b0?.needsResource) rows.push([t('help.needsResource'), t('help.needsResourceVal')]);
+  if (s?.maxGuards !== undefined && s.maxGuards > 0) rows.push([t('help.guards'), t('help.guardsVal', { n: s.maxGuards })]);
   const b = card.building;
   if (b) {
     rows.push([t('help.footprint'), `${b.w}×${b.h}`]);

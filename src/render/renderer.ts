@@ -5,6 +5,7 @@
 import type { BuildingDef, Side, TowerDef, UnitDef, World } from '../core/schema';
 import type { DefIndex, Entity, GameState, Grid } from '../core/types';
 import type { Camera } from './camera';
+import { entityAbilities, makeStatContext } from '../core/stats';
 
 export interface EntitySnapshot {
   x: number;
@@ -39,6 +40,24 @@ export interface BuildGhost {
   w: number;
   h: number;
   valid: boolean;
+  /** phase 9c: why it cannot be placed (shown under the ghost), e.g. "must be placed on a deposit" */
+  hint?: string;
+  /** phase 9c: the def needs a resource deposit — outline deposit tiles */
+  deposits?: boolean;
+}
+
+/** Phase 9c: preview of an order being placed (entrench / ambush spot, guard target). */
+export interface OrderPreview {
+  kind: 'entrench' | 'ambush' | 'guard';
+  /** cursor, world tiles */
+  x: number;
+  y: number;
+  /** units that will take the order */
+  ids: number[];
+  /** rules.orders.entrenchRadius (entrench / ambush) */
+  radius: number;
+  /** guard: valid own structure under the cursor */
+  targetId: number | null;
 }
 
 export interface RenderOptions {
@@ -53,6 +72,12 @@ export interface RenderOptions {
   hoverId: number | null;
   /** side whose build zones are highlighted (default 'player'); null = spectator (all zones faint) */
   localSide?: Side | null;
+  /** phase 9c: multi-selection (own units); selectedId stays the single selection */
+  selectedIds?: readonly number[];
+  /** phase 9c: box selection being dragged, screen px */
+  selectBox?: { x0: number; y0: number; x1: number; y1: number } | null;
+  /** phase 9c: order placement preview */
+  orderPreview?: OrderPreview | null;
 }
 
 export interface RenderSource {
@@ -64,7 +89,33 @@ export interface RenderSource {
 
 export const SIDE_COLOR: Record<Side, string> = { player: '#4f9bff', enemy: '#ff5a4f' };
 const SIDE_TINT: Record<Side, string> = { player: 'rgba(79,155,255,0.28)', enemy: 'rgba(255,90,79,0.28)' };
-const KIND_LABEL: Record<string, string> = { hq: 'HQ', factory: 'F', depot: 'D', barracks: 'B', airfield: 'A', lab: 'L' };
+const KIND_LABEL: Record<string, string> = { hq: 'HQ', factory: 'F', depot: 'D', barracks: 'B', airfield: 'A', lab: 'L', extractor: '$' };
+
+/**
+ * Resource deposit mark on a terrain tile (phase 9c): gold diamonds over the tile colour, drawn into
+ * terrain caches (game renderer and map editor). (x, y) = tile top-left in px, T = tile size in px.
+ */
+export function drawDepositTile(g: CanvasRenderingContext2D, x: number, y: number, T: number): void {
+  g.fillStyle = 'rgba(255,214,90,0.16)';
+  g.fillRect(x, y, T, T);
+  if (T < 4) return;
+  const d = T * 0.16;
+  const pts: [number, number][] = [[0.3, 0.32], [0.7, 0.45], [0.42, 0.72]];
+  g.fillStyle = '#f2c94c';
+  g.strokeStyle = 'rgba(80,55,0,0.7)';
+  g.lineWidth = Math.max(0.5, T / 24);
+  for (const [px, py] of pts) {
+    const cx = x + px * T, cy = y + py * T;
+    g.beginPath();
+    g.moveTo(cx, cy - d);
+    g.lineTo(cx + d * 0.75, cy);
+    g.lineTo(cx, cy + d);
+    g.lineTo(cx - d * 0.75, cy);
+    g.closePath();
+    g.fill();
+    g.stroke();
+  }
+}
 
 type AnyDef = TowerDef | UnitDef | BuildingDef;
 
@@ -137,17 +188,30 @@ export class Renderer {
 
     const selected = opt.selectedId != null ? state.entities[opt.selectedId] : undefined;
     if (selected) this.drawSelectionUnder(src, cam, selected, pos(selected), opt.now);
+    const multi = (opt.selectedIds ?? []).length > 1 ? opt.selectedIds! : [];
+    for (const id of multi) {
+      const e = state.entities[id];
+      if (e) this.drawSelectionRing(defs, cam, e, pos(e), opt.now);
+    }
+    this.drawGuardLinks(src, cam, opt, pos);
 
     for (const e of ents) if (e.kind !== 'unit') this.drawStructure(defs, cam, e, pos(e), opt);
-    for (const e of ents) if (e.kind === 'unit' && e.layer === 'ground') this.drawUnit(defs, cam, e, pos(e));
+    const ctxStat = makeStatContext(world, defs, src.grid, state);
+    const localSide = opt.localSide === undefined ? 'player' : opt.localSide;
+    const camo = (e: Entity) => e.order?.type === 'ambush' && e.order.dug && !((e.revealed ?? 0) > 0) &&
+      (localSide === null || e.side === localSide) && entityAbilities(ctxStat, e).includes('camouflage');
+    for (const e of ents) if (e.kind === 'unit' && e.layer === 'ground') this.drawUnit(defs, cam, e, pos(e), camo(e));
     this.drawProjectiles(src, cam, opt);
-    for (const e of ents) if (e.kind === 'unit' && e.layer === 'air') this.drawUnit(defs, cam, e, pos(e));
+    for (const e of ents) if (e.kind === 'unit' && e.layer === 'air') this.drawUnit(defs, cam, e, pos(e), false);
+    for (const e of ents) if (e.kind === 'unit' && (localSide === null || e.side === localSide)) this.drawOrderMarks(cam, e, pos(e), defs, opt.now, world.rules.orders.digInTime);
 
     // overlays (bars) on top of all bodies
     for (const e of ents) this.drawBars(src, cam, e, pos(e), opt.now, e.id === opt.selectedId || e.id === opt.hoverId);
 
     if (world.rules.squads.enabled) this.drawRally(src, cam, opt.localSide === undefined ? 'player' : opt.localSide, opt.now);
-    if (opt.ghost) this.drawGhost(defs, cam, opt.ghost);
+    if (opt.ghost) this.drawGhost(src, cam, opt.ghost);
+    if (opt.orderPreview) this.drawOrderPreview(src, cam, opt.orderPreview, pos);
+    if (opt.selectBox) this.drawSelectBox(opt.selectBox);
     ctx.restore();
   }
 
@@ -155,7 +219,7 @@ export class Renderer {
 
   private drawTerrain(src: RenderSource, cam: Camera): void {
     const { grid, defs } = src;
-    const key = `${grid.width}x${grid.height}:${defs.terrainTypes.map((t) => t.color).join(',')}`;
+    const key = `${grid.width}x${grid.height}:${defs.terrainTypes.map((t) => t.color + (t.resource ? '$' : '')).join(',')}:${grid.terrain.length}`;
     if (!this.terrainCache || this.terrainCacheKey !== key) {
       this.buildTerrainCache(grid, defs);
       this.terrainCacheKey = key;
@@ -212,6 +276,7 @@ export class Renderer {
           g.fillStyle = (h >>> 9) & 1 ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.03)';
           g.fillRect(x * T, y * T, T, T);
         }
+        if (t.resource) drawDepositTile(g, x * T, y * T, T);
       }
     }
     // road edges & centre dashes
@@ -351,13 +416,27 @@ export class Renderer {
       ctx.textBaseline = 'middle';
       ctx.fillText(label, tl.x + w / 2, tl.y + h / 2);
       ctx.textBaseline = 'alphabetic';
-      if (b?.kind === 'factory' && e.producing) {
-        const ammo = defs.ammoTypes.get(e.producing);
-        ctx.fillStyle = ammo?.color ?? '#fc0';
+      if (b?.kind === 'factory' && b.produces.length) {
         const r = Math.max(2, s * 0.14);
-        ctx.beginPath();
-        ctx.arc(tl.x + w - inset - r * 1.8, tl.y + inset + r * 1.8, r, 0, Math.PI * 2);
-        ctx.fill();
+        const cx = tl.x + w - inset - r * 1.8, cy = tl.y + inset + r * 1.8;
+        if (e.producing) {
+          // pinned: dot of the ammo colour
+          ctx.fillStyle = defs.ammoTypes.get(e.producing)?.color ?? '#fc0';
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // auto (phase 9a default): pie of every produced type
+          const n = b.produces.length;
+          b.produces.forEach((a, i) => {
+            ctx.fillStyle = defs.ammoTypes.get(a)?.color ?? '#fc0';
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.arc(cx, cy, r, -Math.PI / 2 + (i / n) * Math.PI * 2, -Math.PI / 2 + ((i + 1) / n) * Math.PI * 2);
+            ctx.closePath();
+            ctx.fill();
+          });
+        }
       }
     }
     // turrets
@@ -412,8 +491,10 @@ export class Renderer {
     void opt;
   }
 
-  private drawUnit(defs: DefIndex, cam: Camera, e: Entity, pp: EntitySnapshot): void {
+  private drawUnit(defs: DefIndex, cam: Camera, e: Entity, pp: EntitySnapshot, camouflaged: boolean): void {
     const ctx = this.ctx;
+    ctx.save();
+    if (camouflaged) ctx.globalAlpha = 0.42;
     const s = cam.scale;
     const def = defs.units.get(e.defId);
     const r = Math.max(3, (def?.radius ?? 0.3) * s);
@@ -460,7 +541,7 @@ export class Renderer {
       ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      if (e.state === 'entrenched') {
+      if (e.state === 'entrenched' && !e.order) {
         ctx.strokeStyle = '#c9b27a';
         ctx.lineWidth = Math.max(1, s * 0.06);
         ctx.beginPath();
@@ -486,6 +567,7 @@ export class Renderer {
         ctx.stroke();
       });
     }
+    ctx.restore();
   }
 
   private triangle(x: number, y: number, r: number, ang: number): void {
@@ -646,9 +728,11 @@ export class Renderer {
     }
   }
 
-  private drawGhost(defs: DefIndex, cam: Camera, g: BuildGhost): void {
+  private drawGhost(src: RenderSource, cam: Camera, g: BuildGhost): void {
     const ctx = this.ctx;
+    const defs = src.defs;
     const s = cam.scale;
+    if (g.deposits) this.outlineDeposits(src, cam);
     const tl = cam.worldToScreen(g.x, g.y);
     ctx.fillStyle = g.valid ? 'rgba(80,220,120,0.35)' : 'rgba(240,70,60,0.35)';
     ctx.strokeStyle = g.valid ? '#5fe08a' : '#ff5a4f';
@@ -657,5 +741,218 @@ export class Renderer {
     ctx.strokeRect(tl.x + 1, tl.y + 1, g.w * s - 2, g.h * s - 2);
     const def = defs.towers.get(g.defId) ?? defs.buildings.get(g.defId);
     if (def) this.drawRanges(defs, def, tl.x + (g.w * s) / 2, tl.y + (g.h * s) / 2, s);
+    if (g.hint) this.label(g.hint, tl.x + (g.w * s) / 2, tl.y + g.h * s + 6, '#ffcf8a');
+  }
+
+  /** Text with a dark backdrop, centred at x, top at y. */
+  private label(text: string, x: number, y: number, color: string): void {
+    const ctx = this.ctx;
+    ctx.font = '12px system-ui, sans-serif';
+    const w = ctx.measureText(text).width + 10;
+    ctx.fillStyle = 'rgba(10,12,16,0.85)';
+    ctx.fillRect(x - w / 2, y, w, 18);
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 9);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  /** Build preview of a needsResource building: outline every visible deposit tile. */
+  private outlineDeposits(src: RenderSource, cam: Camera): void {
+    const { grid, defs } = src;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    const v = cam.visibleTiles();
+    ctx.strokeStyle = 'rgba(242,201,76,0.9)';
+    ctx.lineWidth = 1.5;
+    for (let y = Math.max(0, v.y0); y < Math.min(grid.height, v.y1 + 1); y++) {
+      for (let x = Math.max(0, v.x0); x < Math.min(grid.width, v.x1 + 1); x++) {
+        if (!defs.terrainTypes[grid.terrain[y * grid.width + x]]?.resource) continue;
+        const p = cam.worldToScreen(x, y);
+        ctx.strokeRect(p.x + 1, p.y + 1, s - 2, s - 2);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ phase 9c: multi-selection, orders
+
+  private drawSelectionRing(defs: DefIndex, cam: Camera, e: Entity, pp: EntitySnapshot, now: number): void {
+    if (e.kind !== 'unit') return;
+    const ctx = this.ctx;
+    const p = cam.worldToScreen(pp.x, pp.y);
+    const r = Math.max(3, (defs.units.get(e.defId)?.radius ?? 0.3) * cam.scale) + 4;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.lineDashOffset = -now * 12;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  /** Small markers of a unit's order: dig-in progress / dug-in sandbags, ambush, guard, speed limit. */
+  private drawOrderMarks(cam: Camera, e: Entity, pp: EntitySnapshot, defs: DefIndex, now: number, digInTime: number): void {
+    const o = e.order;
+    if (!o && e.guardOf === undefined && e.speedLimit === undefined) return;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    const p = cam.worldToScreen(pp.x, pp.y);
+    const r = Math.max(3, (defs.units.get(e.defId)?.radius ?? 0.3) * s);
+    if (o) {
+      if (o.dug) {
+        // sandbags: thick broken ring
+        ctx.strokeStyle = '#b89a5a';
+        ctx.lineWidth = Math.max(2, s * 0.1);
+        ctx.setLineDash([Math.max(3, r * 0.5), Math.max(2, r * 0.25)]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r * 1.55, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (e.state === 'idle') {
+        // digging: progress arc
+        const k = digInTime > 0 ? 1 - Math.min(1, o.digLeft / digInTime) : 1;
+        ctx.strokeStyle = '#c9b27a';
+        ctx.lineWidth = Math.max(1.5, s * 0.07);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r * 1.55, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.1, k));
+        ctx.stroke();
+      }
+    }
+    const badges: { text: string; color: string }[] = [];
+    if (o?.type === 'ambush') badges.push(o.sprung ? { text: '!', color: Math.sin(now * 8) > 0 ? '#ff5a4f' : '#b0302a' } : { text: 'A', color: '#e6a23c' });
+    if (e.guardOf !== undefined) badges.push({ text: 'G', color: '#5fd35f' });
+    if (e.speedLimit !== undefined) badges.push({ text: '»', color: '#8ab4ff' });
+    if (!badges.length || s < 10) return;
+    const br = Math.max(4, Math.min(7, s * 0.22));
+    let x = p.x + r + br * 0.6;
+    const y = p.y + r * 0.6;
+    ctx.font = `bold ${Math.round(br * 1.3)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const b of badges) {
+      ctx.fillStyle = 'rgba(10,12,16,0.85)';
+      ctx.beginPath();
+      ctx.arc(x, y, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = b.color;
+      ctx.fillText(b.text, x, y + 0.5);
+      x += br * 2.1;
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  /** Dashed lines from selected guards to their structure, and from a selected structure to its guards. */
+  private drawGuardLinks(src: RenderSource, cam: Camera, opt: RenderOptions, pos: (e: Entity) => EntitySnapshot): void {
+    const { state, defs } = src;
+    const ids = opt.selectedIds && opt.selectedIds.length ? opt.selectedIds : opt.selectedId != null ? [opt.selectedId] : [];
+    if (!ids.length) return;
+    const ctx = this.ctx;
+    const line = (u: Entity, sId: number) => {
+      const st = state.entities[sId];
+      if (!st) return;
+      const a = pos(u);
+      const fp = footprint(defs, st);
+      const p = cam.worldToScreen(a.x, a.y);
+      const q = cam.worldToScreen(fp.x + fp.w / 2, fp.y + fp.h / 2);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.stroke();
+    };
+    ctx.strokeStyle = 'rgba(95,211,95,0.7)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([5, 4]);
+    for (const id of ids) {
+      const e = state.entities[id];
+      if (!e) continue;
+      if (e.kind === 'unit' && e.guardOf !== undefined) line(e, e.guardOf);
+      else if (e.kind !== 'unit') {
+        for (const k in state.entities) {
+          const u = state.entities[k];
+          if (u.kind === 'unit' && u.guardOf === e.id) line(u, e.id);
+        }
+      }
+    }
+    ctx.setLineDash([]);
+  }
+
+  private drawOrderPreview(src: RenderSource, cam: Camera, pv: OrderPreview, pos: (e: Entity) => EntitySnapshot): void {
+    const ctx = this.ctx;
+    const s = cam.scale;
+    const { state, defs } = src;
+    const cur = cam.worldToScreen(pv.x, pv.y);
+    if (pv.kind === 'guard') {
+      const st = pv.targetId != null ? state.entities[pv.targetId] : undefined;
+      if (st) {
+        const fp = footprint(defs, st);
+        const tl = cam.worldToScreen(fp.x, fp.y);
+        ctx.strokeStyle = '#5fd35f';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(tl.x - 3, tl.y - 3, fp.w * s + 6, fp.h * s + 6);
+      }
+      ctx.strokeStyle = st ? 'rgba(95,211,95,0.6)' : 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      for (const id of pv.ids) {
+        const e = state.entities[id];
+        if (!e) continue;
+        const p = cam.worldToScreen(pos(e).x, pos(e).y);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(cur.x, cur.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      return;
+    }
+    const color = pv.kind === 'ambush' ? '230,162,60' : '201,178,122';
+    for (const id of pv.ids) {
+      const e = state.entities[id];
+      if (!e) continue;
+      const a = pos(e);
+      const p = cam.worldToScreen(a.x, a.y);
+      // allowed radius
+      ctx.fillStyle = `rgba(${color},0.07)`;
+      ctx.strokeStyle = `rgba(${color},0.6)`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pv.radius * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // where it will actually dig in (clamped like the core)
+      const dx = pv.x - a.x, dy = pv.y - a.y, d = Math.hypot(dx, dy);
+      const k = d > pv.radius && d > 0 ? pv.radius / d : 1;
+      const q = cam.worldToScreen(a.x + dx * k, a.y + dy * k);
+      ctx.strokeStyle = `rgba(${color},0.9)`;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.stroke();
+      const m = Math.max(3, s * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(q.x - m, q.y - m); ctx.lineTo(q.x + m, q.y + m);
+      ctx.moveTo(q.x + m, q.y - m); ctx.lineTo(q.x - m, q.y + m);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cur.x, cur.y, Math.max(4, s * 0.25), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  private drawSelectBox(b: { x0: number; y0: number; x1: number; y1: number }): void {
+    const ctx = this.ctx;
+    const x = Math.min(b.x0, b.x1), y = Math.min(b.y0, b.y1);
+    const w = Math.abs(b.x1 - b.x0), h = Math.abs(b.y1 - b.y0);
+    ctx.fillStyle = 'rgba(120,180,255,0.12)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(150,200,255,0.9)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w, h);
   }
 }

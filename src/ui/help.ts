@@ -3,7 +3,7 @@
  * generated from the world data with the viewing side's research applied (core/stats.ts on a
  * probe entity, like src/ai/view.ts). No DOM — rendered by help-view.ts, unit-tested directly.
  */
-import type { BuildingKind, Layer, Movement, Side, UnitBehavior, World } from '../core/schema';
+import type { BuildingKind, Layer, Movement, Side, UnitAbility, UnitBehavior, World } from '../core/schema';
 import type { DefIndex, Entity, EntityKind, GameState, SimContext } from '../core/types';
 import {
   entityStat, entityWeapons, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
@@ -89,12 +89,20 @@ export interface HelpCard {
     retreat?: { ammo: number | null; fuel: number | null; hp: number | null };
     /** launch building (requiresBuilding) */
     launchFrom?: { id: string; name: string };
+    /** phase 9: orders it can take — innate (def.abilities) and/or granted by global research (grantAbility) */
+    abilities: { id: UnitAbility; innate: boolean; grantedBy: { id: string; name: string; researched: boolean }[] }[];
+    /** phase 9: fuel burned per shot (rules.fuel on, > 0) */
+    fuelPerShot?: number;
+    /** rules.guards on and a fighter: can be requested as / ordered to be a guard */
+    canGuard: boolean;
   };
   structure?: {
     buildTime: number;
     materials: number;
     /** local upgrades */
     upgrades: { id: string; name: string; cost: number }[];
+    /** phase 9b+: rules.guards on — at most this many guards can be requested / ordered */
+    maxGuards?: number;
   };
   building?: {
     kind: BuildingKind;
@@ -108,6 +116,10 @@ export interface HelpCard {
     rearmRate: number;
     /** units that are launched from this building (their requiresBuilding) */
     launches: { id: string; name: string }[];
+    /** phase 9: money per second while completed */
+    income: number;
+    /** phase 9: must cover a resource deposit tile */
+    needsResource: boolean;
   };
 }
 
@@ -247,7 +259,10 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
       movement: unitDef.movement, layer, behavior: unitDef.behavior,
       speed: st('speed'), evasion: st('evasion'), stealth: st('stealth'),
       bounty: unitDef.bounty, cargo: st('cargo'),
+      abilities: unitAbilities(c, defId, researched, lang),
+      canGuard: rules.guards.enabled && fighter,
     };
+    if (rules.fuel.enabled && unitDef.fuelPerShot > 0 && fighter) card.unit.fuelPerShot = unitDef.fuelPerShot;
     if (rules.fuel.enabled && unitDef.fuel > 0 && fighter) {
       card.unit.fuel = { capacity: unitDef.fuel, use: unitDef.fuelUse, ammoName: rules.fuel.ammoType ? ammoName(rules.fuel.ammoType) : '' };
     }
@@ -270,6 +285,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
         return u ? [{ id: uid, name: locName(u, lang), cost: u.cost }] : [];
       }),
     };
+    if (rules.guards.enabled) card.structure.maxGuards = rules.guards.maxPerStructure;
   }
   if (bDef) {
     card.building = {
@@ -281,9 +297,30 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
         ? { id: bDef.engineerUnit, name: anyName(bDef.engineerUnit), count: bDef.engineerCount } : undefined,
       rearmRate: bDef.kind === 'factory' || bDef.kind === 'depot' || (bDef.kind === 'airfield' && bDef.storage > 0) ? bDef.rearmRate : 0,
       launches: world.units.filter((u) => u.requiresBuilding === defId).map((u) => ({ id: u.id, name: locName(u, lang) })),
+      income: bDef.income,
+      needsResource: bDef.needsResource,
     };
   }
   return card;
+}
+
+const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage'];
+
+/** Abilities a unit def has innately or can get from global research (grantAbility with matching appliesTo). */
+function unitAbilities(c: HelpContext, defId: string, researched: string[], lang: Lang): NonNullable<HelpCard['unit']>['abilities'] {
+  const def = c.defs.units.get(defId);
+  if (!def) return [];
+  const out: NonNullable<HelpCard['unit']>['abilities'] = [];
+  for (const id of ABILITIES) {
+    const innate = def.abilities.includes(id);
+    const grantedBy = c.world.upgrades
+      .filter((u) => u.scope === 'global' && (u.appliesTo.kind === 'unit' || u.appliesTo.kind === 'any') &&
+        (!u.appliesTo.ids.length || u.appliesTo.ids.includes(defId)) &&
+        u.effects.some((f) => f.type === 'grantAbility' && f.ability === id))
+      .map((u) => ({ id: u.id, name: locName(u, lang), researched: researched.includes(u.id) }));
+    if (innate || grantedBy.length) out.push({ id, innate, grantedBy });
+  }
+  return out;
 }
 
 export interface EncyclopediaGroup {

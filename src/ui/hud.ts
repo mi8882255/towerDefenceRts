@@ -11,6 +11,13 @@ import type { SimLike } from './sim-factory';
 import { ChatPanel } from './chat';
 import { locDesc, locName, t, tOr } from '../i18n';
 import { langSwitcher } from './lang-switch';
+import { bar, btn, h } from './dom';
+import type { AmbushDraft, OrderPick } from './orders';
+import { repairStatus } from './orders';
+import {
+  groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
+  structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
+} from './hud-orders';
 
 export interface HudCallbacks {
   getBuild(): string | null;
@@ -29,6 +36,11 @@ export interface HudCallbacks {
   /** rally point placement mode (next map click sets the rally point) */
   getRallyPick(): boolean;
   setRallyPick(on: boolean): void;
+  /** phase 9c: replace the selection (own units from the group panel, guards list) */
+  selectMany(ids: number[]): void;
+  /** phase 9c: map-click mode of the orders panel (entrench / ambush spot, guard target) */
+  getOrderPick(): OrderPick | null;
+  setOrderPick(p: OrderPick | null): void;
 }
 
 export interface HudOptions {
@@ -92,30 +104,6 @@ export function stateLabel(e: Entity): string {
   return base;
 }
 
-function h<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: { class?: string; text?: string; title?: string; style?: string } = {},
-  ...children: (Node | string | null | undefined | false)[]
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  if (props.class) el.className = props.class;
-  if (props.text !== undefined) el.textContent = props.text;
-  if (props.title) el.title = props.title;
-  if (props.style) el.setAttribute('style', props.style);
-  for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c);
-  return el;
-}
-
-function btn(label: string, onClick: () => void, opts: { class?: string; disabled?: boolean; title?: string } = {}): HTMLButtonElement {
-  const b = h('button', { class: opts.class, text: label, title: opts.title });
-  b.disabled = !!opts.disabled;
-  b.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    onClick();
-  });
-  return b;
-}
-
 export function fmtTime(t: number): string {
   const m = Math.floor(t / 60);
   const s = Math.floor(t % 60);
@@ -126,14 +114,10 @@ function money(n: number): string {
   return `$${Math.floor(n)}`;
 }
 
-function bar(k: number, color: string, extraClass = ''): HTMLElement {
-  const outer = h('div', { class: `bar ${extraClass}` });
-  outer.append(h('div', { class: 'bar-fill', style: `width:${Math.round(Math.max(0, Math.min(1, k)) * 100)}%;background:${color}` }));
-  return outer;
-}
-
 /** event feedback in the chat: at most one line per kind per this many game seconds */
 const FEEDBACK_COOLDOWN = 8;
+/** "repairs paused: no money" at most this often, game seconds */
+const REPAIR_FEEDBACK_COOLDOWN = 30;
 
 // ------------------------------------------------------------------ HUD
 
@@ -152,8 +136,18 @@ export class Hud {
   private helpEl: HTMLElement;
   /** enemy AI chat (bottom-left, under the selection panel) */
   readonly chat: ChatPanel;
-  private keys = { build: '', research: '', units: '', sel: '', outcome: '' };
+  private keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '' };
   private spawnChoice = '';
+  /** selection panel: info part (rebuilt often) and controls part (rebuilt only when its key changes) */
+  private selInfo: HTMLElement;
+  private selCtrl: HTMLElement;
+  /** ambush trigger being edited in the orders panel */
+  private draft: AmbushDraft = { open: false, armorClasses: [], unitIds: [], minCount: 1 };
+  private ordersUi: OrdersUi;
+  /** own structures whose repair is paused for lack of money (chat line on a new pause) */
+  private repairPaused = new Set<number>();
+  private repairCheckAt = -1;
+  private lastSelKey = '';
   private lastOutOfAmmoToast = -999;
   private feedbackAt = new Map<string, number>();
   /** local side (null = spectator) */
@@ -173,7 +167,18 @@ export class Hud {
     this.researchEl = h('div', { class: 'section' });
     this.unitsEl = h('div', { class: 'section' });
     const side = h('div', { class: `sidebar panel${this.side ? '' : ' hidden'}` }, this.buildEl, this.unitsEl, this.researchEl);
-    this.selEl = h('div', { class: 'selection panel hidden' });
+    this.selInfo = h('div');
+    this.selCtrl = h('div');
+    this.selEl = h('div', { class: 'selection panel hidden' }, this.selInfo, this.selCtrl);
+    const hud = this;
+    this.ordersUi = {
+      sim, side: this.side, draft: this.draft,
+      issue: (c) => cb.issue(c),
+      getPick: () => cb.getOrderPick(),
+      setPick: (p) => cb.setOrderPick(p),
+      selectMany: (ids) => cb.selectMany(ids),
+      spawnChoice: () => hud.spawnChoice,
+    };
     this.banner = h('div', { class: 'banner hidden' });
     this.toasts = h('div', { class: 'toasts' });
     this.helpEl = h('div', { class: 'help' });
@@ -225,7 +230,7 @@ export class Hud {
     this.top.replaceWith(top);
     this.top = top;
     this.fillHelpLine();
-    this.keys = { build: '', research: '', units: '', sel: '', outcome: '' };
+    this.keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '' };
     this.setNetStatus(this.netState.text, this.netState.kind, this.netState.title);
     this.chat.relocalize();
   }
@@ -257,10 +262,10 @@ export class Hud {
   }
 
   /** a chat line about the local side's units, rate-limited per kind */
-  private feedback(kind: string, text: string, force = false): void {
+  private feedback(kind: string, text: string, force = false, cooldown = FEEDBACK_COOLDOWN): void {
     const now = this.sim.state.time;
     const last = this.feedbackAt.get(kind) ?? -999;
-    if (!force && now - last < FEEDBACK_COOLDOWN) return;
+    if (!force && now - last < cooldown) return;
     this.feedbackAt.set(kind, now);
     this.chat.setVisible(true);
     this.chat.add({ kind: 'system', text, time: now });
@@ -290,6 +295,8 @@ export class Hud {
       } else if (ev.type === 'outOfFuel') {
         const e = state.entities[ev.entityId];
         if (e?.side === me) this.feedback('outOfFuel', t('ev.outOfFuel', { name: this.defName(e) }));
+      } else if (ev.type === 'ambushSprung' && ev.side === me) {
+        this.feedback('ambush', t('ev.ambushSprung'));
       } else if (ev.type === 'destroyed' && ev.cause === 'fuel') {
         const d = defs.units.get(ev.defId);
         const name = d ? locName(d) : ev.defId;
@@ -300,7 +307,8 @@ export class Hud {
   }
 
   /** call every frame; cheap unless something changed */
-  update(selectedId: number | null): void {
+  update(selection: readonly number[]): void {
+    const selectedId = selection.length === 1 ? selection[0] : null;
     const { state } = this.sim;
     const side = this.side;
     const m = side ? money(state.sides[side].money) : `${money(state.sides.player.money)} : ${money(state.sides.enemy.money)}`;
@@ -315,7 +323,8 @@ export class Hud {
       this.renderUnits(me, side, selectedId);
       this.renderResearch(me, side);
     }
-    this.renderSelection(selectedId);
+    this.renderSelection(selection);
+    if (side) this.checkRepairs(side);
     this.renderOutcome();
   }
 
@@ -498,33 +507,61 @@ export class Hud {
 
   // ---------------------------------------------------------------- selection
 
-  private renderSelection(id: number | null): void {
-    const { defs, state, world } = this.sim;
-    const e = id != null ? state.entities[id] : undefined;
-    if (!e) {
-      if (this.keys.sel !== '') {
-        this.keys.sel = '';
-        this.selEl.classList.add('hidden');
-        this.selEl.replaceChildren();
+  private hideSelection(): void {
+    if (this.keys.sel === '' && this.keys.ctrl === '') return;
+    this.keys.sel = '';
+    this.keys.ctrl = '';
+    this.selEl.classList.add('hidden');
+    this.selInfo.replaceChildren();
+    this.selCtrl.replaceChildren();
+  }
+
+  private renderSelection(ids: readonly number[]): void {
+    const { state } = this.sim;
+    const live = ids.filter((id) => !!state.entities[id]);
+    const selKey = live.join(',');
+    if (selKey !== this.lastSelKey) {
+      // a new selection starts with the ambush editor closed
+      // (a unit of the group dying keeps it open)
+      const prev = new Set(this.lastSelKey.split(','));
+      if (!live.some((id) => prev.has(String(id)))) this.draft.open = false;
+      this.lastSelKey = selKey;
+    }
+    if (!live.length) { this.hideSelection(); return; }
+    if (live.length > 1) {
+      this.selEl.classList.remove('hidden');
+      const infoKey = `g|${groupInfoKey(this.sim, live)}`;
+      if (infoKey !== this.keys.sel) {
+        this.keys.sel = infoKey;
+        this.selInfo.replaceChildren(...groupInfo(this.ordersUi, live, () => this.cb.select(null)));
+      }
+      const ctrlKey = `g|${ordersKey(this.ordersUi, live)}`;
+      if (ctrlKey !== this.keys.ctrl) {
+        this.keys.ctrl = ctrlKey;
+        this.selCtrl.replaceChildren(...ordersPanel(this.ordersUi, live));
       }
       return;
     }
+    this.renderSingle(state.entities[live[0]]);
+  }
+
+  private renderSingle(e: Entity): void {
+    const { defs, state, world } = this.sim;
     const def = defOf(defs, e);
     if (!def) return;
-    const side = this.side;
-    const me = state.sides[side ?? e.side];
     const ammoKey = Object.entries(e.ammo).map(([k, v]) => `${k}${Math.floor(v)}`).join('');
     const key = [
       e.id, Math.ceil(e.hp), ammoKey, e.buildRemaining > 0 ? Math.ceil(e.buildRemaining * 4) : 0, e.state, e.producing,
-      e.upgrades.join('+'), Math.floor(me.money / 5),
+      e.upgrades.join('+'),
       e.weapons.map((w) => `${Math.round(w.angle / 5)}:${w.targetId}`).join(','), e.trucks?.length,
       e.fuel !== undefined ? Math.floor(e.fuel) : '', e.retreatReason, e.rearmAtId,
+      e.kind === 'unit' ? orderSig(e) : structureInfoKey(this.sim, e),
     ].join('|');
+    this.selEl.classList.remove('hidden');
+    this.renderSingleCtrl(e);
     if (key === this.keys.sel) return;
     this.keys.sel = key;
-    this.selEl.classList.remove('hidden');
 
-    const own = side !== null && e.side === side;
     const maxHp = Math.max(def.hp, e.hp);
     const bDef = e.kind === 'building' ? def as BuildingDef : undefined;
     const uDef = e.kind === 'unit' ? def as UnitDef : undefined;
@@ -548,6 +585,8 @@ export class Hud {
       const cls = e.state === 'retreating' || e.state === 'rearming' ? 'tag warn' : e.state === 'holding' ? 'tag good' : 'tag';
       children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.state') }), h('span', { class: cls, text: st + where })));
     }
+    if (e.kind === 'unit') children.push(...unitOrderInfo(this.sim, e));
+    else children.push(...structureInfo(this.sim, e));
 
     children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'HP' }), bar(e.hp / maxHp, e.hp / maxHp > 0.3 ? '#5fd35f' : '#e5533d', 'grow'), h('span', { class: 'num', text: `${Math.ceil(e.hp)}/${maxHp}` })));
 
@@ -604,23 +643,31 @@ export class Hud {
       children.push(wl);
     }
 
-    if (own && bDef?.kind === 'factory') {
-      const sel = h('select');
-      const off = h('option', { text: t('hud.off') });
-      off.value = '';
-      sel.append(off);
-      for (const a of bDef.produces) {
-        const ad = defs.ammoTypes.get(a);
-        const o = h('option', { text: `${ad ? locName(ad) : a} (${ad?.cost ?? 0}$/${t('unit.rd')})` });
-        o.value = a;
-        sel.append(o);
-      }
-      sel.value = e.producing ?? '';
-      sel.addEventListener('change', () => this.cb.issue({ type: 'setProduction', side: e.side, entityId: e.id, ammoTypeId: sel.value || null }));
-      children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.produce') }), sel));
+    if (bDef?.kind === 'factory') {
       children.push(h('div', { class: 'muted small-text', text: t('hud.factoryInfo', { rate: bDef.productionRate, n: e.trucks?.length ?? 0, max: bDef.truckCount }) }));
     }
+    this.selInfo.replaceChildren(...children);
+  }
 
+  /** Controls of the single selection: production, guards, launch, upgrades, sell, unit orders. */
+  private renderSingleCtrl(e: Entity): void {
+    const { defs, state, world } = this.sim;
+    const def = defOf(defs, e)!;
+    const side = this.side;
+    const me = state.sides[side ?? e.side];
+    const own = side !== null && e.side === side;
+    const bDef = e.kind === 'building' ? def as BuildingDef : undefined;
+    const ups = 'upgrades' in def ? (def as TowerDef | BuildingDef).upgrades : [];
+    const costs = [...ups.map((u) => defs.upgrades.get(u)?.cost ?? 0), ...world.units.map((u) => u.cost)];
+    const key = [
+      e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, costs.filter((c) => me.money >= c).length, me.researched.length,
+      e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
+    ].join('|');
+    if (key === this.keys.ctrl) return;
+    this.keys.ctrl = key;
+    const children: Node[] = [];
+    if (own && e.kind === 'unit') children.push(...ordersPanel(this.ordersUi, [e.id]));
+    if (own && bDef?.kind === 'factory') children.push(...productionControl(this.ordersUi, e));
     // launch units from this building
     if (own && bDef && e.buildRemaining <= 0) {
       const launch = world.units.filter((u) => u.requiresBuilding === bDef.id);
@@ -637,7 +684,6 @@ export class Hud {
     }
 
     // local upgrades
-    const ups = 'upgrades' in def ? (def as TowerDef | BuildingDef).upgrades : [];
     if (own && ups.length && e.kind !== 'unit') {
       const ul = h('div', { class: 'upgrades' });
       for (const uid of ups) {
@@ -654,6 +700,8 @@ export class Hud {
       children.push(h('h4', { text: t('hud.upgrades') }), ul);
     }
 
+    if (own && e.kind !== 'unit') children.push(...guardControl(this.ordersUi, e));
+
     if (own && e.kind !== 'unit' && bDef?.kind !== 'hq') {
       const refund = Math.floor(def.cost * world.rules.sellRefund);
       children.push(h('div', { class: 'row end' }, btn(t('hud.sell', { n: refund }), () => {
@@ -661,7 +709,27 @@ export class Hud {
         this.cb.select(null);
       }, { class: 'small danger' })));
     }
-    this.selEl.replaceChildren(...children);
+    this.selCtrl.replaceChildren(...children);
+  }
+
+  /** Chat line when an own structure's repair newly pauses for lack of money (checked once per game second). */
+  private checkRepairs(side: Side): void {
+    const { state } = this.sim;
+    const sec = Math.floor(state.time);
+    if (sec === this.repairCheckAt) return;
+    this.repairCheckAt = sec;
+    const ctx = statCtx(this.sim);
+    const now = new Set<number>();
+    let fresh = false;
+    for (const k in state.entities) {
+      const e = state.entities[k];
+      if (e.side !== side || e.kind === 'unit') continue;
+      if (repairStatus(ctx, e)?.kind !== 'noMoney') continue;
+      now.add(e.id);
+      if (!this.repairPaused.has(e.id)) fresh = true;
+    }
+    this.repairPaused = now;
+    if (fresh) this.feedback('repairNoMoney', t('ev.repairNoMoney'), false, REPAIR_FEEDBACK_COOLDOWN);
   }
 
   private renderOutcome(): void {

@@ -6,10 +6,10 @@
  */
 import type { Side, World } from '../core/schema';
 import type { Command, Entity, GameEvent } from '../core/types';
-import { canPlace } from '../core/grid';
+import { canPlace, coversResource } from '../core/grid';
 import { Camera } from '../render/camera';
 import { Effects } from '../render/effects';
-import { Renderer, footprint, snapshot, type BuildGhost, type PrevSnapshot } from '../render/renderer';
+import { Renderer, footprint, snapshot, type BuildGhost, type OrderPreview, type PrevSnapshot } from '../render/renderer';
 import { Hud, buildableDefs, sideName, structureSize } from './hud';
 import { locMeta, onLangChange, t } from '../i18n';
 import { openEncyclopedia, openHelpCard } from './help-view';
@@ -21,10 +21,14 @@ import { openSettingsDialog } from './settings-dialog';
 import type { LaunchOptions } from '../net/protocol';
 import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
+import { canDigIn, isOrderable, liveSelection, toggleInSelection, unitsInRect, type OrderPick } from './orders';
+import { makeStatContext } from '../core/stats';
 
 const MAX_STEPS_PER_FRAME = 40;
 const KEY_PAN_SPEED = 900; // px/s
 const DRAG_THRESHOLD = 4; // px
+/** two clicks on units of the same def within this many ms = select all of that def on screen */
+const DOUBLE_CLICK_MS = 350;
 /** screen area covered by HUD panels (see style.css), kept free when fitting the map */
 const HUD_INSET = { left: 12, top: 54, right: 260, bottom: 30 };
 
@@ -78,7 +82,13 @@ export class Game {
   private raf = 0;
   private speed = 1;
   private lastSpeed = 1;
-  private selectedId: number | null = null;
+  /** selected entities: one entity of any side, or several own units (phase 9c) */
+  private selection: number[] = [];
+  /** orders panel map-click mode (entrench / ambush spot, guard target) */
+  private orderPick: OrderPick | null = null;
+  /** left-button box selection in progress (screen px) */
+  private box: { x0: number; y0: number; x1: number; y1: number; moved: boolean; shift: boolean } | null = null;
+  private lastClick = { id: -1, at: 0 };
   private hoverId: number | null = null;
   private buildDef: string | null = null;
   private mouse = { x: -1, y: -1, inside: false };
@@ -185,7 +195,13 @@ export class Game {
     return new Hud(this.container, this.sim, {
       getBuild: () => this.buildDef,
       setBuild: (id) => this.setBuild(id),
-      select: (id) => { this.selectedId = id; },
+      select: (id) => { this.selection = id == null ? [] : [id]; this.orderPick = null; },
+      selectMany: (ids) => { this.selection = [...ids]; this.orderPick = null; },
+      getOrderPick: () => this.orderPick,
+      setOrderPick: (p) => {
+        this.orderPick = p;
+        if (p) { this.buildDef = null; this.rallyPick = false; }
+      },
       getSpeed: () => this.speed,
       setSpeed: (s) => this.setSpeed(s),
       exit: () => this.exit(),
@@ -197,7 +213,7 @@ export class Game {
       getRallyPick: () => this.rallyPick,
       setRallyPick: (on) => {
         this.rallyPick = on;
-        if (on) this.buildDef = null;
+        if (on) { this.buildDef = null; this.orderPick = null; }
       },
     }, { localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next });
   }
@@ -408,7 +424,9 @@ export class Game {
     this.startAi();
     this.prev = null;
     this.acc = 0;
-    this.selectedId = null;
+    this.selection = [];
+    this.orderPick = null;
+    this.box = null;
     this.buildDef = null;
     this.rallyPick = false;
     this.outcomeReported = false;
@@ -423,7 +441,7 @@ export class Game {
 
   private setBuild(id: string | null): void {
     this.buildDef = id;
-    if (id) { this.selectedId = null; this.rallyPick = false; }
+    if (id) { this.selection = []; this.rallyPick = false; this.orderPick = null; }
   }
 
   // ---------------------------------------------------------------- loop
@@ -440,15 +458,22 @@ export class Game {
     const tickDt = 1 / this.sim.world.rules.tickRate;
     const alpha = Math.min(1, this.acc / tickDt);
 
-    if (this.selectedId != null && !this.sim.state.entities[this.selectedId]) this.selectedId = null;
-    this.hoverId = this.mouse.inside && !this.drag ? this.pick(this.mouse.x, this.mouse.y)?.id ?? null : null;
+    if (this.selection.length) {
+      const live = liveSelection(this.sim.state, this.selection);
+      if (live.length !== this.selection.length) this.selection = live;
+    }
+    if (this.orderPick && !this.selection.some((id) => isOrderable(this.sim.defs, this.sim.state.entities[id], this.localSide))) this.orderPick = null;
+    this.hoverId = this.mouse.inside && !this.drag && !this.box?.moved ? this.pick(this.mouse.x, this.mouse.y)?.id ?? null : null;
     this.effects.update(nowSec);
 
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.renderer.render(this.sim, this.cam, {
       alpha,
       prev: this.prev,
-      selectedId: this.selectedId,
+      selectedId: this.selection.length === 1 ? this.selection[0] : null,
+      selectedIds: this.selection,
+      selectBox: this.box?.moved ? this.box : null,
+      orderPreview: this.orderPreview(),
       ghost: this.ghost(),
       now: nowSec,
       buildMode: this.buildDef != null,
@@ -456,13 +481,13 @@ export class Game {
       localSide: this.localSide,
     });
     this.effects.draw(this.ctx, this.cam);
-    this.hud.update(this.selectedId);
+    this.hud.update(this.selection);
     if (now - this.aiStatusAt > 200) {
       this.aiStatusAt = now;
       if (this.ais.length) this.updateAiStatus();
       this.updateNetStatus(now);
     }
-    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.orderPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
 
   /** Runs the simulation up to wall-clock `now` (ms): fixed ticks at `speed`, or lockstep ticks in network games. */
@@ -537,7 +562,9 @@ export class Game {
     if (!side) return null;
     const affordable = !!def && this.sim.state.sides[side].money >= def.cost;
     const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h, this.buildDef);
-    return { defId: this.buildDef, x, y, w, h, valid };
+    const needsResource = !!this.sim.defs.buildings.get(this.buildDef)?.needsResource;
+    const hint = needsResource && !coversResource(this.sim.grid, this.sim.defs, x, y, w, h) ? t('build.needsDeposit') : undefined;
+    return { defId: this.buildDef, x, y, w, h, valid, hint, deposits: needsResource };
   }
 
   /** entity under a screen point: air units, then ground units, then structures */
@@ -582,13 +609,19 @@ export class Game {
         e.preventDefault();
         this.drag = { button: e.button, x: p.x, y: p.y, moved: false };
       } else if (e.button === 0) {
-        this.leftClick(p.x, p.y, e.shiftKey);
+        if (this.buildDef || this.rallyPick || this.orderPick) this.leftClick(p.x, p.y, e.shiftKey);
+        else this.box = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, moved: false, shift: e.shiftKey };
       }
     });
     this.on(window, 'mousemove', (e) => {
       const p = this.local(e);
       this.mouse.x = p.x;
       this.mouse.y = p.y;
+      if (this.box) {
+        this.box.x1 = p.x;
+        this.box.y1 = p.y;
+        if (!this.box.moved && Math.hypot(p.x - this.box.x0, p.y - this.box.y0) > DRAG_THRESHOLD) this.box.moved = true;
+      }
       if (this.drag) {
         const dx = p.x - this.drag.x, dy = p.y - this.drag.y;
         if (!this.drag.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD) this.drag.moved = true;
@@ -601,13 +634,15 @@ export class Game {
       }
     });
     this.on(window, 'mouseup', (e) => {
+      if (this.box && e.button === 0) {
+        const b = this.box;
+        this.box = null;
+        if (b.moved) this.boxSelect(b);
+        else this.selectAt(b.x0, b.y0, b.shift);
+      }
       if (this.drag && e.button === this.drag.button) {
-        if (!this.drag.moved && e.button === 2) {
-          // right click without drag: cancel build mode / deselect
-          if (this.buildDef) this.buildDef = null;
-          else if (this.rallyPick) this.rallyPick = false;
-          else this.selectedId = null;
-        }
+        // right click without drag: cancel order pick / build mode / rally pick, else deselect
+        if (!this.drag.moved && e.button === 2) this.cancelMode();
         this.drag = null;
       }
     });
@@ -626,9 +661,7 @@ export class Game {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       this.keys.add(e.code);
       if (e.code === 'Escape') {
-        if (this.buildDef) this.buildDef = null;
-        else if (this.rallyPick) this.rallyPick = false;
-        else this.selectedId = null;
+        this.cancelMode();
       } else if (e.code === 'Space') {
         e.preventDefault();
         if (!this.opts.net) this.setSpeed(this.speed === 0 ? this.lastSpeed : 0);
@@ -638,10 +671,10 @@ export class Game {
         const d = list[Number(e.code.slice(5)) - 1];
         if (d) this.setBuild(this.buildDef === d.id ? null : d.id);
       } else if (e.code === 'Delete' || e.code === 'Backspace') {
-        const s = this.selectedId != null ? this.sim.state.entities[this.selectedId] : undefined;
+        const s = this.selection.length === 1 ? this.sim.state.entities[this.selection[0]] : undefined;
         if (s && this.localSide && s.side === this.localSide && s.kind !== 'unit') {
           this.issue({ type: 'sell', side: this.localSide, entityId: s.id });
-          this.selectedId = null;
+          this.selection = [];
         }
       } else if (e.code === 'KeyF') {
         this.cam.fit(this.sim.grid.width, this.sim.grid.height, HUD_INSET);
@@ -650,7 +683,7 @@ export class Game {
       }
     });
     this.on(window, 'keyup', (e) => { this.keys.delete(e.code); });
-    this.on(window, 'blur', () => { this.keys.clear(); this.drag = null; });
+    this.on(window, 'blur', () => { this.keys.clear(); this.drag = null; this.box = null; });
   }
 
   private local(e: MouseEvent): { x: number; y: number } {
@@ -676,8 +709,101 @@ export class Game {
       }
       return;
     }
+    if (this.orderPick && this.localSide) {
+      this.orderClick(sx, sy, shift);
+      return;
+    }
+    this.selectAt(sx, sy, shift);
+  }
+
+  /** Esc / right click: leave the current map-click mode, else clear the selection. */
+  private cancelMode(): void {
+    if (this.orderPick) this.orderPick = null;
+    else if (this.buildDef) this.buildDef = null;
+    else if (this.rallyPick) this.rallyPick = false;
+    else this.selection = [];
+  }
+
+  /** Own selected units that can take orders. */
+  private orderableSelection(): number[] {
+    const { defs, state } = this.sim;
+    return this.selection.filter((id) => isOrderable(defs, state.entities[id], this.localSide));
+  }
+
+  /** Click in an order-pick mode: entrench / ambush at the point, or guard the clicked own structure. */
+  private orderClick(sx: number, sy: number, shift: boolean): void {
+    const side = this.localSide!;
+    const ids = this.orderableSelection();
+    const pick = this.orderPick!;
+    if (!ids.length) { this.orderPick = null; return; }
+    if (pick.type === 'guard') {
+      const s = this.pick(sx, sy);
+      if (!s || s.kind === 'unit' || s.side !== side || s.buildRemaining > 0) {
+        this.hud.toast(t('ord.notStructure'), 'warn');
+        return;
+      }
+      this.issue({ type: 'orderUnits', side, ids, order: { type: 'guard', targetId: s.id } });
+    } else {
+      const m = this.cam.screenToWorld(sx, sy);
+      const { width, height } = this.sim.grid;
+      if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
+      this.issue({ type: 'orderUnits', side, ids, order: pick.type === 'ambush'
+        ? { type: 'ambush', x: m.x, y: m.y, trigger: pick.trigger }
+        : { type: 'entrench', x: m.x, y: m.y } });
+    }
+    if (!shift) this.orderPick = null;
+  }
+
+  /** Plain / shift / double click selection. */
+  private selectAt(sx: number, sy: number, shift: boolean): void {
     const e = this.pick(sx, sy);
-    this.selectedId = e ? e.id : null;
+    const { defs } = this.sim;
+    const now = performance.now();
+    const own = isOrderable(defs, e ?? undefined, this.localSide);
+    if (e && own && this.lastClick.id >= 0 && now - this.lastClick.at < DOUBLE_CLICK_MS) {
+      const prev = this.sim.state.entities[this.lastClick.id];
+      if (prev && prev.defId === e.defId) {
+        // double click: every own unit of that def on screen
+        const a = this.cam.screenToWorld(0, 0), b = this.cam.screenToWorld(this.cam.viewW, this.cam.viewH);
+        const all = unitsInRect(this.sim.state, defs, this.localSide, { x0: a.x, y0: a.y, x1: b.x, y1: b.y })
+          .filter((id) => this.sim.state.entities[id].defId === e.defId);
+        this.selection = shift ? [...new Set([...this.selection, ...all])] : all;
+        this.lastClick = { id: -1, at: 0 };
+        return;
+      }
+    }
+    this.lastClick = { id: e && own ? e.id : -1, at: now };
+    if (shift && e && own && this.selection.every((id) => isOrderable(defs, this.sim.state.entities[id], this.localSide))) {
+      this.selection = toggleInSelection(this.selection, e.id);
+      return;
+    }
+    if (shift && !e) return;
+    this.selection = e ? [e.id] : [];
+    this.orderPick = null;
+  }
+
+  /** Box selection: own orderable units inside the screen rect (shift adds to the selection). */
+  private boxSelect(b: { x0: number; y0: number; x1: number; y1: number; shift: boolean }): void {
+    const a = this.cam.screenToWorld(b.x0, b.y0), c = this.cam.screenToWorld(b.x1, b.y1);
+    const ids = unitsInRect(this.sim.state, this.sim.defs, this.localSide, { x0: a.x, y0: a.y, x1: c.x, y1: c.y });
+    const keep = b.shift ? this.selection.filter((id) => isOrderable(this.sim.defs, this.sim.state.entities[id], this.localSide)) : [];
+    this.selection = [...new Set([...keep, ...ids])];
+    this.orderPick = null;
+  }
+
+  /** What the renderer previews for the current order pick (radius rings, target lines, guard target). */
+  private orderPreview(): OrderPreview | null {
+    const pick = this.orderPick;
+    if (!pick || !this.mouse.inside) return null;
+    const m = this.cam.screenToWorld(this.mouse.x, this.mouse.y);
+    const ids = this.orderableSelection();
+    if (pick.type === 'guard') {
+      const s = this.pick(this.mouse.x, this.mouse.y);
+      const ok = !!s && s.kind !== 'unit' && s.side === this.localSide && s.buildRemaining <= 0;
+      return { kind: 'guard', x: m.x, y: m.y, ids, radius: 0, targetId: ok ? s!.id : null };
+    }
+    const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
+    return { kind: pick.type, x: m.x, y: m.y, ids: ids.filter((id) => canDigIn(ctx, this.sim.state.entities[id])), radius: this.sim.world.rules.orders.entrenchRadius, targetId: null };
   }
 
   private panByKeys(dt: number): void {

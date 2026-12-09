@@ -166,7 +166,7 @@ export class MockSim implements SimLike {
       const wd = this.defs.weapons.get(def.weapons[0]);
       if (wd) e.ammo[wd.ammoTypes[0]] = Math.round(def.ammoCapacity * (instant ? 0.25 + 0.7 * ((id * 37) % 10) / 10 : 0.5));
     }
-    if (b?.kind === 'factory') { e.producing = b.produces[0] ?? null; e.productionProgress = 0; e.trucks = []; e.truckRebuild = 0; }
+    if (b?.kind === 'factory') { e.producing = null; e.productionProgress = 0; e.trucks = []; e.truckRebuild = 0; }
     occupy(this.grid, id, x, y, w, h);
     this.state.entities[id] = e;
     return e;

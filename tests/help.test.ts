@@ -37,6 +37,30 @@ function world() {
   return r.world;
 }
 
+function world9() {
+  const w = tinyWorldInput() as any;
+  w.ammoTypes.push({ id: 'fuel', name: 'Fuel', damage: 0 });
+  w.units.push({
+    id: 'tank', name: 'Tank', cost: 200, hp: 300, armorClass: 'light', detectionRange: 5, weapons: ['rifle'],
+    ammoCapacity: 20, movement: 'ground', speed: 1, fuel: 100, fuelPerShot: 2, abilities: ['entrench'],
+  });
+  w.buildings.push({
+    id: 'mine', name: 'Mine', kind: 'extractor', cost: 150, hp: 200, armorClass: 'light', detectionRange: 2,
+    income: 3, needsResource: true,
+  }, {
+    id: 'ref', name: 'Refinery', kind: 'factory', cost: 200, hp: 300, armorClass: 'light', detectionRange: 3,
+    storage: 200, productionRate: 2, produces: ['fuel'],
+  });
+  w.upgrades = [
+    { id: 'camo', name: 'Camouflage nets', cost: 100, scope: 'global', appliesTo: { kind: 'unit', ids: ['tank'] }, effects: [{ type: 'grantAbility', ability: 'camouflage' }] },
+    { id: 'towerCamo', name: 'Tower camo', cost: 100, scope: 'global', appliesTo: { kind: 'tower', ids: [] }, effects: [{ type: 'grantAbility', ability: 'entrench' }] },
+  ];
+  w.rules = { fuel: { enabled: true, ammoType: 'fuel' } };
+  const r = validateWorld(w as WorldInput);
+  if (!r.ok || !r.world) throw new Error(r.errors.join('\n'));
+  return r.world;
+}
+
 function stateWith(researched: string[]): GameState {
   return {
     tick: 0, time: 0, nextId: 1, rngState: 1, entities: {}, projectiles: [], waveProgress: [], outcome: 'playing',
@@ -114,6 +138,34 @@ describe('help card', () => {
     expect(r.weapons).toEqual([]);
     expect(r.vsArmor).toEqual([]);
     expect(buildHelpCard({ world: w, defs }, 'nope', null)).toBeNull();
+  });
+
+  it('phase 9: abilities (innate / by research), fuelPerShot, income, needsResource, guards', () => {
+    const w9 = world9();
+    const d9 = buildDefIndex(w9);
+    const tank = buildHelpCard({ world: w9, defs: d9 }, 'tank', null, 'en')!;
+    expect(tank.unit!.abilities).toEqual([
+      { id: 'entrench', innate: true, grantedBy: [] },
+      { id: 'camouflage', innate: false, grantedBy: [{ id: 'camo', name: 'Camouflage nets', researched: false }] },
+    ]);
+    expect(tank.unit!.fuelPerShot).toBe(2);
+    expect(tank.unit!.canGuard).toBe(true);
+    const researched = buildHelpCard({ world: w9, defs: d9, state: stateWith(['camo']) }, 'tank', 'player', 'en')!;
+    expect(researched.unit!.abilities[1].grantedBy[0].researched).toBe(true);
+    // grantAbility for other ids does not apply; soldiers have none
+    expect(buildHelpCard({ world: w9, defs: d9 }, 'soldier', null, 'en')!.unit!.abilities).toEqual([]);
+    const mine = buildHelpCard({ world: w9, defs: d9 }, 'mine', null, 'en')!;
+    expect(mine.building!.income).toBe(3);
+    expect(mine.building!.needsResource).toBe(true);
+    expect(mine.structure!.maxGuards).toBe(6);
+    expect(buildHelpCard({ world: w9, defs: d9 }, 'mg', null, 'en')!.structure!.maxGuards).toBe(6);
+    // guards off → no guard info; fuel off → no fuelPerShot
+    const off = validateWorld({ ...(w9 as any), rules: { ...(w9 as any).rules, guards: { enabled: false }, fuel: { enabled: false } } }).world!;
+    const d0 = buildDefIndex(off);
+    expect(buildHelpCard({ world: off, defs: d0 }, 'mine', null, 'en')!.structure!.maxGuards).toBeUndefined();
+    const t0 = buildHelpCard({ world: off, defs: d0 }, 'tank', null, 'en')!;
+    expect(t0.unit!.canGuard).toBe(false);
+    expect(t0.unit!.fuelPerShot).toBeUndefined();
   });
 
   it('encyclopedia groups every def', () => {
