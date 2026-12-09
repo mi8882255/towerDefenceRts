@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands → economy → construction → waves → logistics → units → combat → projectiles → outcome.
+ * commands → economy → construction → waves → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -13,6 +13,7 @@ import { updateConstruction } from './construction';
 import { updateWaves, wavesExhausted } from './waves';
 import { updateLogistics } from './logistics';
 import { updateUnits } from './movement';
+import { outOfBattle, updateSustain } from './sustain';
 import { updateCombat, updateProjectiles } from './combat';
 
 const SPATIAL_CELL = 4;
@@ -131,6 +132,7 @@ export class Simulation {
     updateConstruction(ctx);
     updateWaves(ctx);
     updateLogistics(ctx);
+    updateSustain(ctx);
     this.rebuildSpatial();
     updateUnits(ctx, this.spatial);
     this.rebuildSpatial();
@@ -150,7 +152,8 @@ export class Simulation {
     else if (this.hadHq.enemy && !this.hasHq('enemy')) outcome = 'won';
     else if (this.world.rules.winOnWavesCleared && this.world.waves.some((w) => w.side === 'enemy') &&
       wavesExhausted(ctx) &&
-      !Object.values(this.state.entities).some((e) => e.side === 'enemy' && e.kind === 'unit' &&
+      // Retreating / rearming enemy units don't hold the win back.
+      !Object.values(this.state.entities).some((e) => e.side === 'enemy' && e.kind === 'unit' && !outOfBattle(e) &&
         !NON_COMBAT.has(this.defs.units.get(e.defId)?.behavior ?? ''))) {
       outcome = 'won';
     }

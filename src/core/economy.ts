@@ -8,6 +8,7 @@ import { footprint } from './defs';
 import { canPlace, occupy, release } from './grid';
 import { entityStat, entityWeapons, getDef, isUnlocked, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
+import { nearestRoadTile } from './pathfinding';
 
 /** Ammo fill (fraction of ammoCapacity) for towers/buildings built by a 'build' command. */
 export const BUILT_STRUCTURE_AMMO_FRACTION = 0.5;
@@ -64,9 +65,52 @@ export function spawnUnit(ctx: SimContext, side: Side, unitId: string, at: Vec2)
   e.hp = entityStat(ctx, e, 'hp');
   syncWeaponStates(ctx, e);
   e.ammo = initialAmmo(ctx, e, SPAWNED_UNIT_AMMO_FRACTION);
+  // rules.fuel: combat units with a fuel tank start full (trucks / engineers never need fuel).
+  if (ctx.world.rules.fuel.enabled && def.fuel > 0 && def.behavior !== 'supply' && def.behavior !== 'engineer') {
+    e.fuel = def.fuel;
+  }
   ctx.state.entities[e.id] = e;
   ctx.events.push({ type: 'spawned', entityId: e.id });
   return e;
+}
+
+/**
+ * Launch building for a unit with def.requiresBuilding: `fromId` (must be an own completed building
+ * of that def) or the side's first such building by id. Returns a rejection reason if there is none.
+ */
+function launchBuilding(ctx: SimContext, side: Side, defId: string, fromId: EntityId | undefined): Entity | string {
+  const ok = (b: Entity | undefined): b is Entity =>
+    !!b && b.side === side && b.kind === 'building' && b.defId === defId && b.buildRemaining <= 0 && b.hp > 0;
+  if (fromId !== undefined) {
+    const b = ctx.state.entities[fromId];
+    return ok(b) ? b : 'invalid launch building';
+  }
+  for (const b of Object.values(ctx.state.entities)) if (ok(b)) return b;
+  return `requires ${ctx.defs.buildings.get(defId)?.name ?? defId}`;
+}
+
+/** Where a unit launched from building b appears: its centre (road movers: the nearest road tile). */
+function launchPoint(ctx: SimContext, movement: string, b: Entity): Vec2 {
+  const c = { x: b.x, y: b.y };
+  return movement === 'road' ? nearestRoadTile(ctx.grid, ctx.defs, c) ?? c : c;
+}
+
+function holdingCount(ctx: SimContext, side: Side): number {
+  let n = 0;
+  for (const e of Object.values(ctx.state.entities)) if (e.side === side && e.kind === 'unit' && e.state === 'holding') n++;
+  return n;
+}
+
+/** Holding units of the side forget their path (new rally point / released). */
+function resetHolders(ctx: SimContext, side: Side, release: boolean): void {
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== side || e.kind !== 'unit' || e.state !== 'holding') continue;
+    if (release) e.state = 'moving';
+    delete e.path;
+    e.pathIndex = 0;
+    delete e.pathVersion;
+    e.goalId = null;
+  }
 }
 
 /** Creates a tower/building with top-left tile (x, y). Does not check placement or money. */
@@ -204,12 +248,42 @@ function check(ctx: SimContext, cmd: Command): string | null {
       const def = ctx.defs.units.get(cmd.unitId);
       if (!def) return 'unknown unit';
       if (!isUnlocked(ctx, cmd.side, cmd.unitId)) return 'locked';
-      const sp = ctx.world.map.spawns.find((s) => s.id === cmd.spawnId);
-      if (!sp) return 'unknown spawn';
-      if (sp.side !== cmd.side) return 'spawn belongs to the other side';
+      let at: Vec2;
+      if (def.requiresBuilding) {
+        const b = launchBuilding(ctx, cmd.side, def.requiresBuilding, cmd.fromId);
+        if (typeof b === 'string') return b;
+        at = launchPoint(ctx, def.movement, b);
+      } else {
+        const sp = ctx.world.map.spawns.find((s) => s.id === cmd.spawnId);
+        if (!sp) return 'unknown spawn';
+        if (sp.side !== cmd.side) return 'spawn belongs to the other side';
+        at = { x: sp.x, y: sp.y };
+      }
       if (side.money < def.cost) return 'not enough money';
       side.money -= def.cost;
-      spawnUnit(ctx, cmd.side, cmd.unitId, { x: sp.x, y: sp.y });
+      const u = spawnUnit(ctx, cmd.side, cmd.unitId, at);
+      // rules.squads: gather at the rally point (up to maxHolding units wait there).
+      const sq = ctx.world.rules.squads;
+      if (sq.enabled && side.rally && def.behavior !== 'supply' && def.behavior !== 'engineer' &&
+          holdingCount(ctx, cmd.side) < sq.maxHolding) {
+        u.state = 'holding';
+      }
+      return null;
+    }
+    case 'setRally': {
+      if (!ctx.world.rules.squads.enabled) return 'squads are disabled';
+      const p = cmd.point;
+      if (p !== null) {
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
+            p.x < 0 || p.y < 0 || p.x >= ctx.grid.width || p.y >= ctx.grid.height) return 'point is outside the map';
+      }
+      side.rally = p ? { x: p.x, y: p.y } : null;
+      resetHolders(ctx, cmd.side, false);
+      return null;
+    }
+    case 'releaseSquad': {
+      if (!ctx.world.rules.squads.enabled) return 'squads are disabled';
+      resetHolders(ctx, cmd.side, true);
       return null;
     }
     case 'setProduction': {

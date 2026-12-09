@@ -18,6 +18,9 @@
  * construction materials > repair materials > ammo, then distance. Ammo: one truck per consumer at a
  * time (`claimed`). Materials: several trucks in parallel, as long as delivered + in transit
  * (derived from the trucks' deliverToId and cargo, see materialsInTransit) is short of the need.
+ * Fuel (phase 8, rules.fuel): units with entity.fuel take the fuel ammo type into entity.fuel, like
+ * ammo (tier 0, one truck per consumer); the scarcer of ammo / fuel (as a fraction) is served first.
+ * Airfields with storage take factory surplus pushes like depots (isStore) but are never a loading source.
  *
  * Safety (rules.logistics): road/ground trucks only serve consumers within `maxServiceDistance`
  * path tiles of a supply source (home factory or own depot); units outside the side's build zones
@@ -109,10 +112,24 @@ function alive(ctx: SimContext, id: EntityId | null | undefined): Entity | null 
   return e && e.hp > 0 ? e : null;
 }
 
-/** Max rounds the entity can hold: factory/depot storage, otherwise ammoCapacity. */
+/**
+ * A store that receives factory surplus pushes: a depot, or an airfield with storage (phase 8;
+ * trucks never load at an airfield, see sources()).
+ */
+export function isStore(ctx: SimContext, e: Entity): boolean {
+  const k = buildingKind(ctx, e);
+  if (k === 'depot') return true;
+  return k === 'airfield' && entityStat(ctx, e, 'storage') > 0;
+}
+
+/** Max rounds the entity can hold: factory/depot/airfield storage, otherwise ammoCapacity. */
 function capacityOf(ctx: SimContext, e: Entity): number {
   const k = buildingKind(ctx, e);
   if (k === 'factory' || k === 'depot') return Math.floor(entityStat(ctx, e, 'storage'));
+  if (k === 'airfield') {
+    const st = Math.floor(entityStat(ctx, e, 'storage'));
+    if (st > 0) return st;
+  }
   return Math.floor(entityStat(ctx, e, 'ammoCapacity'));
 }
 
@@ -120,7 +137,7 @@ function capacityOf(ctx: SimContext, e: Entity): number {
  * Ammo-type preference lists of e's weapons (one list per weapon, duplicates removed),
  * each in the weapon's preference order.
  */
-function needLists(ctx: SimContext, e: Entity): string[][] {
+export function needLists(ctx: SimContext, e: Entity): string[][] {
   const out: string[][] = [];
   const seen = new Set<string>();
   for (const w of entityWeapons(ctx, e)) {
@@ -229,13 +246,31 @@ function setPath(ctx: SimContext, truck: Entity, path: Vec2[]): void {
 
 /**
  * Something a consumer wants: compatible type lists, how much it takes, where it goes
- * (entity.materials or entity.ammo) and the dispatch tier (2 construction, 1 repair, 0 ammo).
+ * (entity.materials, entity.ammo or entity.fuel) and the dispatch tier (2 construction, 1 repair,
+ * 0 ammo / fuel).
  */
-interface Need { lists: string[][]; room: number; materials: boolean; tier: number }
+interface Need { lists: string[][]; room: number; into: 'materials' | 'ammo' | 'fuel'; tier: number }
+
+/** Unit leaving the map (retreat with no base): not served any more. */
+function departing(e: Entity): boolean {
+  return e.state === 'retreating' && e.rearmAtId === null;
+}
+
+/** rules.fuel ammo type when fuel is on, else null. */
+function fuelType(ctx: SimContext): string | null {
+  const f = ctx.world.rules.fuel;
+  return f.enabled && f.ammoType ? f.ammoType : null;
+}
+
+/** Fuel tank size of a unit that burns fuel (0 = none). */
+function fuelCapacity(ctx: SimContext, e: Entity): number {
+  if (e.kind !== 'unit' || e.fuel === undefined) return 0;
+  return ctx.defs.units.get(e.defId)?.fuel ?? 0;
+}
 
 /** Tower/unit that holds weapon ammo a truck may top up. */
 function holdsAmmo(ctx: SimContext, e: Entity): boolean {
-  if (e.hp <= 0 || e.kind === 'building' || isSupply(ctx, e) || isEngineer(ctx, e)) return false;
+  if (e.hp <= 0 || e.kind === 'building' || isSupply(ctx, e) || isEngineer(ctx, e) || departing(e)) return false;
   if (getDef(ctx, e).infiniteAmmo) return false;
   return capacityOf(ctx, e) > 0;
 }
@@ -256,11 +291,27 @@ function wantsAmmo(ctx: SimContext, e: Entity): boolean {
 function needs(ctx: SimContext, e: Entity, dispatch: boolean): Need[] {
   const out: Need[] = [];
   const m = materialsNeed(ctx, e);
-  if (m) out.push({ lists: [[materialsType(ctx)!]], room: m.units, materials: true, tier: m.kind === 'construct' ? 2 : 1 });
+  if (m) out.push({ lists: [[materialsType(ctx)!]], room: m.units, into: 'materials', tier: m.kind === 'construct' ? 2 : 1 });
+  let ammoFrac = Infinity;
   if (dispatch ? wantsAmmo(ctx, e) : holdsAmmo(ctx, e)) {
     const room = freeSpace(ctx, e);
     const lists = needLists(ctx, e);
-    if (room > 0 && lists.length) out.push({ lists, room, materials: false, tier: 0 });
+    if (room > 0 && lists.length) {
+      out.push({ lists, room, into: 'ammo', tier: 0 });
+      ammoFrac = total(e.ammo) / capacityOf(ctx, e);
+    }
+  }
+  // rules.fuel: fuel for units (threshold like ammo); the scarcer of ammo / fuel (as a fraction) first.
+  const ft = fuelType(ctx);
+  const fcap = fuelCapacity(ctx, e);
+  if (ft && fcap > 0 && e.hp > 0 && !departing(e)) {
+    const room = Math.floor(fcap - e.fuel! + EPS);
+    const want = dispatch ? e.fuel! <= ctx.world.rules.resupplyThreshold * fcap + EPS : true;
+    if (room > 0 && want) {
+      const n: Need = { lists: [[ft]], room, into: 'fuel', tier: 0 };
+      if (e.fuel! / fcap < ammoFrac && out.length && out[out.length - 1].into === 'ammo') out.splice(out.length - 1, 0, n);
+      else out.push(n);
+    }
   }
   return out;
 }
@@ -273,11 +324,11 @@ function servesMaterials(ctx: SimContext, truck: Entity): boolean {
   const mat = materialsType(ctx);
   if (!mat || truck.deliverToId == null) return false;
   const target = ctx.state.entities[truck.deliverToId];
-  if (!target || buildingKind(ctx, target) === 'depot') return false;
+  if (!target || isStore(ctx, target)) return false;
   if (truck.state === 'loading') {
     const src = alive(ctx, truck.goalId);
     if (!src) return false;
-    return needs(ctx, target, true).find((n) => compatible(src.ammo, n.lists) > 0)?.materials ?? false;
+    return needs(ctx, target, true).find((n) => compatible(src.ammo, n.lists) > 0)?.into === 'materials';
   }
   return (truck.ammo[mat] ?? 0) > 0;
 }
@@ -302,7 +353,7 @@ function materialsInTransit(ctx: SimContext, targetId: EntityId, except: Entity)
 function openNeeds(ctx: SimContext, e: Entity, truck: Entity, claimed: Set<EntityId>): Need[] {
   const out: Need[] = [];
   for (const n of needs(ctx, e, true)) {
-    if (!n.materials) { if (!claimed.has(e.id)) out.push(n); continue; }
+    if (n.into !== 'materials') { if (!claimed.has(e.id)) out.push(n); continue; }
     const room = n.room - materialsInTransit(ctx, e.id, truck);
     if (room > 0) out.push({ ...n, room });
   }
@@ -457,7 +508,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
     }
     case 'delivering': {
       const target = alive(ctx, truck.deliverToId);
-      const depotRun = target !== null && buildingKind(ctx, target) === 'depot';
+      const depotRun = target !== null && isStore(ctx, target);
       const stillWanted = target !== null && (depotRun ? freeSpace(ctx, target) > 0
         : accepts(ctx, target, truck.ammo));
       if (!target || !stillWanted) {
@@ -504,7 +555,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
       if (!near(truck, target)) { truck.state = 'delivering'; delete truck.path; return; }
       let n = 0;
-      if (buildingKind(ctx, target) === 'depot') {
+      if (isStore(ctx, target)) {
         const amounts: Record<string, number> = {};
         let left = freeSpace(ctx, target);
         for (const [t, k] of Object.entries(truck.ammo)) {
@@ -515,10 +566,15 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       } else {
         for (const need of needs(ctx, target, false)) {
           const amounts = allocate(truck.ammo, need.lists, need.room);
-          if (need.materials) {
+          if (need.into === 'materials') {
             const mats: Record<string, number> = {};
             const k = transfer(truck.ammo, mats, amounts);
             target.materials = (target.materials ?? 0) + k;
+            n += k;
+          } else if (need.into === 'fuel') {
+            const tank: Record<string, number> = {};
+            const k = transfer(truck.ammo, tank, amounts);
+            target.fuel = Math.min(fuelCapacity(ctx, target), (target.fuel ?? 0) + k);
             n += k;
           } else {
             n += transfer(truck.ammo, target.ammo, amounts);
@@ -688,7 +744,7 @@ function tryNeed(
   if (routeDangerous(view, truck.layer, truck, route)) return 'unreachable';
 
   truck.deliverToId = c.id;
-  if (!need.materials) claimed.add(c.id);
+  if (need.into !== 'materials') claimed.add(c.id);
   const atSrc = src !== null && (src.id === truck.homeId || near(truck, src));
   if (src && atSrc) {
     transfer(src.ammo, truck.ammo, allocate(src.ammo, lists, cargoRoom));
@@ -701,7 +757,7 @@ function tryNeed(
       return 'sent';
     }
     // Can't reach the depot and nothing on board: try the next consumer / need.
-    if (!need.materials) claimed.delete(c.id);
+    if (need.into !== 'materials') claimed.delete(c.id);
     truck.deliverToId = null;
     return 'skip';
   }
@@ -720,7 +776,7 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
   if (cap <= 0 || total(home.ammo) <= DEPOT_PUSH_FACTORY_FILL * cap + EPS) return false;
   const depots: { e: Entity; d: number }[] = [];
   for (const e of Object.values(ctx.state.entities)) {
-    if (e.side !== truck.side || e.buildRemaining > 0 || claimed.has(e.id) || buildingKind(ctx, e) !== 'depot') continue;
+    if (e.side !== truck.side || e.buildRemaining > 0 || claimed.has(e.id) || !isStore(ctx, e)) continue;
     const dc = capacityOf(ctx, e);
     if (dc <= 0 || total(e.ammo) >= DEPOT_PUSH_DEPOT_FILL * dc - EPS) continue;
     depots.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });

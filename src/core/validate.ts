@@ -130,6 +130,27 @@ function crossCheck(w: World): string[] {
     }
   }
 
+  // ---- fuel rules (phase 8)
+  const fr = w.rules.fuel;
+  if (fr.ammoType !== undefined && !ammo.has(fr.ammoType)) {
+    err('rules.fuel.ammoType', `unknown ammo type '${fr.ammoType}'`);
+  } else if (fr.enabled) {
+    if (fr.ammoType === undefined) {
+      err('rules.fuel.ammoType', 'required when rules.fuel.enabled is on');
+    } else if (!w.buildings.some((b) => b.kind === 'factory' && b.produces.includes(fr.ammoType!))) {
+      err('rules.fuel.ammoType', `no factory produces '${fr.ammoType}'`);
+    }
+  }
+
+  // ---- launch buildings (phase 8)
+  w.units.forEach((u, i) => {
+    if (u.requiresBuilding === undefined || buildings.has(u.requiresBuilding)) return;
+    const other = defOwner.get(u.requiresBuilding);
+    err(`units[${i}].requiresBuilding`, other
+      ? `'${u.requiresBuilding}' is not a building (it is in ${other})`
+      : `unknown building '${u.requiresBuilding}'`);
+  });
+
   // ---- upgrades
   const kindSets = { tower: towers, unit: units, building: buildings } as const;
   w.upgrades.forEach((u, i) => {

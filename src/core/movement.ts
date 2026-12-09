@@ -7,6 +7,8 @@
  * changes, or (if unreachable) every REPATH_RETRY seconds.
  * Air units never stop: they fly through the goal to a point past it and come back.
  * Navigation bookkeeping lives on the entity (pathVersion / goalId / repathAt) so saves are exact.
+ * Phase 8: 'retreating' / 'rearming' units are driven by sustain.ts; 'holding' units go to their
+ * side's rally point (rules.squads). moveAlongPath burns fuel (rules.fuel) per tile moved.
  */
 import type { Entity, SimContext, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
@@ -44,6 +46,10 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
   if (!path) return false;
   let i = e.pathIndex ?? 0;
   let budget = speed * ctx.dt;
+  // rules.fuel: fuelUse per tile actually travelled; an empty tank stops the unit.
+  const burn = e.fuel !== undefined ? (ctx.defs.units.get(e.defId)?.fuelUse ?? 0) : 0;
+  if (burn > 0) budget = Math.min(budget, e.fuel! / burn);
+  const start = budget;
   while (i < path.length) {
     const p = path[i];
     const dx = p.x - e.x, dy = p.y - e.y;
@@ -62,8 +68,18 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
     }
   }
   e.pathIndex = i;
+  if (burn > 0 && e.fuel! > 0) {
+    e.fuel = Math.max(0, e.fuel! - (start - budget) * burn);
+    if (e.fuel <= FUEL_EPS) {
+      e.fuel = 0;
+      // Ground units stop and report once per emptying; air units crash (sustain.ts).
+      if (e.layer !== 'air') ctx.events.push({ type: 'outOfFuel', entityId: e.id });
+    }
+  }
   return i >= path.length;
 }
+
+const FUEL_EPS = 1e-9;
 
 function normAngle(a: number): number {
   const r = a % 360;
@@ -85,7 +101,7 @@ function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
   return log ?? hq ?? any;
 }
 
-function computePath(ctx: SimContext, e: Entity, to: Vec2): Vec2[] | null {
+export function computePath(ctx: SimContext, e: Entity, to: Vec2): Vec2[] | null {
   const movement = ctx.defs.units.get(e.defId)!.movement;
   const path = findPath(ctx.grid, ctx.defs, movement, { x: e.x, y: e.y }, to);
   if (path && movement === 'road' && path.length > 0) {
@@ -149,6 +165,9 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
     if (!def) continue;
     // Supply units are driven by logistics.ts, engineers by construction.ts (via moveAlongPath).
     if (def.behavior === 'supply' || def.behavior === 'engineer') continue;
+    // Retreating / rearming units are driven by sustain.ts.
+    if (e.state === 'retreating' || e.state === 'rearming') continue;
+    if (e.state === 'holding') { updateHolding(ctx, e, def.movement === 'air'); continue; }
 
     if (e.state === 'entrenched') {
       if (!entrenchRelease(ctx, spatial, e, def.entrenchReleaseTime)) continue;
@@ -196,5 +215,33 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
         e.state = 'idle';
       }
     }
+  }
+}
+
+/**
+ * rules.squads: a holding unit goes to its side's rally point and stays there (air units circle
+ * around it); with no rally point it holds where it is. It never stops to engage, but its weapons
+ * fire at whatever comes into range (combat.ts).
+ */
+function updateHolding(ctx: SimContext, e: Entity, air: boolean): void {
+  const rally = ctx.state.sides[e.side].rally;
+  if (!rally) return;
+  const st = ctx.state;
+  const needPath = e.pathVersion === undefined || (!air && e.pathVersion !== ctx.grid.version) ||
+    (!e.path && st.time >= (e.repathAt ?? 0));
+  if (needPath) {
+    e.path = computePath(ctx, e, rally) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.goalId = null;
+    e.repathAt = st.time + REPATH_RETRY;
+  }
+  if (!e.path) return;
+  const done = moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
+  if (done && air) {
+    const last = e.path[e.path.length - 1];
+    const atRally = last !== undefined && last.x === rally.x && last.y === rally.y;
+    e.path = atRally ? [overshootPoint(ctx, e)] : [{ x: rally.x, y: rally.y }];
+    e.pathIndex = 0;
   }
 }

@@ -97,6 +97,10 @@ describe('ref metadata in the schema', () => {
     hq.engineerUnit = 'eng_x';
     w.rules = { ...(w.rules ?? {}), construction: { ...(w.rules?.construction ?? {}), materialsAmmoType: w.ammoTypes[0].id } };
     (w.waves[0].builds ??= []).push({ defId: w.towers[0].id, x: 0, y: 0 });
+    // phase 8 refs: fuel ammo type, launch building
+    const factory = w.buildings.find((b: any) => b.kind === 'factory');
+    w.rules.fuel = { ...(w.rules.fuel ?? {}), ammoType: factory?.produces?.[0] ?? w.ammoTypes[0].id };
+    w.units.push({ ...structuredClone(w.units[0]), id: 'launched_x', requiresBuilding: w.buildings[0].id });
     expect(validateWorld(w).errors).toEqual([]);
 
     const hits: { path: (string | number)[]; key: boolean }[] = [];

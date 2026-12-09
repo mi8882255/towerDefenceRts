@@ -132,8 +132,11 @@ describe('entrenchment release', () => {
 
   const rounds = (e: { ammo: Record<string, number> }) => Object.values(e.ammo).reduce((a, b) => a + b, 0);
 
+  // Phase 7 behaviour of dry entrenched units, without phase 8 retreat (which would pull them back).
+  const noRetreat = (w: WorldInput) => { w.rules!.retreat = { enabled: false }; };
+
   it('digs out when out of ammo and no truck is coming', () => {
-    const sim = new Simulation(diggerWorld());
+    const sim = new Simulation(diggerWorld(noRetreat));
     const ctx = ctxOf(sim);
     placeStructure(ctx, 'player', 'post', 8, 4, true);
     const u = spawnUnit(ctx, 'enemy', 'dry', { x: 15.5, y: 5.5 });
@@ -147,7 +150,7 @@ describe('entrenchment release', () => {
   });
 
   it('stays dug in while dry if an own truck is on its way', () => {
-    const sim = new Simulation(diggerWorld());
+    const sim = new Simulation(diggerWorld(noRetreat));
     const ctx = ctxOf(sim);
     placeStructure(ctx, 'player', 'post', 8, 4, true);
     const u = spawnUnit(ctx, 'enemy', 'dry', { x: 15.5, y: 5.5 });
