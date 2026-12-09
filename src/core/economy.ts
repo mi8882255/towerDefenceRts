@@ -1,0 +1,254 @@
+/**
+ * Economy: income, research, construction, player/AI commands, entity creation/removal.
+ */
+import type { Side } from './schema';
+import type { Command, Entity, EntityId, SimContext, Vec2, WeaponState } from './types';
+import { footprint } from './defs';
+import { canPlace, occupy, release } from './grid';
+import { entityStat, entityWeapons, getDef, isUnlocked, weaponAmmoTypes } from './stats';
+
+/** Ammo fill (fraction of ammoCapacity) for towers/buildings built by a 'build' command. */
+export const BUILT_STRUCTURE_AMMO_FRACTION = 0.5;
+/** Ammo fill for structures pre-placed on the map. */
+export const PREPLACED_STRUCTURE_AMMO_FRACTION = 1;
+/** Ammo fill for spawned units (commands and waves). */
+export const SPAWNED_UNIT_AMMO_FRACTION = 1;
+
+const EPS = 1e-9;
+
+function allocId(ctx: SimContext): EntityId {
+  return ctx.state.nextId++;
+}
+
+/** Keeps e.weapons in sync with entityWeapons (upgrades may add weapons). Preserves state by index. */
+export function syncWeaponStates(ctx: SimContext, e: Entity): void {
+  const ids = entityWeapons(ctx, e);
+  if (ids.length === e.weapons.length && ids.every((id, i) => e.weapons[i].weaponId === id)) return;
+  const old = e.weapons;
+  e.weapons = ids.map((weaponId, i): WeaponState =>
+    old[i]?.weaponId === weaponId ? old[i] : { weaponId, angle: e.angle, cooldown: 0, targetId: null });
+}
+
+/**
+ * Fills ammo to `fraction` of capacity, split evenly between the distinct first ammo types
+ * of the entity's weapons. Infinite-ammo / zero-capacity entities get nothing.
+ */
+function initialAmmo(ctx: SimContext, e: Entity, fraction: number): Record<string, number> {
+  const def = getDef(ctx, e);
+  const cap = Math.floor(entityStat(ctx, e, 'ammoCapacity'));
+  if (def.infiniteAmmo || cap <= 0) return {};
+  const types: string[] = [];
+  for (const w of entityWeapons(ctx, e)) {
+    const t = weaponAmmoTypes(ctx, e, w)[0];
+    if (t && !types.includes(t)) types.push(t);
+  }
+  const out: Record<string, number> = {};
+  if (!types.length) return out;
+  const each = Math.floor((cap * fraction) / types.length);
+  for (const t of types) out[t] = each;
+  return out;
+}
+
+export function spawnUnit(ctx: SimContext, side: Side, unitId: string, at: Vec2): Entity {
+  const def = ctx.defs.units.get(unitId);
+  if (!def) throw new Error(`spawnUnit: unknown unit '${unitId}'`);
+  const angle = side === 'enemy' ? 180 : 0;
+  const e: Entity = {
+    id: allocId(ctx), kind: 'unit', defId: unitId, side,
+    x: at.x, y: at.y, layer: def.movement === 'air' ? 'air' : 'ground',
+    hp: 0, angle, weapons: [], ammo: {}, upgrades: [], buildRemaining: 0,
+    state: 'moving', pathIndex: 0,
+  };
+  e.hp = entityStat(ctx, e, 'hp');
+  syncWeaponStates(ctx, e);
+  e.ammo = initialAmmo(ctx, e, SPAWNED_UNIT_AMMO_FRACTION);
+  ctx.state.entities[e.id] = e;
+  ctx.events.push({ type: 'spawned', entityId: e.id });
+  return e;
+}
+
+/** Creates a tower/building with top-left tile (x, y). Does not check placement or money. */
+export function placeStructure(ctx: SimContext, side: Side, defId: string, x: number, y: number, instant: boolean): Entity {
+  const fp = footprint(ctx.defs, defId);
+  if (!fp) throw new Error(`placeStructure: unknown structure '${defId}'`);
+  const isTower = ctx.defs.towers.has(defId);
+  const e: Entity = {
+    id: allocId(ctx), kind: isTower ? 'tower' : 'building', defId, side,
+    x: x + fp.w / 2, y: y + fp.h / 2, layer: 'ground',
+    hp: 0, angle: side === 'enemy' ? 180 : 0, weapons: [], ammo: {}, upgrades: [],
+    buildRemaining: 0, tile: { x, y, w: fp.w, h: fp.h },
+  };
+  const def = getDef(ctx, e) as { buildTime: number };
+  e.buildRemaining = instant ? 0 : def.buildTime;
+  e.hp = entityStat(ctx, e, 'hp');
+  syncWeaponStates(ctx, e);
+  e.ammo = initialAmmo(ctx, e, instant ? PREPLACED_STRUCTURE_AMMO_FRACTION : BUILT_STRUCTURE_AMMO_FRACTION);
+  const b = ctx.defs.buildings.get(defId);
+  if (b?.kind === 'factory') {
+    e.producing = b.produces[0] ?? null;
+    e.productionProgress = 0;
+    e.trucks = [];
+    e.truckRebuild = 0;
+  }
+  ctx.state.entities[e.id] = e;
+  occupy(ctx.grid, e.id, x, y, fp.w, fp.h);
+  return e;
+}
+
+/** Removes an entity, frees its tiles and clears every reference to it. */
+export function removeEntity(ctx: SimContext, id: EntityId): void {
+  const st = ctx.state;
+  const gone = st.entities[id];
+  if (!gone) return;
+  delete st.entities[id];
+  if (gone.tile) release(ctx.grid, id);
+  for (const e of Object.values(st.entities)) {
+    for (const w of e.weapons) if (w.targetId === id) w.targetId = null;
+    if (e.trucks && e.trucks.includes(id)) e.trucks = e.trucks.filter((t) => t !== id);
+    if (e.deliverToId === id) e.deliverToId = null;
+    if (e.homeId === id) delete e.homeId;
+  }
+  for (const p of st.projectiles) if (p.targetId === id) p.targetId = null;
+}
+
+// ---------------------------------------------------------------- commands
+
+function localUpgradeCost(ctx: SimContext, e: Entity): number {
+  let c = 0;
+  for (const id of e.upgrades) c += ctx.defs.upgrades.get(id)?.cost ?? 0;
+  return c;
+}
+
+/** Runs fn and adds the resulting max-hp increase to current hp of the given entities. */
+function withHpDelta(ctx: SimContext, ents: Entity[], fn: () => void): void {
+  const before = ents.map((e) => entityStat(ctx, e, 'hp'));
+  fn();
+  ents.forEach((e, i) => {
+    const d = entityStat(ctx, e, 'hp') - before[i];
+    if (d > 0) e.hp += d;
+    e.hp = Math.min(e.hp, entityStat(ctx, e, 'hp'));
+  });
+}
+
+export function applyCommand(ctx: SimContext, cmd: Command): void {
+  const reason = check(ctx, cmd);
+  if (reason) ctx.events.push({ type: 'commandRejected', command: cmd, reason });
+}
+
+/** Executes the command; returns a rejection reason or null on success. */
+function check(ctx: SimContext, cmd: Command): string | null {
+  const st = ctx.state;
+  const side = st.sides[cmd.side];
+  if (!side) return 'unknown side';
+  switch (cmd.type) {
+    case 'build': {
+      const def = ctx.defs.towers.get(cmd.defId) ?? ctx.defs.buildings.get(cmd.defId);
+      if (!def) return 'unknown structure';
+      if (!isUnlocked(ctx, cmd.side, cmd.defId)) return 'locked';
+      if (side.money < def.cost) return 'not enough money';
+      const fp = footprint(ctx.defs, cmd.defId)!;
+      if (!canPlace(ctx.grid, ctx.defs, ctx.world, cmd.side, cmd.x, cmd.y, fp.w, fp.h)) return 'cannot place here';
+      side.money -= def.cost;
+      placeStructure(ctx, cmd.side, cmd.defId, cmd.x, cmd.y, false);
+      return null;
+    }
+    case 'sell': {
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side) return 'not your entity';
+      if (e.kind === 'unit') return 'units cannot be sold';
+      if (ctx.defs.buildings.get(e.defId)?.kind === 'hq') return 'cannot sell HQ';
+      const def = getDef(ctx, e);
+      side.money += ctx.world.rules.sellRefund * (def.cost + localUpgradeCost(ctx, e));
+      removeEntity(ctx, e.id);
+      return null;
+    }
+    case 'upgradeEntity': {
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side) return 'not your entity';
+      const up = ctx.defs.upgrades.get(cmd.upgradeId);
+      if (!up) return 'unknown upgrade';
+      if (up.scope !== 'local') return 'not a local upgrade';
+      const def = getDef(ctx, e) as { upgrades?: string[] };
+      if (!def.upgrades?.includes(up.id)) return 'upgrade not available for this entity';
+      if (e.upgrades.includes(up.id)) return 'already upgraded';
+      if (!up.requires.every((r) => side.researched.includes(r) || e.upgrades.includes(r))) return 'requirements not met';
+      if (side.money < up.cost) return 'not enough money';
+      side.money -= up.cost;
+      withHpDelta(ctx, [e], () => { e.upgrades.push(up.id); });
+      syncWeaponStates(ctx, e);
+      return null;
+    }
+    case 'research': {
+      const up = ctx.defs.upgrades.get(cmd.upgradeId);
+      if (!up) return 'unknown upgrade';
+      if (up.scope !== 'global') return 'not a global upgrade';
+      if (side.researched.includes(up.id)) return 'already researched';
+      if (side.researching.some((r) => r.upgradeId === up.id)) return 'already researching';
+      if (!up.requires.every((r) => side.researched.includes(r))) return 'requirements not met';
+      if (ctx.world.buildings.some((b) => b.kind === 'lab')) {
+        const hasLab = Object.values(st.entities).some((e) => e.side === cmd.side && e.kind === 'building' &&
+          e.buildRemaining <= 0 && ctx.defs.buildings.get(e.defId)?.kind === 'lab');
+        if (!hasLab) return 'requires a lab';
+      }
+      if (side.money < up.cost) return 'not enough money';
+      side.money -= up.cost;
+      side.researching.push({ upgradeId: up.id, remaining: up.researchTime });
+      return null;
+    }
+    case 'spawnUnit': {
+      const def = ctx.defs.units.get(cmd.unitId);
+      if (!def) return 'unknown unit';
+      if (!isUnlocked(ctx, cmd.side, cmd.unitId)) return 'locked';
+      const sp = ctx.world.map.spawns.find((s) => s.id === cmd.spawnId);
+      if (!sp) return 'unknown spawn';
+      if (sp.side !== cmd.side) return 'spawn belongs to the other side';
+      if (side.money < def.cost) return 'not enough money';
+      side.money -= def.cost;
+      spawnUnit(ctx, cmd.side, cmd.unitId, { x: sp.x, y: sp.y });
+      return null;
+    }
+    case 'setProduction': {
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side) return 'not your entity';
+      const b = ctx.defs.buildings.get(e.defId);
+      if (e.kind !== 'building' || b?.kind !== 'factory') return 'not a factory';
+      if (cmd.ammoTypeId !== null && !b.produces.includes(cmd.ammoTypeId)) return 'factory cannot produce this ammo';
+      e.producing = cmd.ammoTypeId;
+      return null;
+    }
+  }
+  return 'unknown command';
+}
+
+// ---------------------------------------------------------------- per tick
+
+export function updateEconomy(ctx: SimContext): void {
+  const st = ctx.state;
+  const { income } = ctx.world.rules;
+  for (const s of ['player', 'enemy'] as const) {
+    const side = st.sides[s];
+    side.money += income[s] * ctx.dt;
+
+    if (side.researching.length) {
+      const still = [];
+      for (const r of side.researching) {
+        r.remaining -= ctx.dt;
+        if (r.remaining > EPS) { still.push(r); continue; }
+        const own = Object.values(st.entities).filter((e) => e.side === s);
+        withHpDelta(ctx, own, () => { side.researched.push(r.upgradeId); });
+        for (const e of own) syncWeaponStates(ctx, e);
+        ctx.events.push({ type: 'researched', side: s, upgradeId: r.upgradeId });
+      }
+      side.researching = still;
+    }
+  }
+
+  for (const e of Object.values(st.entities)) {
+    if (e.buildRemaining <= 0) continue;
+    e.buildRemaining -= ctx.dt;
+    if (e.buildRemaining <= EPS) {
+      e.buildRemaining = 0;
+      ctx.events.push({ type: 'built', entityId: e.id });
+    }
+  }
+}

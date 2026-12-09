@@ -1,0 +1,168 @@
+/**
+ * Unit movement and behaviours (assault / entrench / raider; supply is driven by logistics).
+ *
+ * Goal: nearest enemy HQ (fallback: nearest enemy structure). Raiders go for the nearest
+ * enemy factory/depot first. Paths are recomputed when grid.version changes, the goal
+ * changes, or (if unreachable) every REPATH_RETRY seconds.
+ * Air units never stop: they fly through the goal to a point past it and come back.
+ */
+import type { Entity, SimContext, Vec2 } from './types';
+import type { SpatialHash } from './spatial';
+import { findPath } from './pathfinding';
+import { isRoad } from './grid';
+import { entityStat } from './stats';
+import { engageableTarget } from './combat';
+
+const REPATH_RETRY = 1;
+const AIR_OVERSHOOT = 3;
+const ARRIVE_EPS = 1e-6;
+
+/**
+ * Bookkeeping not stored in GameState (cache-like; rebuilt on demand). Keyed by entity object,
+ * so it is per-simulation and deterministic.
+ */
+interface NavMemo { version: number; goalId: number; retryAt: number; overshoot: boolean }
+const nav = new WeakMap<Entity, NavMemo>();
+
+/** Target-priority hook used by combat target selection (higher = preferred). */
+export function targetPriority(ctx: SimContext, shooter: Entity, target: Entity): number {
+  if (shooter.kind !== 'unit') return 0;
+  if (ctx.defs.units.get(shooter.defId)?.behavior !== 'raider') return 0;
+  return isLogisticsTarget(ctx, target) ? 1 : 0;
+}
+
+function isLogisticsTarget(ctx: SimContext, t: Entity): boolean {
+  if (t.kind === 'unit') return ctx.defs.units.get(t.defId)?.behavior === 'supply';
+  if (t.kind === 'building') {
+    const k = ctx.defs.buildings.get(t.defId)?.kind;
+    return k === 'factory' || k === 'depot';
+  }
+  return false;
+}
+
+/**
+ * Moves e along e.path starting at pathIndex by speed*dt. Body angle follows the direction.
+ * Returns true once the last point is reached (or the path is empty).
+ */
+export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolean {
+  const path = e.path;
+  if (!path) return false;
+  let i = e.pathIndex ?? 0;
+  let budget = speed * ctx.dt;
+  while (i < path.length) {
+    const p = path[i];
+    const dx = p.x - e.x, dy = p.y - e.y;
+    const d = Math.hypot(dx, dy);
+    if (d > ARRIVE_EPS) e.angle = normAngle((Math.atan2(dy, dx) * 180) / Math.PI);
+    if (d <= budget) {
+      e.x = p.x; e.y = p.y;
+      budget -= d;
+      i++;
+      if (budget <= ARRIVE_EPS) break;
+    } else {
+      e.x += (dx / d) * budget;
+      e.y += (dy / d) * budget;
+      budget = 0;
+      break;
+    }
+  }
+  e.pathIndex = i;
+  return i >= path.length;
+}
+
+function normAngle(a: number): number {
+  const r = a % 360;
+  return r < 0 ? r + 360 : r;
+}
+
+function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
+  let hq: Entity | null = null, hqD = Infinity;
+  let any: Entity | null = null, anyD = Infinity;
+  let log: Entity | null = null, logD = Infinity;
+  for (const t of Object.values(ctx.state.entities)) {
+    if (t.side === e.side || t.kind === 'unit') continue;
+    const d = Math.hypot(t.x - e.x, t.y - e.y);
+    if (d < anyD) { any = t; anyD = d; }
+    if (t.kind !== 'building') continue;
+    if (ctx.defs.buildings.get(t.defId)?.kind === 'hq' && d < hqD) { hq = t; hqD = d; }
+    if (raider && isLogisticsTarget(ctx, t) && d < logD) { log = t; logD = d; }
+  }
+  return log ?? hq ?? any;
+}
+
+function computePath(ctx: SimContext, e: Entity, to: Vec2): Vec2[] | null {
+  const movement = ctx.defs.units.get(e.defId)!.movement;
+  const path = findPath(ctx.grid, ctx.defs, movement, { x: e.x, y: e.y }, to);
+  if (path && movement === 'road' && path.length > 0) {
+    // Road movers stay on the road: drop the exact off-road goal point.
+    const last = path[path.length - 1];
+    if (!isRoad(ctx.grid, ctx.defs, last.x, last.y)) path.pop();
+  }
+  return path;
+}
+
+function overshootPoint(ctx: SimContext, e: Entity): Vec2 {
+  const { width, height } = ctx.grid;
+  let best: Vec2 = { x: e.x, y: e.y };
+  for (const off of [0, 90, -90, 180]) {
+    const a = ((e.angle + off) * Math.PI) / 180;
+    const p = {
+      x: Math.min(width - 0.5, Math.max(0.5, e.x + Math.cos(a) * AIR_OVERSHOOT)),
+      y: Math.min(height - 0.5, Math.max(0.5, e.y + Math.sin(a) * AIR_OVERSHOOT)),
+    };
+    if (Math.hypot(p.x - e.x, p.y - e.y) >= AIR_OVERSHOOT * 0.66) return p;
+    best = p;
+  }
+  return best;
+}
+
+export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
+  const st = ctx.state;
+  for (const e of Object.values(st.entities)) {
+    if (e.kind !== 'unit') continue;
+    const def = ctx.defs.units.get(e.defId);
+    if (!def) continue;
+    // TODO(logistics phase): supply units are driven by logistics.ts via moveAlongPath.
+    if (def.behavior === 'supply') continue;
+
+    if (e.state === 'entrenched') continue;
+    const air = def.movement === 'air';
+
+    if (!air) {
+      const t = engageableTarget(ctx, spatial, e);
+      if (t) {
+        if (def.behavior === 'entrench' && t.kind !== 'unit') e.state = 'entrenched';
+        else e.state = 'engaging';
+        continue;
+      }
+    }
+
+    const goal = findGoal(ctx, e, def.behavior === 'raider');
+    if (!goal) { e.state = 'idle'; continue; }
+    e.state = 'moving';
+
+    let m = nav.get(e);
+    const needPath = !m || m.goalId !== goal.id || (!air && m.version !== ctx.grid.version) ||
+      (!e.path && st.time >= m.retryAt);
+    if (needPath) {
+      e.path = computePath(ctx, e, { x: goal.x, y: goal.y }) ?? undefined;
+      e.pathIndex = 0;
+      m = { version: ctx.grid.version, goalId: goal.id, retryAt: st.time + REPATH_RETRY, overshoot: false };
+      nav.set(e, m);
+    }
+    if (!e.path) { e.state = 'idle'; continue; }
+
+    const speed = entityStat(ctx, e, 'speed');
+    const done = moveAlongPath(ctx, e, speed);
+    if (done) {
+      if (air) {
+        // Loop: fly past the goal, then come back.
+        m!.overshoot = !m!.overshoot;
+        e.path = m!.overshoot ? [overshootPoint(ctx, e)] : [{ x: goal.x, y: goal.y }];
+        e.pathIndex = 0;
+      } else {
+        e.state = 'idle';
+      }
+    }
+  }
+}

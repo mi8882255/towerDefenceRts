@@ -1,0 +1,305 @@
+/**
+ * Combat: detection, target selection, turret turning, firing, projectiles, damage.
+ *
+ * Distances: buildings are their footprint rectangle (shoot / are hit from their edge),
+ * towers and units are points at their centre.
+ * Projectiles carry the pre-armor damage (ammo.damage * damageMul); the armor multiplier
+ * is applied per victim at impact.
+ */
+import type { Layer, Side } from './schema';
+import type { DefIndex, Entity, Projectile, SimContext, WeaponState } from './types';
+import type { SpatialHash } from './spatial';
+import { getDef, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
+import { removeEntity, syncWeaponStates } from './economy';
+import { targetPriority } from './movement';
+
+const MISS_MIN = 0.5;
+const MISS_MAX = 1.5;
+const HIT_MIN = 0.05;
+const HIT_MAX = 0.98;
+
+/** (entity, weapon index) pairs that already reported outOfAmmo since they last fired. */
+const dryWeapons = new WeakMap<Entity, Set<number>>();
+
+const halfDiagCache = new WeakMap<DefIndex, number>();
+/** Largest centre-to-corner distance of any structure footprint (spatial query margin). */
+function structMargin(defs: DefIndex): number {
+  let m = halfDiagCache.get(defs);
+  if (m === undefined) {
+    m = Math.SQRT1_2;
+    for (const b of defs.buildings.values()) m = Math.max(m, Math.hypot(b.w, b.h) / 2);
+    halfDiagCache.set(defs, m);
+  }
+  return m;
+}
+
+interface Box { x0: number; y0: number; x1: number; y1: number }
+/** Buildings are their footprint rect; towers and units are points (their centre). */
+function box(e: Entity): Box {
+  if (e.kind === 'building' && e.tile) {
+    const t = e.tile;
+    return { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + t.h };
+  }
+  return { x0: e.x, y0: e.y, x1: e.x, y1: e.y };
+}
+
+function gap(a: Box, b: Box): number {
+  const dx = Math.max(0, b.x0 - a.x1, a.x0 - b.x1);
+  const dy = Math.max(0, b.y0 - a.y1, a.y0 - b.y1);
+  return Math.hypot(dx, dy);
+}
+
+/** Distance between two entities' shapes (building footprint edge, else centre). */
+export function entityDist(a: Entity, b: Entity): number {
+  return gap(box(a), box(b));
+}
+
+/** Distance from a point to an entity's shape. */
+export function distTo(x: number, y: number, t: Entity): number {
+  return gap({ x0: x, y0: y, x1: x, y1: y }, box(t));
+}
+
+function bearing(from: Entity, to: { x: number; y: number }): number {
+  return (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI;
+}
+
+/** Signed shortest rotation a -> b in degrees, (-180, 180]. */
+export function angleDiff(a: number, b: number): number {
+  let d = (b - a) % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
+}
+
+function normAngle(a: number): number {
+  const r = a % 360;
+  return r < 0 ? r + 360 : r;
+}
+
+function isAlive(ctx: SimContext, t: Entity): boolean {
+  return ctx.state.entities[t.id] === t && t.hp > 0;
+}
+
+/** Entity can use its weapons at all (not under construction, not a supply truck). */
+export function canShoot(ctx: SimContext, e: Entity): boolean {
+  if (e.buildRemaining > 0 || e.weapons.length === 0) return false;
+  if (e.kind === 'unit' && ctx.defs.units.get(e.defId)?.behavior === 'supply') return false;
+  return true;
+}
+
+interface WeaponCtx {
+  range: number; minRange: number; layers: Layer[]; detRange: number; detAcc: number;
+}
+
+function weaponCtx(ctx: SimContext, e: Entity, weaponId: string): WeaponCtx {
+  return {
+    range: weaponStat(ctx, e, weaponId, 'range'),
+    minRange: ctx.defs.weapons.get(weaponId)?.minRange ?? 0,
+    layers: weaponTargets(ctx, e, weaponId),
+    detRange: entityStat(ctx, e, 'detectionRange'),
+    detAcc: entityStat(ctx, e, 'detectionAccuracy'),
+  };
+}
+
+function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boolean {
+  if (t.side === e.side || !isAlive(ctx, t)) return false;
+  if (!w.layers.includes(t.layer)) return false;
+  const d = entityDist(e, t);
+  if (d > w.detRange || d > w.range || d < w.minRange) return false;
+  if (t.kind === 'unit' && entityStat(ctx, t, 'stealth') > w.detAcc) return false;
+  return true;
+}
+
+/**
+ * Target for weapon slot i (no side effects): the current target if still valid, otherwise
+ * highest targetPriority, then smallest turret rotation, then nearest, then lowest id.
+ */
+export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState): Entity | null {
+  const w = weaponCtx(ctx, e, ws.weaponId);
+  if (ws.targetId !== null) {
+    const cur = ctx.state.entities[ws.targetId];
+    if (cur && validTarget(ctx, e, cur, w)) return cur;
+  }
+  const r = Math.min(w.range, w.detRange);
+  if (r <= 0) return null;
+  let best: Entity | null = null;
+  let bp = -Infinity, ba = Infinity, bd = Infinity;
+  const margin = structMargin(ctx.defs) * (e.kind === 'building' ? 2 : 1);
+  for (const t of spatial.queryRadius(e.x, e.y, r + margin)) {
+    if (!validTarget(ctx, e, t, w)) continue;
+    const p = targetPriority(ctx, e, t);
+    const a = Math.abs(angleDiff(ws.angle, bearing(e, t)));
+    const d = entityDist(e, t);
+    if (p > bp || (p === bp && (a < ba - 1e-9 || (Math.abs(a - ba) <= 1e-9 && d < bd)))) {
+      best = t; bp = p; ba = a; bd = d;
+    }
+  }
+  return best;
+}
+
+/** Ammo type to fire at t, or null if dry. infiniteAmmo -> first type. */
+function pickAmmo(ctx: SimContext, e: Entity, weaponId: string, t: Entity): string | null {
+  const types = weaponAmmoTypes(ctx, e, weaponId);
+  if (getDef(ctx, e).infiniteAmmo) return types[0] ?? null;
+  const per = ctx.defs.weapons.get(weaponId)?.ammoPerShot ?? 1;
+  const armor = getDef(ctx, t).armorClass;
+  let best: string | null = null;
+  let bm = -Infinity;
+  for (const id of types) {
+    if ((e.ammo[id] ?? 0) < per) continue;
+    const m = ctx.defs.ammoTypes.get(id)?.vsArmor[armor] ?? 1;
+    if (m > bm) { bm = m; best = id; }
+  }
+  return best;
+}
+
+/** True if weapon slot has ammo to fire at all (any type), or infinite ammo. */
+export function weaponHasAmmo(ctx: SimContext, e: Entity, weaponId: string): boolean {
+  if (getDef(ctx, e).infiniteAmmo) return true;
+  const per = ctx.defs.weapons.get(weaponId)?.ammoPerShot ?? 1;
+  return weaponAmmoTypes(ctx, e, weaponId).some((id) => (e.ammo[id] ?? 0) >= per);
+}
+
+/** First target any armed weapon (with ammo) of e could engage right now, or null. */
+export function engageableTarget(ctx: SimContext, spatial: SpatialHash, e: Entity): Entity | null {
+  if (!canShoot(ctx, e)) return null;
+  for (const ws of e.weapons) {
+    if (!weaponHasAmmo(ctx, e, ws.weaponId)) continue;
+    const t = acquireTarget(ctx, spatial, e, ws);
+    if (t) return t;
+  }
+  return null;
+}
+
+export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
+  const dt = ctx.dt;
+  for (const e of Object.values(ctx.state.entities)) {
+    if (!isAlive(ctx, e)) continue; // killed earlier this tick
+    syncWeaponStates(ctx, e);
+    for (const ws of e.weapons) ws.cooldown = Math.max(0, ws.cooldown - dt);
+    if (!canShoot(ctx, e)) continue;
+    const turnRate = entityStat(ctx, e, 'turnRate');
+    for (let i = 0; i < e.weapons.length; i++) {
+      const ws = e.weapons[i];
+      const t = acquireTarget(ctx, spatial, e, ws);
+      ws.targetId = t ? t.id : null;
+      if (!t) continue;
+      const diff = angleDiff(ws.angle, bearing(e, t));
+      const step = turnRate * dt;
+      ws.angle = normAngle(Math.abs(diff) <= step ? ws.angle + diff : ws.angle + Math.sign(diff) * step);
+      const wdef = ctx.defs.weapons.get(ws.weaponId)!;
+      if (Math.abs(angleDiff(ws.angle, bearing(e, t))) > wdef.fireArc || ws.cooldown > 0) continue;
+
+      const ammoId = pickAmmo(ctx, e, ws.weaponId, t);
+      if (ammoId === null) {
+        let dry = dryWeapons.get(e);
+        if (!dry) dryWeapons.set(e, (dry = new Set()));
+        if (!dry.has(i)) { dry.add(i); ctx.events.push({ type: 'outOfAmmo', entityId: e.id }); }
+        continue;
+      }
+      dryWeapons.get(e)?.delete(i);
+      fire(ctx, spatial, e, ws, t, ammoId);
+      if (!isAlive(ctx, e)) break;
+    }
+  }
+}
+
+function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState, t: Entity, ammoId: string): void {
+  const wdef = ctx.defs.weapons.get(ws.weaponId)!;
+  const ammo = ctx.defs.ammoTypes.get(ammoId)!;
+  if (!getDef(ctx, e).infiniteAmmo) {
+    e.ammo[ammoId] = (e.ammo[ammoId] ?? 0) - wdef.ammoPerShot;
+  }
+  ws.cooldown = weaponStat(ctx, e, ws.weaponId, 'reloadTime');
+
+  const accuracy = weaponStat(ctx, e, ws.weaponId, 'accuracy');
+  const detAcc = entityStat(ctx, e, 'detectionAccuracy');
+  const evasion = t.kind === 'unit' ? entityStat(ctx, t, 'evasion') : 0;
+  const p = Math.min(HIT_MAX, Math.max(HIT_MIN, accuracy * (0.5 + 0.5 * detAcc) - evasion));
+  const hit = ctx.rng() < p;
+  let tx = t.x, ty = t.y;
+  if (!hit) {
+    const a = ctx.rng() * Math.PI * 2;
+    const r = MISS_MIN + ctx.rng() * (MISS_MAX - MISS_MIN);
+    tx += Math.cos(a) * r;
+    ty += Math.sin(a) * r;
+  }
+  const damage = ammo.damage * weaponStat(ctx, e, ws.weaponId, 'damageMul');
+  ctx.events.push({ type: 'shot', sourceId: e.id, weaponId: ws.weaponId, x: e.x, y: e.y, tx, ty, hit, ammoTypeId: ammoId });
+
+  const proj: Projectile = {
+    id: ctx.state.nextId++, side: e.side, ammoTypeId: ammoId, weaponId: ws.weaponId, sourceId: e.id,
+    x: e.x, y: e.y, tx, ty, speed: weaponStat(ctx, e, ws.weaponId, 'projectileSpeed'),
+    hit, targetId: t.id, damage,
+  };
+  if (proj.speed <= 0) impact(ctx, spatial, proj);
+  else ctx.state.projectiles.push(proj);
+}
+
+export function updateProjectiles(ctx: SimContext, spatial: SpatialHash): void {
+  const st = ctx.state;
+  const keep: Projectile[] = [];
+  const arrived: Projectile[] = [];
+  for (const p of st.projectiles) {
+    if (p.hit && p.targetId !== null) {
+      const t = st.entities[p.targetId];
+      if (t) { p.tx = t.x; p.ty = t.y; }
+    }
+    const dx = p.tx - p.x, dy = p.ty - p.y;
+    const d = Math.hypot(dx, dy);
+    const step = p.speed * ctx.dt;
+    if (d <= step) {
+      p.x = p.tx; p.y = p.ty;
+      arrived.push(p);
+    } else {
+      p.x += (dx / d) * step;
+      p.y += (dy / d) * step;
+      keep.push(p);
+    }
+  }
+  st.projectiles = keep;
+  for (const p of arrived) impact(ctx, spatial, p);
+}
+
+function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
+  const ammo = ctx.defs.ammoTypes.get(p.ammoTypeId)!;
+  ctx.events.push({ type: 'impact', x: p.tx, y: p.ty, radius: ammo.splashRadius, ammoTypeId: p.ammoTypeId });
+  const target = p.targetId !== null ? ctx.state.entities[p.targetId] : undefined;
+  const layer: Layer = target?.layer ?? 'ground';
+  const vs = (t: Entity) => ammo.vsArmor[getDef(ctx, t).armorClass] ?? 1;
+
+  if (p.hit && target && isAlive(ctx, target)) {
+    applyDamage(ctx, target, p.damage * vs(target), p.side);
+  }
+  const R = ammo.splashRadius;
+  if (R <= 0) return;
+  for (const v of spatial.queryRadius(p.tx, p.ty, R + structMargin(ctx.defs))) {
+    if (v.side === p.side || v.layer !== layer || !isAlive(ctx, v)) continue;
+    if (p.hit && v === target) continue;
+    const d = distTo(p.tx, p.ty, v);
+    if (d >= R) continue;
+    const amount = p.damage * vs(v) * (1 - d / R);
+    if (amount > 0) applyDamage(ctx, v, amount, p.side);
+  }
+}
+
+/** Applies damage (entrenched multiplier included); on death: bounty, 'destroyed', removal. */
+export function applyDamage(ctx: SimContext, target: Entity, amount: number, sourceSide: Side): void {
+  if (ctx.state.entities[target.id] !== target || target.hp <= 0) return;
+  if (target.kind === 'unit' && target.state === 'entrenched') {
+    amount *= ctx.defs.units.get(target.defId)?.entrenchedDamageTaken ?? 1;
+  }
+  if (amount <= 0) return;
+  target.hp -= amount;
+  ctx.events.push({ type: 'damage', entityId: target.id, amount });
+  if (target.hp > 0) return;
+  target.hp = 0;
+  if (sourceSide !== target.side && target.kind === 'unit') {
+    ctx.state.sides[sourceSide].money += ctx.defs.units.get(target.defId)?.bounty ?? 0;
+  }
+  ctx.events.push({
+    type: 'destroyed', entityId: target.id, defId: target.defId, kind: target.kind,
+    side: target.side, x: target.x, y: target.y,
+  });
+  removeEntity(ctx, target.id);
+}

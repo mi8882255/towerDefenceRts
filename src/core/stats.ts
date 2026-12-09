@@ -1,0 +1,150 @@
+/**
+ * Effective stats of entities with global (sides[side].researched) and local (entity.upgrades)
+ * upgrades applied. All 'add' effects are applied first, then all 'mul' effects.
+ *
+ * Resolved modifier sets are memoised per GameState, keyed by (side, kind, defId, local upgrades)
+ * and invalidated whenever either side's researched list grows. Pure function of inputs —
+ * the memo never affects results, so determinism is preserved.
+ */
+import type { BuildingDef, Layer, Side, StatName, TowerDef, UnitDef, UpgradeDef, WeaponDef } from './schema';
+import type { World } from './schema';
+import type { DefIndex, Entity, GameState, Grid, SimContext } from './types';
+
+export type CombatantDef = TowerDef | UnitDef | BuildingDef;
+
+const PROB_STATS: ReadonlySet<StatName> = new Set<StatName>(['accuracy', 'detectionAccuracy', 'evasion', 'stealth']);
+const WEAPON_STATS: ReadonlySet<StatName> = new Set<StatName>(['range', 'reloadTime', 'accuracy', 'damageMul', 'projectileSpeed']);
+const MIN_RELOAD = 0.01;
+
+interface Mods {
+  add: Map<StatName, number>;
+  mul: Map<StatName, number>;
+  weapons: string[];
+  layers: Layer[];
+  ammo: string[];
+}
+
+interface Memo { key: string; map: Map<string, Mods> }
+const memos = new WeakMap<GameState, Memo>();
+
+export function getDef(ctx: SimContext, e: Entity): CombatantDef {
+  const d = e.kind === 'unit' ? ctx.defs.units.get(e.defId)
+    : e.kind === 'tower' ? ctx.defs.towers.get(e.defId)
+    : ctx.defs.buildings.get(e.defId);
+  if (!d) throw new Error(`getDef: unknown ${e.kind} def '${e.defId}'`);
+  return d;
+}
+
+function appliesTo(up: UpgradeDef, e: Entity): boolean {
+  const a = up.appliesTo;
+  if (a.kind !== 'any' && a.kind !== e.kind) return false;
+  return a.ids.length === 0 || a.ids.includes(e.defId);
+}
+
+function modsFor(ctx: SimContext, e: Entity): Mods {
+  const st = ctx.state;
+  const validity = `${st.sides.player.researched.length},${st.sides.enemy.researched.length}`;
+  let memo = memos.get(st);
+  if (!memo || memo.key !== validity) {
+    memo = { key: validity, map: new Map() };
+    memos.set(st, memo);
+  }
+  const key = `${e.side}|${e.kind}|${e.defId}|${e.upgrades.join(',')}`;
+  let m = memo.map.get(key);
+  if (m) return m;
+
+  m = { add: new Map(), mul: new Map(), weapons: [], layers: [], ammo: [] };
+  const ids = [...st.sides[e.side].researched, ...e.upgrades];
+  for (const id of ids) {
+    const up = ctx.defs.upgrades.get(id);
+    if (!up || !appliesTo(up, e)) continue;
+    for (const fx of up.effects) {
+      switch (fx.type) {
+        case 'stat':
+          if (fx.op === 'add') m.add.set(fx.stat, (m.add.get(fx.stat) ?? 0) + fx.value);
+          else m.mul.set(fx.stat, (m.mul.get(fx.stat) ?? 1) * fx.value);
+          break;
+        case 'addWeapon': m.weapons.push(fx.weaponId); break;
+        case 'addTargetLayer': if (!m.layers.includes(fx.layer)) m.layers.push(fx.layer); break;
+        case 'addAmmoType': if (!m.ammo.includes(fx.ammoTypeId)) m.ammo.push(fx.ammoTypeId); break;
+        case 'unlock': break;
+      }
+    }
+  }
+  memo.map.set(key, m);
+  return m;
+}
+
+function finish(m: Mods, stat: StatName, base: number): number {
+  let v = (base + (m.add.get(stat) ?? 0)) * (m.mul.get(stat) ?? 1);
+  if (PROB_STATS.has(stat)) v = Math.min(1, Math.max(0, v));
+  else if (stat === 'reloadTime') v = Math.max(MIN_RELOAD, v);
+  else v = Math.max(0, v);
+  return v;
+}
+
+function baseEntityStat(def: CombatantDef, stat: StatName): number {
+  const v = (def as unknown as Record<string, unknown>)[stat];
+  return typeof v === 'number' ? v : 0;
+}
+
+/** Effective entity-level stat (weapon stats return 0 base; use weaponStat for those). */
+export function entityStat(ctx: SimContext, e: Entity, stat: StatName): number {
+  return finish(modsFor(ctx, e), stat, baseEntityStat(getDef(ctx, e), stat));
+}
+
+/** Effective weapon stat; non-weapon stats fall through to entityStat. */
+export function weaponStat(ctx: SimContext, e: Entity, weaponId: string, stat: StatName): number {
+  if (!WEAPON_STATS.has(stat)) return entityStat(ctx, e, stat);
+  const w = ctx.defs.weapons.get(weaponId);
+  if (!w) throw new Error(`weaponStat: unknown weapon '${weaponId}'`);
+  return finish(modsFor(ctx, e), stat, w[stat as keyof WeaponDef] as number);
+}
+
+/** def.weapons followed by weapons added by upgrades (duplicates allowed: a second gun). */
+export function entityWeapons(ctx: SimContext, e: Entity): string[] {
+  const m = modsFor(ctx, e);
+  const base = getDef(ctx, e).weapons;
+  return m.weapons.length ? [...base, ...m.weapons] : base;
+}
+
+export function weaponTargets(ctx: SimContext, e: Entity, weaponId: string): Layer[] {
+  const base = ctx.defs.weapons.get(weaponId)?.targets ?? [];
+  const m = modsFor(ctx, e);
+  if (!m.layers.length) return base;
+  const out = [...base];
+  for (const l of m.layers) if (!out.includes(l)) out.push(l);
+  return out;
+}
+
+export function weaponAmmoTypes(ctx: SimContext, e: Entity, weaponId: string): string[] {
+  const base = ctx.defs.weapons.get(weaponId)?.ammoTypes ?? [];
+  const m = modsFor(ctx, e);
+  if (!m.ammo.length) return base;
+  const out = [...base];
+  for (const a of m.ammo) if (!out.includes(a)) out.push(a);
+  return out;
+}
+
+/** Not locked, or unlocked by a researched global upgrade of this side. */
+export function isUnlocked(ctx: SimContext, side: Side, defId: string): boolean {
+  const d = ctx.defs.towers.get(defId) ?? ctx.defs.units.get(defId) ?? ctx.defs.buildings.get(defId);
+  if (!d) return false;
+  if (!d.locked) return true;
+  for (const id of ctx.state.sides[side].researched) {
+    const up = ctx.defs.upgrades.get(id);
+    if (up?.effects.some((fx) => fx.type === 'unlock' && fx.defId === defId)) return true;
+  }
+  return false;
+}
+
+/**
+ * Read-only context for querying stats outside a tick (UI/HUD): dt 0, no events kept,
+ * rng throws (stat queries never roll).
+ */
+export function makeStatContext(world: World, defs: DefIndex, grid: Grid, state: GameState): SimContext {
+  return {
+    world, defs, grid, state, dt: 0, events: [],
+    rng: () => { throw new Error('makeStatContext: rng is not available outside the simulation'); },
+  };
+}

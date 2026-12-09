@@ -1,14 +1,13 @@
 /// <reference types="vite/client" />
 /**
  * Single place that decides which simulation implementation the UI runs.
- * Swap MockSim for the real `Simulation` from '../core/sim' once it exists:
- *   import { Simulation } from '../core/sim';
- *   export function createSim(world: World): SimLike { return new Simulation(world); }
+ * Runs the real core `Simulation`. (mock-sim.ts is kept only for FALLBACK_WORLD / experiments.)
  */
 import type { World } from '../core/schema';
 import { validateWorld } from '../core/validate';
 import type { Command, DefIndex, GameEvent, GameState, Grid } from '../core/types';
-import { FALLBACK_WORLD, MockSim } from './mock-sim';
+import { Simulation } from '../core/sim';
+import { FALLBACK_WORLD } from './mock-sim';
 
 /** What the UI needs from a simulation (the real core `Simulation` satisfies this). */
 export interface SimLike {
@@ -21,7 +20,7 @@ export interface SimLike {
 }
 
 export function createSim(world: World): SimLike {
-  return new MockSim(world);
+  return new Simulation(world);
 }
 
 // Optional import: the demo world may not exist yet. import.meta.glob yields {} when absent.
