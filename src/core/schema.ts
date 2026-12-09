@@ -17,6 +17,19 @@ const Id = z.string().min(1).regex(/^[a-zA-Z0-9_\-]+$/, 'id: letters, digits, _ 
 const Prob = z.number().min(0).max(1);
 const Pos = z.number().nonnegative();
 
+/**
+ * Target of an id reference (metadata only, no runtime effect). The editor (src/editor/refs.ts)
+ * reads `ref` from the JSON Schema to offer pickers, find usages and rename ids.
+ *   structures — tower or building def id;  anyDef — tower, unit or building def id.
+ * Every new field that holds the id of something else MUST use Ref(...)
+ * (tests/editor-refs.test.ts fails on an unmarked id field).
+ */
+export type RefTarget =
+  | 'armorClasses' | 'ammoTypes' | 'weapons' | 'towers' | 'units' | 'buildings'
+  | 'structures' | 'anyDef' | 'upgrades' | 'spawns';
+/** An `Id` that refers to an item of another collection. */
+const Ref = (to: RefTarget) => Id.meta({ ref: to });
+
 export const SideSchema = z.enum(['player', 'enemy']);
 export type Side = z.infer<typeof SideSchema>;
 
@@ -35,74 +48,75 @@ export type Movement = z.infer<typeof MovementSchema>;
 // ---------------------------------------------------------------- defs
 
 export const ArmorClassSchema = z.object({
-  id: Id,
-  name: z.string(),
+  id: Id.describe('Unique armor class id (referenced by armorClass fields and ammo vsArmor keys)'),
+  name: z.string().describe('Display name'),
 });
 export type ArmorClassDef = z.infer<typeof ArmorClassSchema>;
 
 export const AmmoTypeSchema = z.object({
-  id: Id,
-  name: z.string(),
-  damage: z.number().nonnegative(),
+  id: Id.describe('Unique ammo type id'),
+  name: z.string().describe('Display name'),
+  damage: z.number().nonnegative().describe('Damage per hit, before armor and weapon multipliers'),
   /** armorClassId -> damage multiplier; missing = 1 */
-  vsArmor: z.record(z.string(), z.number().nonnegative()).default({}),
-  splashRadius: z.number().nonnegative().default(0),
+  vsArmor: z.record(z.string().meta({ ref: 'armorClasses' }), z.number().nonnegative()).default({})
+    .describe('Armor class id → damage multiplier; a missing class = 1'),
+  splashRadius: z.number().nonnegative().default(0).describe('Area damage radius, tiles; 0 = single target'),
   /** money per round produced at a factory */
-  cost: z.number().nonnegative().default(0),
-  color: z.string().default('#ffcc00'),
+  cost: z.number().nonnegative().default(0).describe('Money per round produced at a factory'),
+  color: z.string().default('#ffcc00').describe('Projectile / tracer color (#rrggbb)'),
 });
 export type AmmoTypeDef = z.infer<typeof AmmoTypeSchema>;
 
 export const WeaponSchema = z.object({
-  id: Id,
-  name: z.string(),
-  range: z.number().positive(),
-  minRange: z.number().nonnegative().default(0),
+  id: Id.describe('Unique weapon id'),
+  name: z.string().describe('Display name'),
+  range: z.number().positive().describe('Maximum firing range, tiles'),
+  minRange: z.number().nonnegative().default(0).describe('Cannot fire at targets closer than this, tiles'),
   /** seconds between shots */
-  reloadTime: z.number().positive(),
+  reloadTime: z.number().positive().describe('Seconds between shots'),
   /** tiles/s; 0 = instant hit (hitscan) */
-  projectileSpeed: z.number().nonnegative().default(0),
+  projectileSpeed: z.number().nonnegative().default(0).describe('Projectile speed, tiles/s; 0 = instant hit (hitscan)'),
   /** base hit chance before detection / evasion modifiers */
-  accuracy: Prob,
+  accuracy: Prob.describe('Base hit chance 0..1, before detection / evasion modifiers'),
   /** rounds consumed per shot */
-  ammoPerShot: z.number().int().nonnegative().default(1),
+  ammoPerShot: z.number().int().nonnegative().default(1).describe('Rounds consumed per shot'),
   /** ammo types this weapon can fire, in preference order */
-  ammoTypes: z.array(Id).min(1),
+  ammoTypes: z.array(Ref('ammoTypes')).min(1).describe('Ammo types this weapon can fire, in preference order'),
   /** layers it can engage */
-  targets: z.array(LayerSchema).min(1),
-  damageMul: z.number().nonnegative().default(1),
+  targets: z.array(LayerSchema).min(1).describe('Movement layers it can engage (ground / air)'),
+  damageMul: z.number().nonnegative().default(1).describe('Multiplier applied to the ammo damage'),
   /** weapon can fire only if turret is within this many degrees of target bearing */
-  fireArc: z.number().positive().default(5),
+  fireArc: z.number().positive().default(5).describe('Fires only if the turret is within this many degrees of the target bearing'),
 });
 export type WeaponDef = z.infer<typeof WeaponSchema>;
 
 /** Shared combat stats for anything that can shoot / be shot. */
 const CombatantBase = {
-  id: Id,
-  name: z.string(),
-  cost: z.number().nonnegative(),
-  hp: z.number().positive(),
-  armorClass: Id,
+  id: Id.describe('Unique id, shared namespace for towers, units and buildings'),
+  name: z.string().describe('Display name'),
+  cost: z.number().nonnegative().describe('Price in money'),
+  hp: z.number().positive().describe('Hit points'),
+  armorClass: Ref('armorClasses').describe('Armor class (ammo vsArmor multipliers apply to it)'),
   /** turret rotation speed, deg/s */
-  turnRate: z.number().positive().default(90),
-  detectionRange: z.number().nonnegative(),
+  turnRate: z.number().positive().default(90).describe('Turret rotation speed, deg/s'),
+  detectionRange: z.number().nonnegative().describe('How far it sees targets, tiles'),
   /** 0..1: reveals targets with stealth <= detectionAccuracy, also improves hit chance */
-  detectionAccuracy: Prob.default(0.5),
-  weapons: z.array(Id).default([]),
+  detectionAccuracy: Prob.default(0.5).describe('0..1: reveals targets with stealth <= this value, also improves hit chance'),
+  weapons: z.array(Ref('weapons')).default([]).describe('Weapons it carries'),
   /** total rounds the entity can store (all ammo types together); 0 = carries no ammo */
-  ammoCapacity: z.number().int().nonnegative().default(0),
+  ammoCapacity: z.number().int().nonnegative().default(0).describe('Total rounds it can store (all ammo types together); 0 = carries no ammo'),
   /** if true, weapons never run dry (e.g. infantry rifles); ammo logic skipped */
-  infiniteAmmo: z.boolean().default(false),
-  color: z.string().default('#888888'),
+  infiniteAmmo: z.boolean().default(false).describe('Weapons never run dry (e.g. infantry rifles); ammo logic skipped'),
+  color: z.string().default('#888888').describe('Draw color (#rrggbb)'),
 };
 
 export const TowerSchema = z.object({
   ...CombatantBase,
-  buildTime: z.number().nonnegative().default(3),
+  buildTime: z.number().nonnegative().default(3).describe('Construction time, seconds'),
   /** upgrades that may be bought for an individual tower */
-  upgrades: z.array(Id).default([]),
+  upgrades: z.array(Ref('upgrades')).default([]).describe('Local upgrades that may be bought for an individual tower'),
   /** must be unlocked by a global upgrade before it can be built */
-  locked: z.boolean().default(false),
+  locked: z.boolean().default(false).describe('Must be unlocked by a global upgrade before it can be built'),
 });
 export type TowerDef = z.infer<typeof TowerSchema>;
 
@@ -116,23 +130,23 @@ export type UnitBehavior = z.infer<typeof UnitBehaviorSchema>;
 
 export const UnitSchema = z.object({
   ...CombatantBase,
-  movement: MovementSchema,
+  movement: MovementSchema.describe('road = road tiles only; ground = any passable terrain, cost-weighted; air = straight line'),
   /** tiles/s */
-  speed: z.number().positive(),
+  speed: z.number().positive().describe('Movement speed, tiles/s'),
   /** 0..1, subtracted from attacker hit chance */
-  evasion: Prob.default(0),
+  evasion: Prob.default(0).describe('0..1, subtracted from the attacker hit chance'),
   /** 0..1, hidden from observers whose detectionAccuracy < stealth */
-  stealth: Prob.default(0),
-  behavior: UnitBehaviorSchema.default('assault'),
+  stealth: Prob.default(0).describe('0..1, hidden from observers whose detectionAccuracy < stealth'),
+  behavior: UnitBehaviorSchema.default('assault').describe('assault = push to enemy HQ; entrench = dig in at the first structure; raider = hunt logistics; supply = ammo truck'),
   /** money for killing it */
-  bounty: z.number().nonnegative().default(0),
+  bounty: z.number().nonnegative().default(0).describe('Money paid for killing it'),
   /** rounds a supply unit can carry */
-  cargo: z.number().int().nonnegative().default(0),
+  cargo: z.number().int().nonnegative().default(0).describe('Rounds a supply unit can carry'),
   /** collision / draw radius, tiles */
-  radius: z.number().positive().default(0.3),
+  radius: z.number().positive().default(0.3).describe('Collision / draw radius, tiles'),
   /** damage multiplier received while entrenched */
-  entrenchedDamageTaken: z.number().nonnegative().default(0.6),
-  locked: z.boolean().default(false),
+  entrenchedDamageTaken: z.number().nonnegative().default(0.6).describe('Damage multiplier received while entrenched'),
+  locked: z.boolean().default(false).describe('Must be unlocked by a global upgrade before it can be trained / sent'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
 
@@ -148,24 +162,24 @@ export type BuildingKind = z.infer<typeof BuildingKindSchema>;
 
 export const BuildingSchema = z.object({
   ...CombatantBase,
-  kind: BuildingKindSchema,
+  kind: BuildingKindSchema.describe('hq = losing it is defeat; factory = makes ammo, owns trucks; depot = ammo storage; barracks / airfield = unit spawn; lab = research'),
   /** footprint in tiles */
-  w: z.number().int().positive().default(2),
-  h: z.number().int().positive().default(2),
-  buildTime: z.number().nonnegative().default(5),
+  w: z.number().int().positive().default(2).describe('Footprint width, tiles'),
+  h: z.number().int().positive().default(2).describe('Footprint height, tiles'),
+  buildTime: z.number().nonnegative().default(5).describe('Construction time, seconds'),
   /** factory: rounds per second produced */
-  productionRate: z.number().nonnegative().default(0),
+  productionRate: z.number().nonnegative().default(0).describe('Factory: rounds produced per second'),
   /** factory: ammo types it can be set to produce */
-  produces: z.array(Id).default([]),
+  produces: z.array(Ref('ammoTypes')).default([]).describe('Factory: ammo types it can be set to produce'),
   /** factory/depot: max stored rounds */
-  storage: z.number().int().nonnegative().default(0),
+  storage: z.number().int().nonnegative().default(0).describe('Factory / depot: max stored rounds'),
   /** factory: unit def id of its supply truck, and how many it keeps alive */
-  truckUnit: Id.optional(),
-  truckCount: z.number().int().nonnegative().default(0),
+  truckUnit: Ref('units').optional().describe('Factory: unit def of its supply truck'),
+  truckCount: z.number().int().nonnegative().default(0).describe('Factory: how many supply trucks it keeps alive'),
   /** seconds to rebuild a lost truck */
-  truckRebuildTime: z.number().nonnegative().default(10),
-  upgrades: z.array(Id).default([]),
-  locked: z.boolean().default(false),
+  truckRebuildTime: z.number().nonnegative().default(10).describe('Seconds to rebuild a lost truck'),
+  upgrades: z.array(Ref('upgrades')).default([]).describe('Local upgrades that may be bought for an individual building'),
+  locked: z.boolean().default(false).describe('Must be unlocked by a global upgrade before it can be built'),
 });
 export type BuildingDef = z.infer<typeof BuildingSchema>;
 
@@ -181,87 +195,96 @@ export const StatNameSchema = z.enum([
 export type StatName = z.infer<typeof StatNameSchema>;
 
 export const UpgradeEffectSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('stat'), stat: StatNameSchema, op: z.enum(['add', 'mul']), value: z.number() }),
+  z.object({
+    type: z.literal('stat'),
+    stat: StatNameSchema.describe('Stat to modify (weapon stats apply to every weapon of the entity)'),
+    op: z.enum(['add', 'mul']).describe('add = stat + value; mul = stat × value'),
+    value: z.number().describe('Amount added or multiplier'),
+  }),
   /** "типы оружия": adds a weapon to affected entities */
-  z.object({ type: z.literal('addWeapon'), weaponId: Id }),
+  z.object({ type: z.literal('addWeapon'), weaponId: Ref('weapons').describe('Weapon added to affected entities') }),
   /** "типы целей": all weapons of affected entities may also target this layer */
-  z.object({ type: z.literal('addTargetLayer'), layer: LayerSchema }),
+  z.object({ type: z.literal('addTargetLayer'), layer: LayerSchema.describe('All weapons of affected entities may also target this layer') }),
   /** lets weapons of affected entities also use this ammo type */
-  z.object({ type: z.literal('addAmmoType'), ammoTypeId: Id }),
+  z.object({ type: z.literal('addAmmoType'), ammoTypeId: Ref('ammoTypes').describe('Ammo type the weapons of affected entities may also use') }),
   /** global only: makes a locked tower/unit/building def available */
-  z.object({ type: z.literal('unlock'), defId: Id }),
+  z.object({ type: z.literal('unlock'), defId: Ref('anyDef').describe('Locked tower / unit / building made available (global upgrades only)') }),
 ]);
 export type UpgradeEffect = z.infer<typeof UpgradeEffectSchema>;
 
 export const UpgradeSchema = z.object({
-  id: Id,
-  name: z.string(),
-  description: z.string().default(''),
-  cost: z.number().nonnegative(),
+  id: Id.describe('Unique upgrade id'),
+  name: z.string().describe('Display name'),
+  description: z.string().default('').describe('Text shown to the player'),
+  cost: z.number().nonnegative().describe('Price in money'),
   /** seconds */
-  researchTime: z.number().nonnegative().default(0),
+  researchTime: z.number().nonnegative().default(0).describe('Research time, seconds'),
   /** global = researched once per side, affects all matching entities; local = bought per entity */
-  scope: z.enum(['global', 'local']),
-  requires: z.array(Id).default([]),
+  scope: z.enum(['global', 'local']).describe('global = researched once per side, affects all matching entities; local = bought per entity'),
+  requires: z.array(Ref('upgrades')).default([]).describe('Upgrades that must be researched first'),
   /** which defs are affected. Empty ids = all entities of that kind. */
   appliesTo: z.object({
-    kind: z.enum(['tower', 'unit', 'building', 'any']),
-    ids: z.array(Id).default([]),
-  }).default({ kind: 'any', ids: [] }),
-  effects: z.array(UpgradeEffectSchema).min(1),
+    kind: z.enum(['tower', 'unit', 'building', 'any']).describe('Kind of defs affected'),
+    // the editor narrows this by `kind` (see refs.ts)
+    ids: z.array(Ref('anyDef')).default([]).describe('Affected def ids of that kind; empty = all entities of that kind'),
+  }).default({ kind: 'any', ids: [] }).describe('Which defs are affected'),
+  effects: z.array(UpgradeEffectSchema).min(1).describe('What the upgrade does'),
 });
 export type UpgradeDef = z.infer<typeof UpgradeSchema>;
 
 // ---------------------------------------------------------------- map
 
 export const TerrainTypeSchema = z.object({
-  id: Id,
+  id: Id.describe('Unique terrain type id'),
   /** single char used in map.rows */
-  char: z.string().length(1),
-  name: z.string(),
+  char: z.string().length(1).describe('Single char used in map.rows (renaming it rewrites the map)'),
+  name: z.string().describe('Display name'),
   /** cost multiplier for 'ground' movement; null = impassable for ground units */
-  groundCost: z.number().positive().nullable(),
+  groundCost: z.number().positive().nullable().describe("Cost multiplier for 'ground' movement; none = impassable for ground units"),
   /** 'road' movers may only use tiles with isRoad */
-  isRoad: z.boolean().default(false),
-  buildable: z.boolean().default(true),
-  color: z.string(),
+  isRoad: z.boolean().default(false).describe("'road' movers may only use tiles with isRoad"),
+  buildable: z.boolean().default(true).describe('Structures may be built on it'),
+  color: z.string().describe('Map color (#rrggbb)'),
 });
 export type TerrainTypeDef = z.infer<typeof TerrainTypeSchema>;
 
 export const SpawnPointSchema = z.object({
-  id: Id,
-  side: SideSchema,
-  x: Pos,
-  y: Pos,
+  id: Id.describe('Unique spawn point id (referenced by waves)'),
+  side: SideSchema.describe('Side whose units appear here'),
+  x: Pos.describe('Position, tiles (tile centre = n + 0.5)'),
+  y: Pos.describe('Position, tiles (tile centre = n + 0.5)'),
 });
 export type SpawnPoint = z.infer<typeof SpawnPointSchema>;
 
 /** Structure pre-placed on the map (HQs, enemy towers, starting factory...) */
 export const PlacedStructureSchema = z.object({
-  defId: Id, // tower or building def id
-  side: SideSchema,
+  defId: Ref('structures').describe('Tower or building def'), // tower or building def id
+  side: SideSchema.describe('Owner side'),
   /** top-left tile */
-  x: z.number().int().nonnegative(),
-  y: z.number().int().nonnegative(),
+  x: z.number().int().nonnegative().describe('Top-left tile x'),
+  y: z.number().int().nonnegative().describe('Top-left tile y'),
 });
 export type PlacedStructure = z.infer<typeof PlacedStructureSchema>;
 
 export const RectSchema = z.object({
-  x: z.number().int().nonnegative(),
-  y: z.number().int().nonnegative(),
-  w: z.number().int().positive(),
-  h: z.number().int().positive(),
+  x: z.number().int().nonnegative().describe('Left tile'),
+  y: z.number().int().nonnegative().describe('Top tile'),
+  w: z.number().int().positive().describe('Width, tiles'),
+  h: z.number().int().positive().describe('Height, tiles'),
 });
 
 export const MapSchema = z.object({
-  width: z.number().int().min(8).max(512),
-  height: z.number().int().min(8).max(512),
+  width: z.number().int().min(8).max(512).describe('Map width, tiles'),
+  height: z.number().int().min(8).max(512).describe('Map height, tiles'),
   /** height strings of width chars each; chars refer to terrainTypes[].char */
-  rows: z.array(z.string()),
-  spawns: z.array(SpawnPointSchema),
-  structures: z.array(PlacedStructureSchema).default([]),
+  rows: z.array(z.string()).describe('`height` strings of `width` chars each; chars refer to terrainTypes[].char'),
+  spawns: z.array(SpawnPointSchema).describe('Spawn points for waves and allied units'),
+  structures: z.array(PlacedStructureSchema).default([]).describe('Structures pre-placed on the map'),
   /** where each side may build; empty = anywhere buildable */
-  buildZones: z.array(z.object({ side: SideSchema, rect: RectSchema })).default([]),
+  buildZones: z.array(z.object({
+    side: SideSchema.describe('Side allowed to build in the zone'),
+    rect: RectSchema.describe('Zone rectangle, tiles'),
+  })).default([]).describe('Where each side may build; none for a side = anywhere buildable'),
 });
 export type MapDef = z.infer<typeof MapSchema>;
 
@@ -269,38 +292,38 @@ export type MapDef = z.infer<typeof MapSchema>;
 
 export const WaveSchema = z.object({
   /** seconds from game start */
-  at: z.number().nonnegative(),
-  side: SideSchema.default('enemy'),
-  spawnId: Id,
+  at: z.number().nonnegative().describe('Start time, seconds from game start'),
+  side: SideSchema.default('enemy').describe('Side the wave units belong to'),
+  spawnId: Ref('spawns').describe('Spawn point the units appear at'),
   groups: z.array(z.object({
-    unitId: Id,
-    count: z.number().int().positive(),
+    unitId: Ref('units').describe('Unit def to spawn'),
+    count: z.number().int().positive().describe('Number of units'),
     /** seconds between consecutive spawns of this group */
-    interval: z.number().nonnegative().default(1),
-  })).min(1),
+    interval: z.number().nonnegative().default(1).describe('Seconds between consecutive spawns of this group'),
+  })).min(1).describe('Unit groups, spawned in parallel'),
 });
 export type WaveDef = z.infer<typeof WaveSchema>;
 
 export const RulesSchema = z.object({
-  tickRate: z.number().int().min(5).max(120).default(20),
-  startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }),
+  tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
+  startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }).describe('Money each side starts with'),
   /** money per second */
-  income: z.object({ player: z.number(), enemy: z.number() }).default({ player: 2, enemy: 0 }),
+  income: z.object({ player: z.number(), enemy: z.number() }).default({ player: 2, enemy: 0 }).describe('Passive income, money per second'),
   /** fraction of cost refunded on sell */
-  sellRefund: Prob.default(0.5),
+  sellRefund: Prob.default(0.5).describe('Fraction 0..1 of the cost refunded on sell'),
   /** a tower requests resupply when ammo < threshold * capacity */
-  resupplyThreshold: Prob.default(0.5),
+  resupplyThreshold: Prob.default(0.5).describe('0..1: a structure requests resupply when ammo < threshold × capacity'),
   /** win when all waves are spent and no enemy units remain (in addition to destroying enemy HQ) */
-  winOnWavesCleared: z.boolean().default(true),
+  winOnWavesCleared: z.boolean().default(true).describe('Also win when all waves are spent and no enemy units remain (besides destroying the enemy HQ)'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
 
 export const WorldSchema = z.object({
-  formatVersion: z.literal(FORMAT_VERSION),
+  formatVersion: z.literal(FORMAT_VERSION).describe('World file format version'),
   meta: z.object({
-    name: z.string(),
-    author: z.string().default(''),
-    description: z.string().default(''),
+    name: z.string().describe('World name'),
+    author: z.string().default('').describe('Author'),
+    description: z.string().default('').describe('Short description'),
   }),
   rules: RulesSchema.default(RulesSchema.parse({})),
   armorClasses: z.array(ArmorClassSchema).min(1),

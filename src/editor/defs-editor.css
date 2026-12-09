@@ -164,3 +164,5 @@ option.de-unknown { color: var(--danger); }
 .de-groups td { padding: 1px 8px 1px 0; }
 .de-groups .de-number { width: 76px; }
 .de-wave > button { margin-left: 30px; }
+.de-focus-flash { box-shadow: 0 0 0 2px #ffd24f !important; border-radius: 4px; animation: de-focus-pulse 0.5s ease-in-out 4; }
+@keyframes de-focus-pulse { 50% { box-shadow: 0 0 0 4px #ffd24f88 !important; background-color: #ffd24f22; } }

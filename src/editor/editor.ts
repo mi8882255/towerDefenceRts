@@ -7,6 +7,7 @@ import type { World, WorldInput } from '../core/schema';
 import { EditorStore } from './store';
 import { mountMapEditor } from './map-editor';
 import { mountDefsEditor } from './defs-editor';
+import { errorPath } from './json-schema';
 import {
   AUTOSAVE_SLOT, copyWorld, deleteSlot, downloadWorld, fileNameFor, listSlots, loadSlot,
   parseImport, pickFile, saveSlot, startAutosave, template, type ImportResult,
@@ -201,7 +202,16 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
       h('span', 'muted small-text', validOpen ? 'click to collapse' : 'click to expand'),
     );
     validList.replaceChildren();
-    for (const e of r.errors.slice(0, 200)) validList.append(h('li', '', e));
+    for (const e of r.errors.slice(0, 200)) {
+      const li = h('li', '', e);
+      const path = errorPath(e);
+      if (path && path !== '(root)') {
+        li.classList.add('ed-err-link');
+        li.title = 'Show in the editor';
+        li.addEventListener('click', () => store.focus(path));
+      }
+      validList.append(li);
+    }
     if (r.errors.length > 200) validList.append(h('li', 'muted', `…and ${r.errors.length - 200} more`));
     valid.classList.toggle('has-errors', !r.ok);
     return r;
@@ -222,9 +232,14 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
 
   // ---------------------------------------------------------------- top bar
   const top = h('div', 'ed-top panel');
+  const undoBtn = btn('Undo', () => store.undo(), 'ghost', 'Ctrl/Cmd+Z');
+  const redoBtn = btn('Redo', () => store.redo(), 'ghost', 'Shift+Ctrl/Cmd+Z');
+  const syncUndo = () => { undoBtn.disabled = !store.canUndo; redoBtn.disabled = !store.canRedo; };
+  syncUndo();
   const nameIn = h('input', 'me-input ed-name');
   nameIn.title = 'World name (meta.name)';
   nameIn.addEventListener('input', () => { const v = nameIn.value; store.update('shell', (w) => { (w.meta ??= { name: '' }).name = v; }, 'meta.name'); });
+  nameIn.addEventListener('blur', () => store.endCoalesce('meta.name'));
   const syncName = () => { if (document.activeElement !== nameIn) nameIn.value = String(store.world?.meta?.name ?? ''); };
   syncName();
   top.append(
@@ -235,8 +250,8 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     btn('Import', openImport, 'ghost', 'Import from a file or pasted JSON'),
     btn('Export', openExport, 'ghost', 'Download .world.json or copy to clipboard'),
     h('span', 'ed-sep'),
-    btn('Undo', () => store.undo(), 'ghost', 'Ctrl/Cmd+Z'),
-    btn('Redo', () => store.redo(), 'ghost', 'Shift+Ctrl/Cmd+Z'),
+    undoBtn,
+    redoBtn,
     h('span', 'spacer'),
     btn('▶ Play test', playTest, 'primary'),
     btn('Back', () => opts.onExit(), 'ghost'),
@@ -257,6 +272,10 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     tabButtons.set(id, b);
     tabs.append(b);
   }
+  // Focus requests (e.g. a click on a validation error): switch to the tab that shows the path.
+  // Registered before the panels mount, so the tab is visible when their own focus listeners run
+  // (a lazily mounted panel subscribes during this dispatch and still receives the request).
+  const unsubFocus = store.onFocus((path) => setTab(tabForPath(path)));
   const unmountMap = mountMapEditor(mapPanel, store, { notify: (t, k) => toast(t, k === 'warn' ? 'warn' : 'info') });
   const unmountSide: Partial<Record<'defs' | 'waves', () => void>> = {};
   function setTab(t: Tab): void {
@@ -265,11 +284,20 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     for (const k of ['defs', 'waves'] as const) sidePanels[k].classList.toggle('hidden', t !== k);
     if (t !== 'map' && !unmountSide[t]) {
       // Mounted lazily on first visit, kept mounted afterwards (they subscribe to the store themselves).
-      try { unmountSide[t] = mountDefsEditor(sidePanels[t], store, { section: t }); } catch (e) {
+      try { unmountSide[t] = mountDefsEditor(sidePanels[t], store, {
+        section: t,
+        notify: (text, kind) => toast(text, kind === 'warn' ? 'warn' : 'info'),
+      }); } catch (e) {
         console.error(e);
         sidePanels[t].replaceChildren(h('div', 'menu-error', `Editor panel failed to load: ${(e as Error).message}`));
       }
     }
+  }
+
+  function tabForPath(path: string): Tab {
+    if (/^map\b/.test(path)) return 'map';
+    if (/^(waves|meta|rules|formatVersion)\b/.test(path)) return 'waves';
+    return 'defs';
   }
 
   el.append(top, tabs, body, valid, toasts);
@@ -279,6 +307,7 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
   // ---------------------------------------------------------------- store, keys, autosave
   const unsub = store.subscribe((_w, origin) => {
     scheduleValidation();
+    syncUndo();
     if (origin !== 'shell') syncName();
   });
   const stopAutosave = startAutosave(store);
@@ -304,6 +333,7 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
       clearTimeout(vTimer);
       window.removeEventListener('keydown', onKey);
       unsub();
+      unsubFocus();
       stopAutosave();
       unmountMap();
       unmountSide.defs?.();

@@ -54,8 +54,13 @@ src/
     game.ts         игровой цикл (fixed step + interpolation), input → Command
     hud.ts          деньги, меню постройки, панель выделенной сущности, исследования
   editor/
+    editor.ts       оболочка: верхняя панель, вкладки Map | Definitions | Waves & rules, панель валидации
+    store.ts        EditorStore — общее состояние редактора (сырой WorldInput), undo/redo, focus-канал
     map-editor.ts   кисти террейна, спавны, структуры, зоны постройки
-    defs-editor.ts  формы для юнитов/оружия/башен/... (генерируются по zod-схеме)
+    defs-editor.ts  вкладки Definitions и Waves & rules (списки, формы, таймлайн волн)
+    form.ts         генерация форм по JSON Schema (без знания конкретных полей)
+    json-schema.ts  z.toJSONSchema(WorldSchema) + чистые хелперы: schemaAt, getAt/setAt, fmtPath/parsePath, blank
+    refs.ts         id-ссылки: правила из метаданных Ref(...) схемы, поиск использований, rename, uniqueId
     io.ts           экспорт/импорт JSON (файл + буфер обмена), localStorage
   main.ts           роутинг: меню → игра / редактор
 electron/
@@ -137,6 +142,42 @@ export class Simulation {
 }
 ```
 
+### Редактор (`src/editor`)
+
+Формы целиком строятся по схеме: новое поле в `schema.ts` появляется в редакторе без правок
+редактора. Метаданные схемы, которые читает редактор (семантику не меняют):
+- `.describe('...')` — подсказка (tooltip) у поля формы; единицы измерения пишем в тексте (tiles, s, deg/s, 0..1).
+- **`Ref(target)`** — поле является id другой сущности (`Id.meta({ ref })`, в JSON Schema это ключ `ref`).
+  `target`: `armorClasses | ammoTypes | weapons | towers | units | buildings | structures` (tower|building)
+  `| anyDef` (tower|unit|building) `| upgrades | spawns`. Ключи record'ов помечаются так же
+  (`z.record(z.string().meta({ ref: 'armorClasses' }), …)` у `vsArmor`).
+  **Каждое новое поле-ссылка на id обязано использовать `Ref(...)`** — иначе не будет выпадающего
+  списка, поиска использований и переименования; тест `tests/editor-refs.test.ts` падает на
+  Id-поле без `Ref` (кроме собственного `id` элемента). Контекстные уточнения — в коде `refs.ts`
+  (`REF_OVERRIDES`: `upgrades[].appliesTo.ids[]` сужается по `appliesTo.kind`).
+- `validate.ts` проверяет ссылки своим кодом (core не зависит от editor); согласованность с
+  метаданными проверяет тест: битый id в любом месте, известном `refs.ts`, даёт ошибку validateWorld по тому же пути.
+
+```ts
+// store.ts — единственный канал изменений мира из UI редактора
+class EditorStore {
+  readonly world: WorldInput;                       // сырой JSON (может быть невалиден)
+  update(origin: string, mutator: (w) => void, coalesceKey?: string): void;
+  endCoalesce(key?: string): void;                  // закрыть шаг undo (blur поля, конец мазка кисти); с key — только если он открыт
+  replace(world: WorldInput, origin?: string): void; // импорт/загрузка, сбрасывает историю
+  undo(): void; redo(): void;
+  readonly canUndo: boolean; readonly canRedo: boolean;
+  validate(): ValidationResult;
+  subscribe(fn: (world, origin) => void): () => void;
+  focus(path: string): void;                        // «покажи это место»: путь в формате ошибок validateWorld (`a.b[2].c`)
+  onFocus(fn: (path: string) => void): () => void;  // оболочка переключает вкладку, панели выделяют/скроллят
+}
+```
+Клик по ошибке в панели валидации → `store.focus(path)`: `map.*` → вкладка Map (структура/спавн/зона
+выделяется, камера центрируется), `waves|meta|rules` → Waves & rules, остальное → Definitions
+(выбирается коллекция и элемент, поле подсвечивается). Смена `terrainTypes[i].char` в форме
+переписывает `map.rows` тем же шагом undo; символ, занятый другим типом террейна, отклоняется.
+
 ## Игровые правила (формулы)
 
 - **Координаты**: тайлы, float; центр тайла (x+0.5, y+0.5). Угол 0° = +x, 90° = +y.
@@ -194,3 +235,33 @@ export class Simulation {
 
 **Правила для воркеров**: не менять `schema.ts`/`types.ts` без согласования (если нужно — опишите в отчёте,
 что и зачем); не трогать чужие модули; `npx tsc --noEmit` и `npx vitest run` для своих файлов должны проходить.
+
+## Фаза 6 (согласовано 2026-12-09): стройка через логистику, вражеский ИИ
+
+Всё новое **выключаемо** правилами мира — по умолчанию поведение как раньше.
+
+### 6a. Стройка и ремонт (`rules.construction`)
+- `hpStartFraction` (0..1, по умолчанию 0.1): HP строящейся структуры растут линейно с прогрессом от этой доли до max.
+- `materials` (bool, выкл): стройматериалы — отдельный `ammoType` (`materialsAmmoType`), завод может их выпускать,
+  грузовики возят их тем же механизмом, что и патроны. У башни/здания поле `materials` (int, сколько единиц нужно,
+  напр. 300 = 3 грузовика по 100). Стройка идёт, только пока доставлено достаточно: прогресс ограничен
+  `доставлено / materials`. Строящаяся структура — потребитель для логистики с приоритетом выше патронов.
+- `repair` (bool, вкл при `materials`): повреждённая структура запрашивает материалы; каждая единица чинит
+  `repairHpPerMaterial` HP. Без материалов ремонта нет.
+- `requireEngineers` (bool, выкл): стройка идёт, только пока рядом (≤1.5 тайла) инженер (`behavior: 'engineer'`).
+  Инженеров держат HQ/барраки (`engineerUnit`, `engineerCount`, как грузовики у завода), отправляются к ближайшей
+  незавершённой постройке; несколько инженеров ускоряют стройку.
+
+### 6b. Вражеский ИИ (`src/ai/`, вне детерминированного ядра)
+- Волны могут содержать `builds: [{defId, x, y}]` — скриптовая постройка врагом (бесплатно, в момент волны).
+- `AiController` — интерфейс `think(view: AiView): Promise<AiDecision>`; `AiView` — компактная сводка состояния
+  для стороны (деньги, свои/видимые чужие сущности, угрозы на дорогах, доступные defs). `AiDecision = { commands: Command[]; say?: string }`.
+  Игровой цикл зовёт `think` раз в `thinkInterval` с, команды попадают в `sim.enqueue` на ближайшем тике.
+  Ядро остаётся детерминированным: реплей = лог команд с номерами тиков.
+- Реализации: `ScriptedAi` (правила: строит ПВО при авиации игрока, пушки на атакуемых дорогах, тратит деньги на юнитов),
+  `LlmAi` (OpenAI-совместимый `/v1/chat/completions`: LM Studio localhost:1234 или любой; ответ — JSON
+  `{commands, say}`, валидация, мусор отбрасывается, при ошибке — fallback на ScriptedAi). `say` — колкие сообщения в чат игры.
+- В мире: `ai: { enemy: 'none' | 'scripted' | 'llm', thinkInterval, personality }` (personality — флейвор для промпта).
+  Эндпоинт/модель/ключ — **не в мире** (мир шарится другу), а в настройках приложения (localStorage). В Electron
+  запрос идёт через main-процесс (нет CORS), в браузере — напрямую (в LM Studio включить CORS).
+- HUD: панель чата (сообщения ИИ + системные), можно свернуть.

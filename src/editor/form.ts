@@ -25,6 +25,8 @@ export interface FormHost {
   /** Set value at path (`undefined` deletes the key / array element). */
   set(path: Path, value: unknown, o?: EditOpts): void;
   mutate(fn: (w: any) => void, o?: EditOpts): void;
+  /** Ends the coalesced edit `key` if it is still open (called when a control loses focus). */
+  endCoalesce(key: string): void;
   /** Persisted UI state of the "update references" checkbox next to id fields. */
   renameRefs: boolean;
 }
@@ -57,12 +59,14 @@ export function btn(text: string, title: string, onClick: () => void, cls = 'sma
   return b;
 }
 
-let focusSerial = 0;
-/** Coalesce key that changes on every new focus of the control → one undo step per field edit. */
-function coalescer(path: Path, ...inputs: HTMLElement[]): () => string {
-  let sess = ++focusSerial;
-  for (const i of inputs) i.addEventListener('focus', () => { sess = ++focusSerial; });
-  return () => `defs:${fmtPath(path)}:${sess}`;
+/**
+ * Coalesce key of a field: edits while the control has focus merge into one undo step;
+ * leaving the control (blur) ends the step, so the next focus starts a new one.
+ */
+function coalescer(host: FormHost, path: Path, ...inputs: HTMLElement[]): () => string {
+  const key = `defs:${fmtPath(path)}`;
+  for (const i of inputs) i.addEventListener('blur', () => host.endCoalesce(key));
+  return () => key;
 }
 
 function tag(e: HTMLElement, path: Path, role = 'v'): void {
@@ -191,7 +195,7 @@ function numberControl(host: FormHost, s: JsonSchema, path: Path, value: unknown
     tag(slider, path, 'slider');
     inputs.push(slider);
   }
-  const key = coalescer(path, ...inputs);
+  const key = coalescer(host, path, ...inputs);
   const commit = (n: number) => {
     host.set(path, n, { coalesce: key() });
     num.classList.remove('de-default-val');
@@ -233,7 +237,7 @@ function stringControl(host: FormHost, s: JsonSchema, path: Path, value: unknown
     tag(picker, path, 'color');
     pickers.push(picker);
   }
-  const key = coalescer(path, input, ...pickers);
+  const key = coalescer(host, path, input, ...pickers);
   input.addEventListener('input', () => {
     host.set(path, input.value, { coalesce: key() });
     input.classList.remove('de-default-val');
@@ -305,7 +309,7 @@ function idControl(host: FormHost, path: Path, value: unknown, coll: Collection)
   input.value = typeof value === 'string' ? value : '';
   input.spellcheck = false;
   tag(input, path);
-  const key = coalescer(path, input);
+  const key = coalescer(host, path, input);
   let original = input.value;
   input.addEventListener('focus', () => { original = String(getAt(host.world(), path) ?? ''); });
   input.addEventListener('input', () => host.set(path, input.value, { coalesce: key() }));

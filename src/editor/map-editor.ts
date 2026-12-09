@@ -6,6 +6,7 @@ import type { Side, WorldInput } from '../core/schema';
 import { Camera } from '../render/camera';
 import { SIDE_COLOR } from '../render/renderer';
 import type { EditorStore } from './store';
+import { parsePath } from './json-schema';
 
 type RawMap = WorldInput['map'];
 type RawTerrain = WorldInput['terrainTypes'][number];
@@ -96,6 +97,8 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     | { kind: 'moveSpawn'; index: number; key: string };
   let drag: Drag | null = null;
   let dirty = true;
+  /** temporary highlight of a focused object (validation error click), tiles */
+  let flash: { x: number; y: number; w: number; h: number; until: number } | null = null;
 
   const cam = new Camera();
   let fitted = false;
@@ -562,6 +565,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     drag = null;
     dirty = true;
     if (!d) return;
+    if (d.kind === 'paint' || d.kind === 'moveSpawn') store.endCoalesce(d.key); // stroke = one undo step
     if (d.kind === 'pan') {
       if (!d.moved && d.button === 2) {
         if (tool === 'structure') eraseAt(p.x, p.y, 'structure');
@@ -779,7 +783,59 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
       ctx.fillText(sp.id, p.x, p.y - r - 4);
     });
 
+    drawFlash();
     drawPreview();
+  }
+
+  function drawFlash(): void {
+    if (!flash) return;
+    const now = performance.now();
+    if (now > flash.until) { flash = null; return; }
+    const r = rectScreen(flash.x, flash.y, flash.w, flash.h);
+    const pad = 4 + 3 * Math.abs(Math.sin(now / 120));
+    ctx.strokeStyle = '#ffd24f';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(r.x - pad, r.y - pad, r.w + pad * 2, r.h + pad * 2);
+    dirty = true; // keep animating
+  }
+
+  /** Reveals `map.structures[i]` / `map.spawns[i]` / `map.buildZones[i]` / `map.rows[y]`: select + center camera. */
+  function focusPath(fpath: string): void {
+    const p = parsePath(fpath);
+    if (p[0] !== 'map') return;
+    const m = getMap();
+    if (!m) return;
+    const [, what, idx] = p;
+    let rect: { x: number; y: number; w: number; h: number } | null = null;
+    if (what === 'structures' && typeof idx === 'number' && m.structures?.[idx]) {
+      const st = m.structures[idx], f = fp(st.defId);
+      setTool('structure');
+      rect = { x: st.x, y: st.y, w: f.w, h: f.h };
+    } else if (what === 'spawns' && typeof idx === 'number' && m.spawns[idx]) {
+      const sp = m.spawns[idx];
+      setTool('spawn');
+      selectedSpawn = idx;
+      rect = { x: sp.x - 0.5, y: sp.y - 0.5, w: 1, h: 1 };
+    } else if (what === 'buildZones' && typeof idx === 'number' && m.buildZones?.[idx]?.rect) {
+      setTool('zone');
+      selectedZone = idx;
+      rect = { ...m.buildZones[idx].rect };
+    } else if (what === 'rows' && typeof idx === 'number' && idx < m.height) {
+      const row = m.rows[idx] ?? '';
+      const known = terrainByChar();
+      const bad = [...row].findIndex((c) => !known.has(c));
+      rect = bad >= 0 && bad < m.width ? { x: bad, y: idx, w: 1, h: 1 } : { x: 0, y: idx, w: m.width, h: 1 };
+    }
+    if (!rect) return;
+    resize(); // the tab may just have become visible
+    if (!fitted) { cam.fit(m.width, m.height); fitted = true; }
+    cam.zoom = Math.max(cam.zoom, Math.min(1.5, (Math.min(cam.viewW, cam.viewH) * 0.8) / (Math.max(rect.w, rect.h) * 24)));
+    // out-of-bounds objects: show the nearest part of the map instead of empty space
+    const clampTo = (v: number, max: number) => Math.max(0, Math.min(max, v));
+    cam.centerOn(clampTo(rect.x + rect.w / 2, m.width), clampTo(rect.y + rect.h / 2, m.height));
+    flash = { ...rect, until: performance.now() + 2000 };
+    renderOptions();
+    dirty = true;
   }
 
   function outlineTiles(cells: Tile[], color: string, fill?: string): void {
@@ -861,6 +917,8 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     updateStatus();
   });
 
+  const unsubFocus = store.onFocus(focusPath);
+
   setTool('brush');
   resize();
   updateStatus();
@@ -869,6 +927,7 @@ export function mountMapEditor(root: HTMLElement, store: EditorStore, opts: MapE
     cancelAnimationFrame(raf);
     ro.disconnect();
     unsub();
+    unsubFocus();
     window.removeEventListener('keydown', onKey);
     root.replaceChildren();
     root.classList.remove('me-root');

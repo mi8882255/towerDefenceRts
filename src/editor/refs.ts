@@ -1,13 +1,14 @@
 /**
- * Id-reference map for the World JSON. JSON Schema cannot express "this string is
- * the id of a weapon", so the editor keeps the knowledge here: path patterns → collection(s).
+ * Id-reference map for the World JSON. The rules are derived from the `ref` metadata
+ * that `Ref(...)` in src/core/schema.ts puts on id fields (it survives z.toJSONSchema as
+ * a `ref` keyword); a few context-dependent cases are refined here in code.
  *
  * Pure functions (no DOM): reference resolution, reference finder, id rename,
  * unique ids and blank items. Tested in tests/editor-refs.test.ts.
  */
-import type { WorldInput } from '../core/schema';
+import type { RefTarget, WorldInput } from '../core/schema';
 import {
-  blankFromSchema, fmtPath, getAt, humanize, schemaAt, schemaType, worldJsonSchema,
+  blankFromSchema, deref, fmtPath, getAt, humanize, schemaAt, schemaType, worldJsonSchema,
   type JsonSchema, type Path,
 } from './json-schema';
 
@@ -43,6 +44,20 @@ export const COLLECTION_LABEL: Record<Collection, string> = {
 /** Collections whose ids share one namespace (structure defIds, unlock effects). */
 const DEF_NAMESPACE: Collection[] = ['towers', 'units', 'buildings'];
 
+/** `Ref(target)` in the schema → collections the id may come from. */
+export const REF_TARGET_COLLECTIONS: Record<RefTarget, Collection[]> = {
+  armorClasses: ['armorClasses'],
+  ammoTypes: ['ammoTypes'],
+  weapons: ['weapons'],
+  towers: ['towers'],
+  units: ['units'],
+  buildings: ['buildings'],
+  structures: ['towers', 'buildings'],
+  anyDef: DEF_NAMESPACE,
+  upgrades: ['upgrades'],
+  spawns: ['spawns'],
+};
+
 type Target = Collection[] | ((world: any, path: Path) => Collection[]);
 
 export interface RefRule {
@@ -58,28 +73,71 @@ const APPLIES_TO: Record<string, Collection[]> = {
   tower: ['towers'], unit: ['units'], building: ['buildings'], any: DEF_NAMESPACE,
 };
 
-export const REF_RULES: RefRule[] = [
-  { pattern: '*[].armorClass', to: ['armorClasses'] },
-  { pattern: 'towers[].weapons[]', to: ['weapons'] },
-  { pattern: 'units[].weapons[]', to: ['weapons'] },
-  { pattern: 'buildings[].weapons[]', to: ['weapons'] },
-  { pattern: 'weapons[].ammoTypes[]', to: ['ammoTypes'] },
-  { pattern: 'ammoTypes[].vsArmor.{}', to: ['armorClasses'] },
-  { pattern: 'buildings[].produces[]', to: ['ammoTypes'] },
-  { pattern: 'buildings[].truckUnit', to: ['units'] },
-  { pattern: '*[].upgrades[]', to: ['upgrades'] },
-  { pattern: 'upgrades[].requires[]', to: ['upgrades'] },
-  { pattern: 'upgrades[].effects[].weaponId', to: ['weapons'] },
-  { pattern: 'upgrades[].effects[].ammoTypeId', to: ['ammoTypes'] },
-  { pattern: 'upgrades[].effects[].defId', to: DEF_NAMESPACE },
+/**
+ * Context-dependent refinements of schema-derived rules (same pattern → this target wins).
+ * appliesTo.ids is `Ref('anyDef')` in the schema; the editor narrows it by appliesTo.kind.
+ */
+const REF_OVERRIDES: RefRule[] = [
   {
     pattern: 'upgrades[].appliesTo.ids[]',
     to: (w, p) => APPLIES_TO[String(getAt(w, [...p.slice(0, -2), 'kind']) ?? 'any')] ?? DEF_NAMESPACE,
   },
-  { pattern: 'map.structures[].defId', to: ['towers', 'buildings'] },
-  { pattern: 'waves[].spawnId', to: ['spawns'] },
-  { pattern: 'waves[].groups[].unitId', to: ['units'] },
 ];
+
+/**
+ * Walks the JSON Schema and calls `cb` for every string schema, with the pattern tokens
+ * of where it sits (`[]` = array item, `{}` = record key, `*` = record value).
+ */
+export function walkSchemaStrings(
+  root: JsonSchema,
+  cb: (tokens: string[], s: JsonSchema) => void,
+): void {
+  const seen = new Set<JsonSchema>();
+  const visit = (raw: JsonSchema, tokens: string[]) => {
+    const s = deref(raw, root);
+    if (seen.has(raw)) return; // recursion guard (schema is a tree today)
+    seen.add(raw);
+    for (const alt of [...(s.anyOf ?? []), ...(s.oneOf ?? [])]) visit(alt, tokens);
+    if (schemaType(s) === 'string' || (s.type === undefined && s.ref)) cb(tokens, s);
+    for (const [k, ps] of Object.entries(s.properties ?? {})) visit(ps, [...tokens, k]);
+    if (s.items) visit(s.items, [...tokens, '[]']);
+    if (s.propertyNames) visit(s.propertyNames, [...tokens, '{}']);
+    if (s.additionalProperties && typeof s.additionalProperties === 'object') visit(s.additionalProperties, [...tokens, '*']);
+    seen.delete(raw);
+  };
+  visit(root, []);
+}
+
+function tokensToPattern(tokens: string[]): string {
+  let out = '';
+  for (const t of tokens) out += t === '[]' ? '[]' : out ? `.${t}` : t;
+  return out;
+}
+
+/** Rules derived from the `ref` metadata of the world schema (plus REF_OVERRIDES). */
+function deriveRules(): RefRule[] {
+  const rules: RefRule[] = [];
+  walkSchemaStrings(worldJsonSchema(), (tokens, s) => {
+    if (!s.ref) return;
+    const to = REF_TARGET_COLLECTIONS[s.ref as RefTarget];
+    if (!to) throw new Error(`schema: unknown ref target '${s.ref}' at ${tokensToPattern(tokens)}`);
+    const pattern = tokensToPattern(tokens);
+    rules.push({ pattern, to: REF_OVERRIDES.find((o) => o.pattern === pattern)?.to ?? to });
+  });
+  return rules;
+}
+
+let rulesCache: { rules: RefRule[]; compiled: CompiledRule[] } | null = null;
+function rules() {
+  if (!rulesCache) {
+    const r = deriveRules();
+    rulesCache = { rules: r, compiled: r.map((x) => ({ ...compile(x.pattern), to: x.to })) };
+  }
+  return rulesCache;
+}
+
+/** All reference rules (derived from the schema). */
+export function refRules(): readonly RefRule[] { return rules().rules; }
 
 interface CompiledRule { tokens: string[]; key: boolean; to: Target }
 
@@ -93,8 +151,6 @@ function compile(pattern: string): { tokens: string[]; key: boolean } {
   const key = tokens[tokens.length - 1] === '{}';
   return { tokens, key };
 }
-
-const COMPILED: CompiledRule[] = REF_RULES.map((r) => ({ ...compile(r.pattern), to: r.to }));
 
 function matches(tokens: string[], path: Path): boolean {
   if (tokens.length !== path.length) return false;
@@ -114,7 +170,7 @@ function matches(tokens: string[], path: Path): boolean {
  * With `isKey`, `path` is `[...recordPath, someKey]` and the question is about the record's keys.
  */
 export function refTargets(world: unknown, path: Path, isKey = false): Collection[] | null {
-  for (const r of COMPILED) {
+  for (const r of rules().compiled) {
     if (r.key !== isKey) continue;
     if (matches(r.tokens, path)) return typeof r.to === 'function' ? r.to(world, path) : r.to;
   }

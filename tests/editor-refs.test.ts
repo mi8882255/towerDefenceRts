@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import defaultWorld from '../src/content/default-world.json';
 import { validateWorld } from '../src/core/validate';
 import {
-  blankAt, blankItem, duplicateItem, findReferences, idFieldCollection, refOptions, refTargets,
-  renameId, uniqueId, type Collection,
+  blankAt, blankItem, duplicateItem, findReferences, forEachRef, idFieldCollection, refOptions, refRules, refTargets,
+  renameId, uniqueId, walkSchemaStrings, type Collection,
 } from '../src/editor/refs';
 import { schemaAt, setAt, worldJsonSchema, blankFromSchema, fmtPath } from '../src/editor/json-schema';
 
@@ -34,6 +34,84 @@ describe('ref map', () => {
     expect(validateWorld(fresh()).ok).toBe(true);
   });
 });
+
+describe('ref metadata in the schema', () => {
+  /** The `Id` regex of src/core/schema.ts as it appears in the JSON Schema. */
+  const ID_PATTERN = '^[a-zA-Z0-9_\\-]+$';
+  /**
+   * Id-typed fields that are deliberately NOT references (none today). Add a pattern here
+   * only if a new Id field really names no other item; otherwise mark it with Ref(...).
+   */
+  const NOT_A_REF = new Set<string>([]);
+
+  it('every Id-typed field is an own `id` or is marked with Ref(...)', () => {
+    const unmarked: string[] = [];
+    let idFields = 0;
+    walkSchemaStrings(worldJsonSchema(), (tokens, s) => {
+      if (s.pattern !== ID_PATTERN) return;
+      idFields++;
+      const pattern = tokens.join('.');
+      if (s.ref || NOT_A_REF.has(pattern)) return;
+      if (tokens[tokens.length - 1] === 'id') return; // the item's own id
+      unmarked.push(pattern);
+    });
+    expect(idFields).toBeGreaterThan(20);
+    expect(unmarked).toEqual([]);
+  });
+
+  it('own `id` fields are not refs, and every collection item id is recognised', () => {
+    walkSchemaStrings(worldJsonSchema(), (tokens, s) => {
+      if (tokens[tokens.length - 1] === 'id' && tokens[tokens.length - 2] === '[]') expect(s.ref).toBeUndefined();
+    });
+  });
+
+  it('derives the expected rules from the schema', () => {
+    const pats = refRules().map((r) => r.pattern);
+    for (const p of [
+      'towers[].armorClass', 'units[].weapons[]', 'weapons[].ammoTypes[]', 'ammoTypes[].vsArmor.{}',
+      'buildings[].truckUnit', 'buildings[].produces[]', 'upgrades[].requires[]', 'upgrades[].appliesTo.ids[]',
+      'upgrades[].effects[].weaponId', 'upgrades[].effects[].ammoTypeId', 'upgrades[].effects[].defId',
+      'map.structures[].defId', 'waves[].spawnId', 'waves[].groups[].unitId',
+    ]) expect(pats).toContain(p);
+    expect(new Set(pats).size).toBe(pats.length);
+  });
+
+  it('validateWorld reports a dangling id at every reference the metadata knows about', () => {
+    const w = fresh();
+    // make sure every rule occurs at least once
+    w.upgrades.push({
+      id: 'up_all', name: 'All', cost: 1, scope: 'global', requires: [w.upgrades[0].id],
+      appliesTo: { kind: 'tower', ids: [w.towers[0].id] },
+      effects: [
+        { type: 'addWeapon', weaponId: w.weapons[0].id },
+        { type: 'addAmmoType', ammoTypeId: w.ammoTypes[0].id },
+        { type: 'unlock', defId: w.units[0].id },
+      ],
+    });
+    const fac = w.buildings.find((b: any) => b.truckUnit) ?? w.buildings[0];
+    fac.truckUnit ??= w.units[0].id;
+    (fac.upgrades ??= []).push('up_all');
+    expect(validateWorld(w).errors).toEqual([]);
+
+    const hits: { path: (string | number)[]; key: boolean }[] = [];
+    forEachRef(w, (h) => hits.push({ path: [...h.path], key: h.key }));
+    const covered = new Set<string>();
+    for (const h of hits) {
+      const toks = h.path.map((x, i) => (typeof x === 'number' ? '[]' : h.key && i === h.path.length - 1 ? '{}' : x));
+      covered.add(toks.reduce((a, t) => (t === '[]' ? a + t : a ? `${a}.${t}` : t), ''));
+      const copy = structuredClone(w);
+      const parent: any = getAtLocal(copy, h.path.slice(0, -1));
+      const last = h.path[h.path.length - 1];
+      if (h.key) { parent.zz_bogus = parent[last]; delete parent[last]; } else parent[last] = 'zz_bogus';
+      const where = h.key ? fmtPath([...h.path.slice(0, -1), 'zz_bogus']) : fmtPath(h.path);
+      const errs = validateWorld(copy).errors;
+      expect(errs.some((e) => e.startsWith(`${where}:`)), `no error at ${where}: ${errs.join(' | ')}`).toBe(true);
+    }
+    expect([...covered].sort()).toEqual(refRules().map((r) => r.pattern).sort());
+  });
+});
+
+const getAtLocal = (o: any, p: (string | number)[]) => p.reduce((a, k) => a?.[k], o);
 
 describe('rename', () => {
   it('renaming a weapon id updates towers/units/buildings/upgrades refs and stays valid', () => {

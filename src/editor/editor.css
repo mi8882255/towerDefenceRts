@@ -67,3 +67,5 @@
   font-variant-numeric: tabular-nums;
 }
 .me-fit { position: absolute; right: 8px; top: 8px; }
+.ed-errlist li.ed-err-link { cursor: pointer; border-radius: 3px; }
+.ed-errlist li.ed-err-link:hover { background: rgba(255, 179, 168, 0.12); text-decoration: underline; }

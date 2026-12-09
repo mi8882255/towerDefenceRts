@@ -28,6 +28,8 @@ export interface JsonSchema {
   default?: unknown;
   description?: string;
   title?: string;
+  /** Id-reference metadata from `Ref(...)` in src/core/schema.ts (see refs.ts). */
+  ref?: string;
   oneOf?: JsonSchema[];
   anyOf?: JsonSchema[];
   $ref?: string;
@@ -68,6 +70,25 @@ export function fmtPath(path: Path): string {
     else out += out ? `.${p}` : p;
   }
   return out;
+}
+
+/** Inverse of fmtPath: `a.b[2].c` → ['a', 'b', 2, 'c'] (`(root)` / '' → []). */
+export function parsePath(fp: string): Path {
+  const out: PathSeg[] = [];
+  if (!fp || fp === '(root)') return out;
+  for (const part of fp.split('.')) {
+    const m = /^([^[]*)((?:\[\d+\])*)$/.exec(part);
+    if (!m) { out.push(part); continue; }
+    if (m[1]) out.push(m[1]);
+    for (const idx of m[2].matchAll(/\[(\d+)\]/g)) out.push(Number(idx[1]));
+  }
+  return out;
+}
+
+/** Path part of a validateWorld error ("weapons[2].ammoTypes[0]: unknown ..." → "weapons[2].ammoTypes[0]"). */
+export function errorPath(error: string): string {
+  const i = error.indexOf(': ');
+  return i >= 0 ? error.slice(0, i) : '';
 }
 
 /** `{type: X} | {type: null}` → X */

@@ -6,13 +6,17 @@
 import './defs-editor.css';
 import type { EditorStore } from './store';
 import { applyErrors, btn, captureView, el, errorMap, renderForm, renderNode, type EditOpts, type FormHost } from './form';
-import { fmtPath, getAt, schemaAt, setAt, worldJsonSchema, type Path } from './json-schema';
+import { fmtPath, getAt, parsePath, schemaAt, setAt, worldJsonSchema, type Path } from './json-schema';
 import {
   blankAt, blankItem, collectionItems, COLLECTION_LABEL, COLLECTION_PATH, describePath, duplicateItem,
   findReferences, refOptions, type Collection,
 } from './refs';
 
-export interface DefsEditorOpts { section?: 'defs' | 'waves' }
+export interface DefsEditorOpts {
+  section?: 'defs' | 'waves';
+  /** user-facing notice (e.g. a rejected edit) */
+  notify?: (text: string, kind?: 'info' | 'warn') => void;
+}
 
 const DEF_COLLECTIONS: Collection[] = [
   'armorClasses', 'ammoTypes', 'weapons', 'towers', 'units', 'buildings', 'upgrades', 'terrainTypes',
@@ -49,6 +53,7 @@ export function mountDefsEditor(root: HTMLElement, store: EditorStore, opts: Def
     root: worldJsonSchema(),
     world: () => store.world,
     set(path, value, o: EditOpts = {}) {
+      if (terrainCharEdit(path, value, o)) return;
       this.mutate((w) => setAt(w, path, value, (p) => schemaAt(host.root, p, w)?.default), o);
     },
     mutate(fn, o: EditOpts = {}) {
@@ -56,9 +61,45 @@ export function mountDefsEditor(root: HTMLElement, store: EditorStore, opts: Def
       selfEditing = true;
       try { store.update('defs', fn, o.coalesce); } finally { selfEditing = false; }
     },
+    endCoalesce(key: string) { store.endCoalesce(key); },
     get renameRefs() { return uiState.renameRefs; },
     set renameRefs(v: boolean) { uiState.renameRefs = v; },
   };
+
+  /**
+   * terrainTypes[i].char edits rewrite map.rows in the same undo step; a char already used by
+   * another terrain type is rejected. Clearing the field first (backspace, then type) is
+   * supported: the char before clearing is remembered per terrain index.
+   */
+  const charBeforeClear = new Map<number, string>();
+  function terrainCharEdit(path: Path, value: unknown, o: EditOpts): boolean {
+    if (path.length !== 3 || path[0] !== 'terrainTypes' || typeof path[1] !== 'number' || path[2] !== 'char') return false;
+    const i = path[1];
+    const list = (Array.isArray(store.world.terrainTypes) ? store.world.terrainTypes : []) as any[];
+    const taken = (c: string) => list.findIndex((t, j) => j !== i && t?.char === c);
+    const cur = list[i]?.char;
+    const remembered = charBeforeClear.get(i);
+    const from = typeof cur === 'string' && cur.length === 1 ? cur
+      : remembered !== undefined && taken(remembered) < 0 ? remembered : undefined;
+    if (typeof value !== 'string' || value.length !== 1) {
+      if (from !== undefined) charBeforeClear.set(i, from);
+      return false; // intermediate / invalid value: plain set, validation shows it
+    }
+    const clash = taken(value);
+    if (clash >= 0) {
+      opts.notify?.(`Char '${value}' is already used by terrain type '${list[clash]?.id}'`, 'warn');
+      fullRender(); // put the old value back into the input
+      return true;
+    }
+    charBeforeClear.delete(i);
+    host.mutate((w: any) => {
+      w.terrainTypes[i].char = value;
+      if (from !== undefined && from !== value && Array.isArray(w.map?.rows)) {
+        w.map.rows = w.map.rows.map((r: unknown) => (typeof r === 'string' ? r.split(from).join(value) : r));
+      }
+    }, o);
+    return true;
+  }
 
   // ---------------------------------------------------------------- rendering
   const view = section === 'defs' ? defsView(container, store, host, () => errorList, () => errors)
@@ -92,17 +133,60 @@ export function mountDefsEditor(root: HTMLElement, store: EditorStore, opts: Def
     structuralPending = false;
   });
 
+  // Focus requests (clicked validation errors). The shell has already switched to our tab.
+  const mine = (fp: string) => (section === 'waves'
+    ? /^(waves|meta|rules|formatVersion)\b/.test(fp)
+    : !/^(map|waves|meta|rules|formatVersion)\b/.test(fp));
+  const unsubFocus = store.onFocus((fp) => {
+    if (!mine(fp)) return;
+    window.clearTimeout(hiddenTimer);
+    view.reveal?.(parsePath(fp));
+    fullRender();
+    revealField(container, parsePath(fp));
+  });
+
   fullRender();
 
   return () => {
     unsub();
+    unsubFocus();
     window.clearTimeout(softTimer);
     window.clearTimeout(hiddenTimer);
     container.remove();
   };
 }
 
-interface View { render(): void; soft(): void }
+interface View {
+  render(): void;
+  soft(): void;
+  /** Prepare UI state (selection) so that `path` is rendered. */
+  reveal?(path: Path): void;
+}
+
+/**
+ * Scrolls to and highlights the control for `path` (or its closest rendered ancestor).
+ * Controls carry `data-fp`; item containers use role 'row'.
+ */
+function revealField(container: HTMLElement, path: Path): void {
+  for (let n = path.length; n > 0; n--) {
+    const fp = fmtPath(path.slice(0, n));
+    const cands = [...container.querySelectorAll<HTMLElement>(`[data-fp="${CSS.escape(fp)}"]`)]
+      .filter((e) => e.getClientRects().length > 0);
+    if (!cands.length) continue;
+    const order = ['v', 'key', 'list', 'null', 'row', 'add', 'slider', 'color'];
+    cands.sort((a, b) => order.indexOf(a.dataset.role ?? 'v') - order.indexOf(b.dataset.role ?? 'v'));
+    const e = cands[0];
+    e.scrollIntoView({ block: 'center' });
+    // highlight the whole field row when there is one
+    const hl = e.closest<HTMLElement>('.de-field, .de-rec-row, .de-chip, .de-card') ?? e;
+    hl.classList.remove('de-focus-flash');
+    void hl.offsetWidth; // restart the animation
+    hl.classList.add('de-focus-flash');
+    window.setTimeout(() => hl.classList.remove('de-focus-flash'), 2000);
+    if (e.matches('input, select, textarea')) e.focus({ preventScroll: true });
+    return;
+  }
+}
 
 /** Errors under an item path such as `units[3]` (exact or followed by `.` / `[`). */
 function errorsUnder(errs: string[], prefix: string): string[] {
@@ -226,6 +310,8 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
     const errs = errorsUnder(errList(), fmtPath(path));
     const errBox = el('div', 'de-errors');
     errBox.dataset.errbox = '1';
+    errBox.dataset.fp = fmtPath(path);
+    errBox.dataset.role = 'row';
     fillErrors(errBox, errs, fmtPath(path));
     formPane.append(errBox);
 
@@ -312,6 +398,22 @@ function defsView(root: HTMLElement, store: EditorStore, host: FormHost, errList
 
   return {
     render: renderAll,
+    reveal(path) {
+      for (const c of DEF_COLLECTIONS) {
+        const cp = COLLECTION_PATH[c];
+        if (path.length < cp.length || !cp.every((seg, k) => path[k] === seg)) continue;
+        uiState.coll = c;
+        confirmDelete = null;
+        const idx = path[cp.length];
+        if (typeof idx === 'number') {
+          const it = collectionItems(store.world, c)[idx];
+          if (it) uiState.selected.set(c, { id: it.id, index: idx });
+          // make sure the filter does not hide the item
+          if (uiState.filter) { uiState.filter = ''; filter.value = ''; }
+        }
+        return;
+      }
+    },
     soft() {
       // value edits: refresh list labels/badges and the error box; leave the form DOM alone
       renderColls();
@@ -472,6 +574,8 @@ function wavesView(root: HTMLElement, store: EditorStore, host: FormHost, errLis
     const p: Path = ['waves', i];
     const row = el('div', 'de-wave');
     row.dataset.wave = String(i);
+    row.dataset.fp = fmtPath(p);
+    row.dataset.role = 'row';
     row.style.borderLeftColor = spawnColor(w.spawnId);
     const ws = schemaAt(host.root, p, store.world)!;
     const head = el('div', 'de-wave-head');
