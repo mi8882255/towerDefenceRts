@@ -118,6 +118,8 @@ export interface Entity {
   order?: UnitOrder;
   /** ambush: seconds left of being revealed after firing */
   revealed?: number;
+  /** units: own structure it guards (rules.guards) */
+  guardOf?: EntityId;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -200,7 +202,7 @@ export type Command =
   | { type: 'upgradeEntity'; side: Side; entityId: EntityId; upgradeId: string }
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
-  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId }
+  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId; guardId?: EntityId }
   /** rules.squads: set (point) or clear (null) the side's rally point */
   | { type: 'setRally'; side: Side; point: Vec2 | null }
   /** rules.squads: every unit holding at the rally point attacks */
@@ -214,6 +216,7 @@ export type Command =
       | { type: 'matchSpeed' }
       | { type: 'entrench'; x: number; y: number }
       | { type: 'ambush'; x: number; y: number; trigger: AmbushTrigger }
+      | { type: 'guard'; targetId: EntityId }
       | { type: 'resume' } };
 
 // ---------------------------------------------------------------- events (sim -> render/UI), per tick

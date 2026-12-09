@@ -412,6 +412,13 @@ export const OrdersRulesSchema = z.object({
 });
 export type OrdersRules = z.infer<typeof OrdersRulesSchema>;
 
+export const GuardRulesSchema = z.object({
+  enabled: z.boolean().default(true).describe('Units can be assigned to guard an own structure (requested from it or ordered)'),
+  maxPerStructure: z.number().int().nonnegative().default(6).describe('At most this many guards per structure'),
+  repairRate: z.number().nonnegative().default(0.01).describe('Fraction of max hp per second each guard standing next to its damaged structure repairs (paid at rules.repair.costPerHp; works even during the repair delay)'),
+});
+export type GuardRules = z.infer<typeof GuardRulesSchema>;
+
 export const RulesSchema = z.object({
   tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
   startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }).describe('Money each side starts with'),
@@ -430,6 +437,7 @@ export const RulesSchema = z.object({
   squads: SquadRulesSchema.default(SquadRulesSchema.parse({})).describe('Rally points for units a side sends (off by default)'),
   repair: RepairRulesSchema.default(RepairRulesSchema.parse({})).describe('Self-repair of structures for money'),
   orders: OrdersRulesSchema.default(OrdersRulesSchema.parse({})).describe('Unit orders: speed limit, entrench, ambush'),
+  guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
 
