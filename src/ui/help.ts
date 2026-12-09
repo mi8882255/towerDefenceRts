@@ -245,7 +245,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
     side, cost: def.cost, hp: st('hp'), baseHp: def.hp,
     armor: { id: def.armorClass, name: armorName(def.armorClass) },
     detectionRange: st('detectionRange'), detectionAccuracy: st('detectionAccuracy'),
-    turnRate: st('turnRate'), ammoCapacity: st('ammoCapacity'), infiniteAmmo: def.infiniteAmmo,
+    turnRate: st('turnRate'), ammoCapacity: st('ammoCapacity'), infiniteAmmo: def.infiniteAmmo || world.rules.infiniteAmmo,
     weapons, vsArmor, weakTo,
     locked: def.locked,
     available: !def.locked || unlockedBy.some((u) => u.researched),
@@ -262,12 +262,13 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
       abilities: unitAbilities(c, defId, researched, lang),
       canGuard: rules.guards.enabled && fighter,
     };
-    if (rules.fuel.enabled && unitDef.fuelPerShot > 0 && fighter) card.unit.fuelPerShot = unitDef.fuelPerShot;
-    if (rules.fuel.enabled && unitDef.fuel > 0 && fighter) {
+    const fuelOn = rules.fuel.enabled && !rules.infiniteAmmo; // phase 10b: infinite ammo switches fuel off
+    if (fuelOn && unitDef.fuelPerShot > 0 && fighter) card.unit.fuelPerShot = unitDef.fuelPerShot;
+    if (fuelOn && unitDef.fuel > 0 && fighter) {
       card.unit.fuel = { capacity: unitDef.fuel, use: unitDef.fuelUse, ammoName: rules.fuel.ammoType ? ammoName(rules.fuel.ammoType) : '' };
     }
     if (rules.retreat.enabled && fighter) {
-      const ammoCounts = !unitDef.infiniteAmmo && unitDef.ammoCapacity > 0 && weapons.length > 0;
+      const ammoCounts = !card.infiniteAmmo && unitDef.ammoCapacity > 0 && weapons.length > 0;
       card.unit.retreat = {
         ammo: ammoCounts ? unitDef.retreatAmmo : null,
         fuel: card.unit.fuel ? unitDef.retreatFuel : null,

@@ -1,0 +1,658 @@
+{
+  "formatVersion": 1,
+  "meta": {
+    "name": "Defense 1. Hold the Road",
+    "author": "tdrts",
+    "description": "Machine-gun nests against infantry and buggies.",
+    "briefing": "Simple mode: you only build — towers never run out of ammo, no factories, no trucks. Enemy infantry marches down the road to your HQ. Place MG Nests next to the road and spread them out so every soldier walks past several guns. Fast buggies come later. Survive every wave to win.",
+    "loc": {
+      "ru": {
+        "name": "Оборона 1. Удержать дорогу",
+        "description": "Пулемётные гнёзда против пехоты и багги.",
+        "briefing": "Простой режим: вы только строите — у башен бесконечные патроны, нет заводов и грузовиков. Вражеская пехота идёт по дороге к штабу. Ставьте пулемётные гнёзда у дороги и растягивайте их, чтобы каждый солдат проходил мимо нескольких пулемётов. Позже придут быстрые багги. Переживите все волны."
+      },
+      "uk": {
+        "name": "Оборона 1. Утримати дорогу",
+        "description": "Кулеметні гнізда проти піхоти й баггі.",
+        "briefing": "Простий режим: ви лише будуєте — вежі мають нескінченні набої, немає заводів і вантажівок. Ворожа піхота йде дорогою до штабу. Ставте кулеметні гнізда біля дороги й розтягуйте їх, щоб кожен солдат проходив повз кілька кулеметів. Згодом прийдуть швидкі баггі. Переживіть усі хвилі."
+      }
+    }
+  },
+  "rules": {
+    "tickRate": 20,
+    "sellRefund": 0.5,
+    "resupplyThreshold": 0.5,
+    "winOnWavesCleared": true,
+    "logistics": {
+      "maxServiceDistance": 30,
+      "dangerMemory": 45,
+      "dangerRadius": 3,
+      "avoidVisibleThreats": true
+    },
+    "fuel": {
+      "enabled": false
+    },
+    "retreat": {
+      "enabled": true,
+      "resumeFraction": 0.9,
+      "maxWait": 30,
+      "baseRepairRate": 0.01
+    },
+    "squads": {
+      "enabled": false
+    },
+    "startAmmo": {
+      "builtStructures": 1,
+      "placedStructures": 1,
+      "units": 1
+    },
+    "repair": {
+      "enabled": true,
+      "delay": 6,
+      "rate": 0.02,
+      "costPerHp": 0.06
+    },
+    "infiniteAmmo": true,
+    "roles": {
+      "player": "structures",
+      "enemy": "full"
+    },
+    "startMoney": {
+      "player": 200,
+      "enemy": 0
+    },
+    "income": {
+      "player": 2.5,
+      "enemy": 0
+    }
+  },
+  "armorClasses": [
+    {
+      "id": "infantry",
+      "name": "Infantry",
+      "loc": {
+        "ru": {
+          "name": "Пехота"
+        },
+        "uk": {
+          "name": "Піхота"
+        }
+      }
+    },
+    {
+      "id": "light",
+      "name": "Light Vehicle",
+      "loc": {
+        "ru": {
+          "name": "Лёгкая техника"
+        },
+        "uk": {
+          "name": "Легка техніка"
+        }
+      }
+    },
+    {
+      "id": "armored",
+      "name": "Armored",
+      "loc": {
+        "ru": {
+          "name": "Бронетехника"
+        },
+        "uk": {
+          "name": "Бронетехніка"
+        }
+      }
+    },
+    {
+      "id": "structure",
+      "name": "Structure",
+      "loc": {
+        "ru": {
+          "name": "Сооружение"
+        },
+        "uk": {
+          "name": "Споруда"
+        }
+      }
+    },
+    {
+      "id": "air",
+      "name": "Air",
+      "loc": {
+        "ru": {
+          "name": "Авиация"
+        },
+        "uk": {
+          "name": "Авіація"
+        }
+      }
+    }
+  ],
+  "ammoTypes": [
+    {
+      "id": "rifle_rounds",
+      "name": "Rifle Rounds",
+      "damage": 6,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 0.8,
+        "armored": 0.1,
+        "structure": 0.15,
+        "air": 0.3
+      },
+      "splashRadius": 0,
+      "cost": 0.1,
+      "color": "#f2d16b",
+      "loc": {
+        "ru": {
+          "name": "Винтовочные патроны"
+        },
+        "uk": {
+          "name": "Гвинтівкові набої"
+        }
+      }
+    }
+  ],
+  "weapons": [
+    {
+      "id": "mg",
+      "name": "Machine Gun",
+      "range": 4,
+      "reloadTime": 0.25,
+      "projectileSpeed": 0,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Пулемёт"
+        },
+        "uk": {
+          "name": "Кулемет"
+        }
+      }
+    },
+    {
+      "id": "rifle",
+      "name": "Rifle",
+      "range": 3,
+      "reloadTime": 0.5,
+      "projectileSpeed": 0,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Винтовка"
+        },
+        "uk": {
+          "name": "Гвинтівка"
+        }
+      }
+    }
+  ],
+  "towers": [
+    {
+      "id": "mg_nest",
+      "name": "MG Nest",
+      "cost": 90,
+      "hp": 700,
+      "armorClass": "structure",
+      "turnRate": 180,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 600,
+      "buildTime": 3,
+      "upgrades": [
+        "up_turret_motor"
+      ],
+      "color": "#6b8e23",
+      "description": "Cheap machine-gun post that shreds infantry at short range. Barely scratches armor and cannot shoot at aircraft; tanks and bombers kill it.",
+      "loc": {
+        "ru": {
+          "name": "Пулемётное гнездо",
+          "description": "Дешёвая пулемётная точка, косит пехоту на короткой дистанции. Броню почти не берёт и по авиации не стреляет; её убивают танки и бомбардировщики."
+        },
+        "uk": {
+          "name": "Кулеметне гніздо",
+          "description": "Дешева кулеметна точка, косить піхоту на короткій дистанції. Броню майже не бере і по авіації не стріляє; її знищують танки й бомбардувальники."
+        }
+      }
+    }
+  ],
+  "units": [
+    {
+      "id": "infantry",
+      "name": "Infantry",
+      "cost": 30,
+      "hp": 60,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "rifle"
+      ],
+      "infiniteAmmo": true,
+      "movement": "road",
+      "speed": 0.5,
+      "behavior": "assault",
+      "bounty": 8,
+      "radius": 0.25,
+      "color": "#d2b48c",
+      "retreatAmmo": null,
+      "retreatHp": null,
+      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down. Can dig in on order (entrench / ambush).",
+      "loc": {
+        "ru": {
+          "name": "Пехота",
+          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками. По приказу окапывается (окоп / засада)."
+        },
+        "uk": {
+          "name": "Піхота",
+          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками. За наказом окопується (окоп / засідка)."
+        }
+      },
+      "abilities": [
+        "entrench"
+      ]
+    },
+    {
+      "id": "buggy",
+      "name": "Buggy",
+      "cost": 90,
+      "hp": 110,
+      "armorClass": "light",
+      "turnRate": 150,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.55,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 200,
+      "movement": "ground",
+      "speed": 2.2,
+      "behavior": "raider",
+      "bounty": 18,
+      "radius": 0.3,
+      "color": "#c2a24a",
+      "evasion": 0.25,
+      "fuel": 140,
+      "fuelUse": 1,
+      "retreatAmmo": 0,
+      "retreatFuel": 0.2,
+      "description": "Fast, evasive off-road raider that hunts supply trucks, factories and depots. Fragile: machine guns and HE shells stop it.",
+      "loc": {
+        "ru": {
+          "name": "Багги",
+          "description": "Быстрый вёрткий рейдер-вездеход, охотится на грузовики снабжения, заводы и склады. Хрупкий: пулемёты и фугасы его останавливают."
+        },
+        "uk": {
+          "name": "Баггі",
+          "description": "Швидкий вертлявий рейдер-позашляховик, полює на вантажівки постачання, заводи й склади. Крихкий: кулемети й фугаси його зупиняють."
+        }
+      }
+    }
+  ],
+  "buildings": [
+    {
+      "id": "hq",
+      "name": "Headquarters",
+      "kind": "hq",
+      "w": 3,
+      "h": 3,
+      "hp": 1200,
+      "cost": 0,
+      "armorClass": "structure",
+      "detectionRange": 5,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 0,
+      "infiniteAmmo": true,
+      "description": "Headquarters: lose it and you lose the game. Has a machine gun for self-defence and serves as the last-resort base for retreating ground units.",
+      "loc": {
+        "ru": {
+          "name": "Штаб",
+          "description": "Штаб: потеряете его — проиграете. Есть пулемёт для самообороны; служит запасной базой для отступающих наземных войск."
+        },
+        "uk": {
+          "name": "Штаб",
+          "description": "Штаб: втратите його — програєте. Має кулемет для самооборони; слугує запасною базою для наземних військ, що відступають."
+        }
+      }
+    }
+  ],
+  "upgrades": [
+    {
+      "id": "up_turret_motor",
+      "name": "Turret Motor",
+      "scope": "local",
+      "cost": 100,
+      "researchTime": 15,
+      "appliesTo": {
+        "kind": "tower",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "turnRate",
+          "op": "mul",
+          "value": 1.6
+        }
+      ],
+      "description": "Turret turns 60% faster.",
+      "loc": {
+        "ru": {
+          "name": "Привод башни",
+          "description": "Башня поворачивается на 60% быстрее."
+        },
+        "uk": {
+          "name": "Привід башти",
+          "description": "Башта повертається на 60% швидше."
+        }
+      },
+      "requires": []
+    }
+  ],
+  "terrainTypes": [
+    {
+      "id": "grass",
+      "char": ".",
+      "name": "Grass",
+      "loc": {
+        "ru": {
+          "name": "Трава"
+        },
+        "uk": {
+          "name": "Трава"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "color": "#3f6b35"
+    },
+    {
+      "id": "road",
+      "char": "=",
+      "name": "Road",
+      "loc": {
+        "ru": {
+          "name": "Дорога"
+        },
+        "uk": {
+          "name": "Дорога"
+        }
+      },
+      "groundCost": 0.7,
+      "isRoad": true,
+      "buildable": false,
+      "color": "#8a7a5c"
+    },
+    {
+      "id": "bridge",
+      "char": "b",
+      "name": "Bridge",
+      "loc": {
+        "ru": {
+          "name": "Мост"
+        },
+        "uk": {
+          "name": "Міст"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": true,
+      "buildable": false,
+      "color": "#6e5a3a"
+    },
+    {
+      "id": "forest",
+      "char": "f",
+      "name": "Forest",
+      "loc": {
+        "ru": {
+          "name": "Лес"
+        },
+        "uk": {
+          "name": "Ліс"
+        }
+      },
+      "groundCost": 2.5,
+      "isRoad": false,
+      "buildable": true,
+      "color": "#2a4d27"
+    },
+    {
+      "id": "rock",
+      "char": "#",
+      "name": "Rock",
+      "loc": {
+        "ru": {
+          "name": "Скалы"
+        },
+        "uk": {
+          "name": "Скелі"
+        }
+      },
+      "groundCost": null,
+      "isRoad": false,
+      "buildable": false,
+      "color": "#6b6b6b"
+    },
+    {
+      "id": "water",
+      "char": "~",
+      "name": "Water",
+      "loc": {
+        "ru": {
+          "name": "Вода"
+        },
+        "uk": {
+          "name": "Вода"
+        }
+      },
+      "groundCost": null,
+      "isRoad": false,
+      "buildable": false,
+      "color": "#2d5f8a"
+    },
+    {
+      "id": "ore",
+      "char": "$",
+      "name": "Ore Deposit",
+      "loc": {
+        "ru": {
+          "name": "Месторождение руды"
+        },
+        "uk": {
+          "name": "Родовище руди"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "resource": true,
+      "color": "#c9a227"
+    }
+  ],
+  "map": {
+    "width": 40,
+    "height": 20,
+    "rows": [
+      "........................................",
+      "........................................",
+      "...........fff..........................",
+      "..........fffff.........................",
+      "..........fffff.........................",
+      "..........fffff.........................",
+      "...........fff..........................",
+      "........................................",
+      "........................................",
+      "..======================================",
+      "........................................",
+      "........................................",
+      "........................................",
+      ".............................fff........",
+      ".................###........fffff.......",
+      ".................###........fffff.......",
+      ".................###........fffff.......",
+      ".............................fff........",
+      "........................................",
+      "........................................"
+    ],
+    "spawns": [
+      {
+        "id": "p_main",
+        "side": "player",
+        "x": 2.5,
+        "y": 9.5
+      },
+      {
+        "id": "e_main",
+        "side": "enemy",
+        "x": 39.5,
+        "y": 9.5
+      }
+    ],
+    "structures": [
+      {
+        "defId": "hq",
+        "side": "player",
+        "x": 1,
+        "y": 6
+      },
+      {
+        "defId": "hq",
+        "side": "enemy",
+        "x": 36,
+        "y": 5
+      }
+    ],
+    "buildZones": [
+      {
+        "side": "player",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 20,
+          "h": 20
+        }
+      },
+      {
+        "side": "enemy",
+        "rect": {
+          "x": 30,
+          "y": 0,
+          "w": 10,
+          "h": 20
+        }
+      }
+    ]
+  },
+  "waves": [
+    {
+      "at": 15,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 6,
+          "interval": 1.5
+        }
+      ]
+    },
+    {
+      "at": 50,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 10,
+          "interval": 1
+        }
+      ]
+    },
+    {
+      "at": 90,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "buggy",
+          "count": 3,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 8,
+          "interval": 1
+        }
+      ]
+    },
+    {
+      "at": 130,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 18,
+          "interval": 0.7
+        }
+      ]
+    },
+    {
+      "at": 175,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "buggy",
+          "count": 5,
+          "interval": 1.5
+        },
+        {
+          "unitId": "infantry",
+          "count": 16,
+          "interval": 0.6
+        }
+      ]
+    },
+    {
+      "at": 220,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 30,
+          "interval": 0.4
+        },
+        {
+          "unitId": "buggy",
+          "count": 4,
+          "interval": 2
+        }
+      ]
+    }
+  ],
+  "ai": {
+    "enemy": "none",
+    "thinkInterval": 10,
+    "personality": ""
+  }
+}

@@ -4,7 +4,7 @@
  */
 import type { World } from '../core/schema';
 import { RelayClient, loadLastServer, saveLastServer, type StartMsg } from '../net/client';
-import { defaultRelayUrl, normalizeRelayUrl, type GameSetup, type WavesOption } from '../net/protocol';
+import { asFogOption, asVictoryOption, defaultRelayUrl, normalizeRelayUrl, type FogOption, type GameSetup, type VictoryOption, type WavesOption } from '../net/protocol';
 import { parseWorld } from './sim-factory';
 import type { NetGameOptions } from './game';
 import { t } from '../i18n';
@@ -14,7 +14,10 @@ export interface NetDialogOptions {
   world: World;
   worldLabel: string;
   waves: WavesOption;
-  onStart: (world: World, net: NetGameOptions, waves: WavesOption) => void;
+  /** phase 10a: the host's fog / victory choice travels to the guest in the setup */
+  fog?: FogOption;
+  victory?: VictoryOption;
+  onStart: (world: World, net: NetGameOptions, launch: { waves: WavesOption; fog: FogOption; victory: VictoryOption }) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -89,7 +92,11 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
     c.onClose = null;
     client = null;
     close();
-    opts.onStart(r.world, { client: c, side: start.side, seed: start.setup.seed, code: start.code }, start.setup.waves === 'off' ? 'off' : 'world');
+    opts.onStart(r.world, { client: c, side: start.side, seed: start.setup.seed, code: start.code }, {
+      waves: start.setup.waves === 'off' ? 'off' : 'world',
+      fog: asFogOption(start.setup.fog),
+      victory: asVictoryOption(start.setup.victory),
+    });
   };
 
   const run = (fn: () => Promise<void>) => async () => {
@@ -116,6 +123,8 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
       world: JSON.parse(JSON.stringify(opts.world)),
       seed: (Math.random() * 0x7fffffff) | 0,
       waves: opts.waves,
+      fog: opts.fog ?? 'world',
+      victory: opts.victory ?? 'world',
     };
     const started = c.waitStart();
     const room = await c.host(setup);

@@ -40,7 +40,7 @@ import { findPath, nearestRoadTile } from './pathfinding';
 import { distTo } from './combat';
 import { moveAlongPath } from './movement';
 import { spawnUnit } from './economy';
-import { entityStat, entityWeapons, getDef, weaponAmmoTypes } from './stats';
+import { entityStat, entityWeapons, fuelRuleOn, hasInfiniteAmmo, weaponAmmoTypes } from './stats';
 import { isEngineer, materialsNeed, materialsType } from './construction';
 import { type DangerView, dangerView, pruneDanger, routeDangerous, routeLength } from './danger';
 
@@ -260,7 +260,7 @@ function departing(e: Entity): boolean {
 /** rules.fuel ammo type when fuel is on, else null. */
 function fuelType(ctx: SimContext): string | null {
   const f = ctx.world.rules.fuel;
-  return f.enabled && f.ammoType ? f.ammoType : null;
+  return fuelRuleOn(ctx.world.rules) && f.ammoType ? f.ammoType : null;
 }
 
 /** Fuel tank size of a unit that burns fuel (0 = none). */
@@ -277,7 +277,7 @@ function holdsAmmo(ctx: SimContext, e: Entity): boolean {
     const k = buildingKind(ctx, e);
     if (k === 'factory' || k === 'depot' || isStore(ctx, e) || !entityWeapons(ctx, e).length) return false;
   }
-  if (getDef(ctx, e).infiniteAmmo) return false;
+  if (hasInfiniteAmmo(ctx, e)) return false;
   return capacityOf(ctx, e) > 0;
 }
 
@@ -448,7 +448,10 @@ function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[]
  */
 function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[]): void {
   const b = ctx.defs.buildings.get(f.defId)!;
-  const types = (f.producing ? [f.producing] : b.produces).filter((t) => ctx.defs.ammoTypes.has(t));
+  // rules.infiniteAmmo (phase 10b): nobody needs ammo / fuel — a factory makes only construction materials.
+  const mat = ctx.world.rules.infiniteAmmo ? materialsType(ctx) : undefined;
+  const types = (f.producing ? [f.producing] : b.produces)
+    .filter((t) => ctx.defs.ammoTypes.has(t) && (!ctx.world.rules.infiniteAmmo || t === mat));
   if (!types.length) return;
   const rate = entityStat(ctx, f, 'productionRate');
   const cap = capacityOf(ctx, f);

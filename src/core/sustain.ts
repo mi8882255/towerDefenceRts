@@ -32,7 +32,7 @@ import type { Entity, SimContext, Vec2 } from './types';
 import { distTo, weaponHasAmmo } from './combat';
 import { computePath, moveAlongPath } from './movement';
 import { removeEntity } from './economy';
-import { entityStat } from './stats';
+import { entityStat, fuelRuleOn, hasInfiniteAmmo } from './stats';
 import { SUPPLY_RADIUS, isStore, needLists } from './logistics';
 
 /** Air units turn home when the fuel left is at most this × the fuel needed to get there. */
@@ -59,7 +59,7 @@ function isCombatUnit(def: UnitDef): boolean {
 
 /** Ammo capacity if the unit's ammo is tracked (finite ammo, weapons, capacity > 0), else 0. */
 function ammoCap(ctx: SimContext, e: Entity, def: UnitDef): number {
-  if (def.infiniteAmmo || e.weapons.length === 0) return 0;
+  if (hasInfiniteAmmo(ctx, e) || e.weapons.length === 0) return 0;
   return Math.floor(entityStat(ctx, e, 'ammoCapacity'));
 }
 
@@ -319,7 +319,7 @@ function handOver(ctx: SimContext, e: Entity, def: UnitDef, base: Entity): numbe
   let budget = bk.rearmRate * ctx.dt;
   if (budget <= EPS) return 0;
   const cap = ammoCap(ctx, e, def);
-  const ft = ctx.world.rules.fuel.enabled ? ctx.world.rules.fuel.ammoType : undefined;
+  const ft = fuelRuleOn(ctx.world.rules) ? ctx.world.rules.fuel.ammoType : undefined;
   const fuelCap = e.fuel !== undefined && ft ? def.fuel : 0;
   const steps: (() => number)[] = [];
   const ammoStep = () => {

@@ -9,7 +9,7 @@
 import type { Layer, Side } from './schema';
 import type { DefIndex, Entity, Projectile, SimContext, WeaponState } from './types';
 import type { SpatialHash } from './spatial';
-import { getDef, effectiveStealth, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
+import { getDef, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
@@ -140,16 +140,16 @@ export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, 
   return best;
 }
 
-/** Ammo type to fire at t, or null if dry. infiniteAmmo -> first type. */
+/** Ammo type to fire at t (max vsArmor[target armor], ties: list order), or null if dry. Infinite ammo: every type is at hand. */
 function pickAmmo(ctx: SimContext, e: Entity, weaponId: string, t: Entity): string | null {
   const types = weaponAmmoTypes(ctx, e, weaponId);
-  if (getDef(ctx, e).infiniteAmmo) return types[0] ?? null;
+  const infinite = hasInfiniteAmmo(ctx, e);
   const per = ctx.defs.weapons.get(weaponId)?.ammoPerShot ?? 1;
   const armor = getDef(ctx, t).armorClass;
   let best: string | null = null;
   let bm = -Infinity;
   for (const id of types) {
-    if ((e.ammo[id] ?? 0) < per) continue;
+    if (!infinite && (e.ammo[id] ?? 0) < per) continue;
     const m = ctx.defs.ammoTypes.get(id)?.vsArmor[armor] ?? 1;
     if (m > bm) { bm = m; best = id; }
   }
@@ -158,7 +158,7 @@ function pickAmmo(ctx: SimContext, e: Entity, weaponId: string, t: Entity): stri
 
 /** True if weapon slot has ammo to fire at all (any type), or infinite ammo. */
 export function weaponHasAmmo(ctx: SimContext, e: Entity, weaponId: string): boolean {
-  if (getDef(ctx, e).infiniteAmmo) return true;
+  if (hasInfiniteAmmo(ctx, e)) return true;
   const per = ctx.defs.weapons.get(weaponId)?.ammoPerShot ?? 1;
   return weaponAmmoTypes(ctx, e, weaponId).some((id) => (e.ammo[id] ?? 0) >= per);
 }
@@ -214,7 +214,7 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
 
 /** rules.fuel: fuel a shot of e burns (unit def fuelPerShot; 0 = none or e burns no fuel). */
 function shotFuel(ctx: SimContext, e: Entity): number {
-  if (e.kind !== 'unit' || e.fuel === undefined || !ctx.world.rules.fuel.enabled) return 0;
+  if (e.kind !== 'unit' || e.fuel === undefined || !fuelRuleOn(ctx.world.rules)) return 0;
   return ctx.defs.units.get(e.defId)?.fuelPerShot ?? 0;
 }
 
@@ -238,7 +238,7 @@ function burnShotFuel(ctx: SimContext, e: Entity): void {
 function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState, t: Entity, ammoId: string): void {
   const wdef = ctx.defs.weapons.get(ws.weaponId)!;
   const ammo = ctx.defs.ammoTypes.get(ammoId)!;
-  if (!getDef(ctx, e).infiniteAmmo) {
+  if (!hasInfiniteAmmo(ctx, e)) {
     e.ammo[ammoId] = (e.ammo[ammoId] ?? 0) - wdef.ammoPerShot;
   }
   ws.cooldown = weaponStat(ctx, e, ws.weaponId, 'reloadTime');

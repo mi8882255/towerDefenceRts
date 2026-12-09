@@ -23,6 +23,8 @@ import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
 import { canDigIn, isOrderable, liveSelection, toggleInSelection, unitsInRect, type OrderPick } from './orders';
 import { makeStatContext } from '../core/stats';
+import { FogOfWar, fogControls } from './fog';
+import type { Fog } from '../core/schema';
 
 const MAX_STEPS_PER_FRAME = 40;
 const KEY_PAN_SPEED = 900; // px/s
@@ -63,9 +65,16 @@ export interface GameOptions {
 
 export const DEFAULT_LAUNCH: LaunchOptions = { player: 'human', enemy: 'ai', waves: 'world' };
 
-/** World as launched: waves 'off' removes all waves. */
-export function launchWorld(world: World, waves: LaunchOptions['waves']): World {
-  return waves === 'off' ? { ...world, waves: [] } : world;
+/**
+ * World as launched: waves 'off' removes all waves; fog / victory (phase 10a) override rules.fog /
+ * rules.winOnWavesCleared. Always a fresh copy of the rules (the in-game fog toggle mutates rules.fog).
+ */
+export function launchWorld(world: World, launch: Pick<LaunchOptions, 'waves' | 'fog' | 'victory'>): World {
+  const rules = { ...world.rules };
+  if (launch.fog && launch.fog !== 'world') rules.fog = launch.fog;
+  if (launch.victory === 'hq') rules.winOnWavesCleared = false;
+  else if (launch.victory === 'survive') rules.winOnWavesCleared = true;
+  return { ...world, rules, waves: launch.waves === 'off' ? [] : world.waves };
 }
 
 export class Game {
@@ -115,13 +124,16 @@ export class Game {
   /** open help / encyclopedia / briefing modal */
   private closeModal: (() => void) | null = null;
   private outcomeReported = false;
+  /** phase 10a: fog of war of the local side (spectator: of the chosen side) */
+  private fog: FogOfWar;
 
   constructor(private container: HTMLElement, world: World, private opts: GameOptions) {
     this.launch = opts.launch ?? DEFAULT_LAUNCH;
-    this.world = launchWorld(world, this.launch.waves);
+    this.world = launchWorld(world, this.launch);
     this.localSide = opts.net ? opts.net.side
       : this.launch.player === 'human' ? 'player' : this.launch.enemy === 'human' ? 'enemy' : null;
     this.sim = createSim(this.world, opts.net?.seed ?? opts.seed ?? 1);
+    this.fog = new FogOfWar(() => this.sim, this.localSide, this.world.rules.fog);
     container.classList.add('game-screen');
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'game-canvas';
@@ -215,7 +227,19 @@ export class Game {
         this.rallyPick = on;
         if (on) { this.buildDef = null; this.orderPick = null; }
       },
-    }, { localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next });
+    }, {
+      localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next,
+      topExtra: () => fogControls(this.fog, { net: !!this.opts.net, spectator: this.localSide === null, onLevel: (f) => this.setFogLevel(f) }),
+      moneySide: () => this.fog.viewer(),
+      visibleAt: this.fog.visibleAt,
+    });
+  }
+
+  /** Single-player fog toggle: the UI and the AI views (they read world.rules.fog; the core never does). */
+  private setFogLevel(f: Fog): void {
+    if (this.opts.net) return;
+    this.world.rules.fog = f; // launchWorld made the rules a private copy
+    this.fog.setLevel(f);
   }
 
   private helpSource() {
@@ -417,6 +441,9 @@ export class Game {
   restart(): void {
     if (this.opts.net) return;
     this.sim = createSim(this.world, this.opts.seed ?? 1);
+    const view = this.fog.view;
+    this.fog = new FogOfWar(() => this.sim, this.localSide, this.world.rules.fog); // explored / ghosts reset
+    this.fog.view = view;
     this.effects = new Effects(this.sim.defs);
     this.renderer.invalidateTerrain();
     this.hud.destroy();
@@ -458,8 +485,10 @@ export class Game {
     const tickDt = 1 / this.sim.world.rules.tickRate;
     const alpha = Math.min(1, this.acc / tickDt);
 
+    this.fog.update(now);
     if (this.selection.length) {
-      const live = liveSelection(this.sim.state, this.selection);
+      let live = liveSelection(this.sim.state, this.selection);
+      if (this.fog.viewer()) live = live.filter((id) => this.fog.sees(this.sim.state.entities[id])); // hidden enemies drop out
       if (live.length !== this.selection.length) this.selection = live;
     }
     if (this.orderPick && !this.selection.some((id) => isOrderable(this.sim.defs, this.sim.state.entities[id], this.localSide))) this.orderPick = null;
@@ -478,9 +507,10 @@ export class Game {
       now: nowSec,
       buildMode: this.buildDef != null,
       hoverId: this.hoverId,
-      localSide: this.localSide,
+      localSide: this.localSide ?? this.fog.viewer(),
+      fog: this.fog.renderView(),
     });
-    this.effects.draw(this.ctx, this.cam);
+    this.effects.draw(this.ctx, this.cam, this.fog.viewer() ? this.fog.visibleAt : undefined);
     this.hud.update(this.selection);
     if (now - this.aiStatusAt > 200) {
       this.aiStatusAt = now;
@@ -574,8 +604,10 @@ export class Game {
     let best: Entity | null = null;
     let bestScore = Infinity;
     const minPick = 6 / this.cam.scale; // at least 6px
+    const fogged = !!this.fog.viewer();
     for (const k in state.entities) {
       const e = state.entities[k];
+      if (fogged && !this.fog.sees(e)) continue; // phase 10a: hidden enemies can't be picked / hovered
       if (e.kind === 'unit') {
         const r = Math.max(defs.units.get(e.defId)?.radius ?? 0.3, minPick) + 0.1;
         const d = Math.hypot(e.x - m.x, e.y - m.y);
@@ -666,7 +698,7 @@ export class Game {
         e.preventDefault();
         if (!this.opts.net) this.setSpeed(this.speed === 0 ? this.lastSpeed : 0);
       } else if (/^Digit[1-9]$/.test(e.code)) {
-        if (!this.localSide) return;
+        if (!this.localSide || this.sim.world.rules.roles?.[this.localSide] === 'units') return; // phase 10b: role units never builds
         const list = buildableDefs(this.sim.world, this.sim.defs, this.sim.state.sides[this.localSide]);
         const d = list[Number(e.code.slice(5)) - 1];
         if (d) this.setBuild(this.buildDef === d.id ? null : d.id);

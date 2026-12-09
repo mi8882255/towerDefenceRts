@@ -14,8 +14,13 @@
  *   6. spare money goes into a mixed squad sent in one go (bigger as the game goes on), only of units
  *      I can launch (def.requiresBuilding: from my own building of that def, `fromId` spread over
  *      them); a missing launch building (barracks, airfield) is built when affordable.
+ *
+ * Phase 10b roles (view.role): 'structures' never sends units — it builds more towers over time and
+ * buys their local upgrades; 'units' never builds — spare money goes into squads (even under pressure).
+ * Every command is finally checked with core roleAllows. view.infiniteAmmo: no factory rebuilding.
  */
 import type { Command, EntityId } from '../core/types';
+import { roleAllows } from '../core/economy';
 import type { AiController, AiDecision, AiTowerInfo, AiUnitInfo, AiView, Dps } from './types';
 
 /** Can the unit be sent right now (no launch building needed, or I own a finished one)? */
@@ -92,6 +97,9 @@ export class ScriptedAi implements AiController {
     };
     const full = () => cmds.length >= MAX_COMMANDS;
     let notable = false;
+    const role = v.role ?? 'full';
+    const canBuild = role !== 'units';
+    const canSend = role !== 'structures';
 
     // ---- memory of what the opponent fields (decays slowly)
     this.seenAir = Math.max(this.seenAir * 0.95, v.enemy.air);
@@ -139,7 +147,7 @@ export class ScriptedAi implements AiController {
       if (at) usedSpots.add(`${at[0]},${at[1]}`);
       return at;
     };
-    if (!factories.length && factoryDef && v.mine.structures.length > 0) {
+    if (canBuild && !v.infiniteAmmo && !factories.length && factoryDef && v.mine.structures.length > 0) {
       const at = buildingSpot(factoryDef.w, factoryDef.h);
       if (at && spend(factoryDef.cost, 0)) {
         cmds.push({ type: 'build', side, defId: factoryDef.id, x: at[0], y: at[1] });
@@ -148,7 +156,7 @@ export class ScriptedAi implements AiController {
     }
     // my units burn fuel but nothing of mine can make it: a refinery (the most specialised fuel factory)
     let noFuel = !!fuel && fuel.makers === 0;
-    if (fuelType && noFuel && fuelNeeded && factories.length && (fuel!.units > 0 || v.time >= 30)) {
+    if (canBuild && fuelType && noFuel && fuelNeeded && factories.length && (fuel!.units > 0 || v.time >= 30)) {
       const ref = v.buildings.filter((b) => b.kind === 'factory' && b.produces?.includes(fuelType))
         .sort((a, b) => (a.produces?.length ?? 0) - (b.produces?.length ?? 0) || a.cost - b.cost)[0];
       const at = ref && buildingSpot(ref.w, ref.h);
@@ -166,7 +174,7 @@ export class ScriptedAi implements AiController {
     const aaCount = myTowers.filter((s) => isAA(towerInfo.get(s.def))).length;
     const wantAA = this.seenAir > 0.5 ? Math.min(3, 1 + Math.floor(this.seenAir / 3)) : 0;
     const groundTowers = myTowers.filter((s) => groundScore(towerInfo.get(s.def)!.dps) > 0).length;
-    const minTowers = Math.min(14, 2 + Math.floor(v.time / 60));
+    const minTowers = role === 'structures' ? Math.min(24, 3 + Math.floor(v.time / 30)) : Math.min(14, 2 + Math.floor(v.time / 60));
     const spots = [...v.spots.tower];
     const base = [...v.spots.base];
     const takeSpot = (list: { x: number; y: number }[]) => {
@@ -177,7 +185,7 @@ export class ScriptedAi implements AiController {
       return undefined;
     };
     let saving = false;
-    for (let i = 0; i < 2 && !full(); i++) {
+    for (let i = 0; i < 2 && canBuild && !full(); i++) {
       let pick: AiTowerInfo | undefined;
       let spot: { x: number; y: number } | undefined;
       if (aaCount + i < wantAA) {
@@ -202,7 +210,7 @@ export class ScriptedAi implements AiController {
     // ---- 3b. income buildings (extractors on my free deposits) early, while no enemy is near: they pay for themselves
     const earning = v.mine.structures.some((s) => s.building && (buildingInfo.get(s.def)?.income ?? 0) > 0);
     // (saving up for routine towers does not block it: an extractor pays for them later; saving for anti-air does)
-    if (!(saving && aaCount < wantAA) && !full() && !earning && threatNear === 0 && !underFire && factories.length) {
+    if (canBuild && !(saving && aaCount < wantAA) && !full() && !earning && threatNear === 0 && !underFire && (factories.length || v.infiniteAmmo)) {
       const earners = v.buildings.filter((b) => (b.income ?? 0) > 0).sort((a, b) => b.income! / b.cost - a.income! / a.cost || a.cost - b.cost);
       for (const b of earners) {
         const at = b.res
@@ -223,7 +231,7 @@ export class ScriptedAi implements AiController {
       const lab = v.buildings.find((b) => b.kind === 'lab');
       const labBuilding = v.mine.structures.some((s) => buildingInfo.get(s.def)?.kind === 'lab');
       if (v.needsLab && !v.hasLab) {
-        if (lab && !labBuilding && v.time >= 120 && money - lab.cost >= RICH + 50) {
+        if (canBuild && lab && !labBuilding && v.time >= 120 && money - lab.cost >= RICH + 50) {
           const at = buildingSpot(lab.w, lab.h);
           if (at && spend(lab.cost)) cmds.push({ type: 'build', side, defId: lab.id, x: at[0], y: at[1] });
         }
@@ -244,10 +252,22 @@ export class ScriptedAi implements AiController {
       }
     }
 
+    // ---- 5b. structures role: spare money goes into local upgrades of finished towers (cheapest first)
+    if (role === 'structures' && !saving && !full()) {
+      const ups = v.localUpgrades.filter((u) => !/ammoCapacity/.test(u.what) || !v.infiniteAmmo).sort((a, b) => a.cost - b.cost);
+      for (const u of ups) {
+        const t = myTowers.find((s) => !s.building && u.for.includes(s.def) && !s.ups?.includes(u.id));
+        if (!t) continue;
+        if (money - u.cost >= RESERVE + 60 && spend(u.cost)) cmds.push({ type: 'upgradeEntity', side, entityId: t.id as EntityId, upgradeId: u.id });
+        break;
+      }
+    }
+
     // ---- 6. attack with spare money: only units I can launch (and fuel burners only if I make fuel)
     const sendable = v.units.filter((u) => launchable(v, u) && !(noFuel && u.fuel) && (u.needs || v.spawns.length));
-    if (!saving && !full() && threatNear === 0 && v.time >= 45) this.launchBuilding(v, sendable, buildingInfo, money, cmds, buildingSpot, (c) => spend(c));
-    const squad = saving || threatNear > 0 || v.time < 45 ? [] : this.squad(v, sendable, money - RESERVE);
+    if (canBuild && canSend && !saving && !full() && threatNear === 0 && v.time >= 45) this.launchBuilding(v, sendable, buildingInfo, money, cmds, buildingSpot, (c) => spend(c));
+    const holdBack = saving || (threatNear > 0 && role !== 'units') || v.time < 45;
+    const squad = !canSend || holdBack ? [] : this.squad(v, sendable, money - RESERVE);
     if (squad.length) {
       const spawnId = v.spawns.length ? v.spawns[this.spawnIdx++ % v.spawns.length] : undefined;
       for (const u of squad) {
@@ -261,7 +281,7 @@ export class ScriptedAi implements AiController {
       notable = true;
     }
 
-    const d: AiDecision = { commands: cmds, meta: { source: 'scripted' } };
+    const d: AiDecision = { commands: cmds.filter((c) => roleAllows(c, role)), meta: { source: 'scripted' } };
     const chance = this.opts.tauntChance ?? 0.25;
     if (notable && v.time - this.lastSayAt >= (this.opts.tauntCooldown ?? 45) && this.random() < chance) {
       const list = tauntsFor(this.opts.language ?? 'Russian');

@@ -1,11 +1,14 @@
 // Generates the arcade levels src/content/arcade/NN-slug.json from tools/demo-defs.json.
 // Each level is a complete world with only the defs it needs (plus whatever they reference).
 // Usage: node tools/gen-arcade.mjs
+// The helpers (subset, makeMap, rules, meta, wave, the shared layout) are exported for tools/gen-simple.mjs;
+// files are written only when this script is run directly.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 const root = new URL('..', import.meta.url).pathname;
-const DEFS = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
+export const DEFS = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
 const OUT = root + 'src/content/arcade/';
-const clone = (x) => JSON.parse(JSON.stringify(x));
+export const clone = (x) => JSON.parse(JSON.stringify(x));
 
 // ---------------------------------------------------------------- defs subset
 
@@ -14,7 +17,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
  * pulled in; upgrade lists, factory products and unlock targets are trimmed to what the level has.
  * patch: { [defId]: partial def } applied after picking.
  */
-function subset(pick, patch = {}, extraAmmo = []) {
+export function subset(pick, patch = {}, extraAmmo = []) {
   const get = (coll, id) => { const x = DEFS[coll].find((e) => e.id === id); if (!x) throw new Error(`${coll}: ${id}`); return clone(x); };
   const towers = pick.towers.map((id) => get('towers', id));
   const buildings = pick.buildings.map((id) => get('buildings', id));
@@ -48,7 +51,7 @@ function subset(pick, patch = {}, extraAmmo = []) {
 
 // ---------------------------------------------------------------- map
 
-const TERRAIN = [
+export const TERRAIN = [
   { id: 'grass', char: '.', name: 'Grass', loc: { ru: { name: 'Трава' }, uk: { name: 'Трава' } }, groundCost: 1, isRoad: false, buildable: true, color: '#3f6b35' },
   { id: 'road', char: '=', name: 'Road', loc: { ru: { name: 'Дорога' }, uk: { name: 'Дорога' } }, groundCost: 0.7, isRoad: true, buildable: false, color: '#8a7a5c' },
   { id: 'bridge', char: 'b', name: 'Bridge', loc: { ru: { name: 'Мост' }, uk: { name: 'Міст' } }, groundCost: 1, isRoad: true, buildable: false, color: '#6e5a3a' },
@@ -62,7 +65,7 @@ const TERRAIN = [
  * W×H map. roads: polylines (axis-aligned). river: x column (wiggling) or null. Player zone: x < pz,
  * enemy zone: x ≥ ez. deposits: [x, y] tiles of ore (resource terrain, for extractors).
  */
-function makeMap({ W = 40, H = 20, roads, river = null, forests = [], rocks = [], deposits = [], spawns, structures, pz = 20, ez = 30 }) {
+export function makeMap({ W = 40, H = 20, roads, river = null, forests = [], rocks = [], deposits = [], spawns, structures, pz = 20, ez = 30 }) {
   const g = Array.from({ length: H }, () => Array(W).fill('.'));
   const set = (x, y, c) => { if (x >= 0 && y >= 0 && x < W && y < H) g[y][x] = c; };
   const blob = (cx, cy, r, c) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r + 1) set(x, y, c); };
@@ -92,24 +95,24 @@ function makeMap({ W = 40, H = 20, roads, river = null, forests = [], rocks = []
 }
 
 // Shared layout (40×20): player HQ west, enemy HQ east, main road along y=9.
-const MAIN = [[2, 9], [39, 9]];
-const NORTH = [[39, 3], [26, 3], [26, 9]];
-const SOUTH = [[39, 16], [30, 16], [30, 13], [22, 13], [22, 9]];
-const REAR = [[6, 9], [6, 4], [12, 4]]; // player rear road to the factory row
-const P_HQ = { defId: 'hq', side: 'player', x: 1, y: 6 };
-const E_HQ = { defId: 'hq', side: 'enemy', x: 36, y: 5 };
-const SP = {
+export const MAIN = [[2, 9], [39, 9]];
+export const NORTH = [[39, 3], [26, 3], [26, 9]];
+export const SOUTH = [[39, 16], [30, 16], [30, 13], [22, 13], [22, 9]];
+export const REAR = [[6, 9], [6, 4], [12, 4]]; // player rear road to the factory row
+export const P_HQ = { defId: 'hq', side: 'player', x: 1, y: 6 };
+export const E_HQ = { defId: 'hq', side: 'enemy', x: 36, y: 5 };
+export const SP = {
   p_main: { id: 'p_main', side: 'player', x: 2.5, y: 9.5 },
   e_main: { id: 'e_main', side: 'enemy', x: 39.5, y: 9.5 },
   e_north: { id: 'e_north', side: 'enemy', x: 39.5, y: 3.5 },
   e_south: { id: 'e_south', side: 'enemy', x: 39.5, y: 16.5 },
   e_air: { id: 'e_air', side: 'enemy', x: 39.5, y: 12.5 },
 };
-const sp = (...ids) => ids.map((id) => SP[id]);
+export const sp = (...ids) => ids.map((id) => SP[id]);
 
-const wave = (at, spawnId, ...groups) => ({ at, spawnId, groups: groups.map(([unitId, count, interval = 1]) => ({ unitId, count, interval })) });
+export const wave = (at, spawnId, ...groups) => ({ at, spawnId, groups: groups.map(([unitId, count, interval = 1]) => ({ unitId, count, interval })) });
 
-const rules = (o = {}) => ({
+export const rules = (o = {}) => ({
   tickRate: 20, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
   logistics: { maxServiceDistance: 30, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true },
   fuel: { enabled: false }, retreat: { enabled: true, resumeFraction: 0.9, maxWait: 30, baseRepairRate: 0.01 },
@@ -120,7 +123,7 @@ const rules = (o = {}) => ({
   ...o,
 });
 
-const meta = (name, description, briefing, ru, uk) => ({
+export const meta = (name, description, briefing, ru, uk) => ({
   name, author: 'tdrts', description, briefing,
   loc: { ru: { name: ru[0], description: ru[1], briefing: ru[2] }, uk: { name: uk[0], description: uk[1], briefing: uk[2] } },
 });
@@ -475,13 +478,18 @@ LEVELS.push({
 
 // ---------------------------------------------------------------- write
 
-fs.mkdirSync(OUT, { recursive: true });
-for (const f of fs.readdirSync(OUT)) if (/^\d\d-.*\.json$/.test(f)) fs.unlinkSync(OUT + f);
-for (const L of LEVELS) {
-  const world = {
-    formatVersion: 1, meta: L.meta, rules: L.rules, ...L.defs, terrainTypes: TERRAIN, map: L.map, waves: L.waves,
-    ai: L.ai ?? { enemy: 'none', thinkInterval: 10, personality: '' },
-  };
-  fs.writeFileSync(OUT + L.slug + '.json', JSON.stringify(world, null, 2) + '\n');
-  console.log(L.slug);
+/** Writes levels as NN-slug.json into dir (stale NN-*.json files there are removed first). */
+export function writeLevels(dir, levels) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(dir)) if (/^\d\d-.*\.json$/.test(f)) fs.unlinkSync(dir + f);
+  for (const L of levels) {
+    const world = {
+      formatVersion: 1, meta: L.meta, rules: L.rules, ...L.defs, terrainTypes: TERRAIN, map: L.map, waves: L.waves,
+      ai: L.ai ?? { enemy: 'none', thinkInterval: 10, personality: '' },
+    };
+    fs.writeFileSync(dir + L.slug + '.json', JSON.stringify(world, null, 2) + '\n');
+    console.log(L.slug);
+  }
 }
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) writeLevels(OUT, LEVELS);

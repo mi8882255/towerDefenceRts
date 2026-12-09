@@ -89,6 +89,8 @@ select {
 .topbar .time { font-variant-numeric: tabular-nums; color: var(--muted); }
 .topbar .speeds { display: flex; gap: 2px; }
 .topbar .speeds button { min-width: 34px; padding: 3px 6px; }
+.topbar .fog-controls { display: flex; gap: 4px; align-items: center; font-size: 12px; }
+.topbar .fog-controls select { padding: 2px 4px; font-size: 12px; }
 .spacer { flex: 1; }
 
 .sidebar {
@@ -318,3 +320,8 @@ input.num-input {
 }
 input.speed-slider { min-width: 0; accent-color: var(--accent); }
 .seg button .swatch { vertical-align: -1px; }
+
+/* phase 10b: simple mode screen — two level lists + custom block; the whole screen scrolls, lists don't shrink */
+.simple-menu { overflow-y: auto; }
+.simple-menu .arcade-list { flex: none; overflow: visible; }
+.simple-menu h3 { margin: 6px 0 0; }

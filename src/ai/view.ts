@@ -6,8 +6,9 @@ import type { Layer, Side } from '../core/schema';
 import type { Entity, EntityKind, SimContext } from '../core/types';
 import { canPlace } from '../core/grid';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
+import { computeVisibility } from '../core/visibility';
 import {
-  effectiveStealth, entityAbilities, entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
+  effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
 import type {
   AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiSquad, AiStructure,
@@ -177,11 +178,15 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
 
   const all = Object.values(state.entities).sort((a, b) => a.id - b.id);
   const mineAll = all.filter((e) => e.side === side);
-  const theirs = all.filter((e) => e.side === opp);
+  const theirsAll = all.filter((e) => e.side === opp);
+  // phase 10a: under fog of war the AI knows only the opponent entities its side sees (no memory)
+  const fog = world.rules.fog;
+  const seen = fog !== 'off' ? computeVisibility(sim, side, fog).entities : null;
+  const theirs = seen ? theirsAll.filter((e) => seen.has(e.id)) : theirsAll;
 
-  // ---- who the opponent is shooting at
+  // ---- who the opponent is shooting at (being hit is known even from hidden shooters)
   const attacked = new Set<number>();
-  for (const e of theirs) for (const w of e.weapons) if (w.targetId != null) attacked.add(w.targetId);
+  for (const e of theirsAll) for (const w of e.weapons) if (w.targetId != null) attacked.add(w.targetId);
 
   // ---- my structures
   const structures: AiStructure[] = [];
@@ -214,7 +219,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (b?.kind === 'factory') {
       s.producing = e.producing ?? null;
       s.stock = r0((100 * ammo) / Math.max(1, entityStat(ctx, e, 'storage')));
-    } else if (!def.infiniteAmmo && def.weapons.length) {
+    } else if (!hasInfiniteAmmo(ctx, e) && def.weapons.length) {
       const cap = entityStat(ctx, e, 'ammoCapacity');
       if (cap > 0) s.ammo = r0((100 * ammo) / cap);
     }
@@ -286,7 +291,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (b.needsResource) info.res = true;
     return info;
   });
-  const fuelType = world.rules.fuel.enabled ? world.rules.fuel.ammoType : undefined;
+  const fuelType = fuelRuleOn(world.rules) ? world.rules.fuel.ammoType : undefined;
   // completed own buildings by def (launch points for units with requiresBuilding)
   const launchFrom = new Map<string, number[]>();
   for (const e of mineAll) {
@@ -339,8 +344,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   for (const e of mineAll) {
     if ((e.kind !== 'tower' && e.kind !== 'unit') || e.buildRemaining > 0) continue;
     if (e.layer === 'air' && !airSupply) continue; // nothing can resupply it
-    const def = getDef(ctx, e);
-    if (def.infiniteAmmo) continue;
+    if (hasInfiniteAmmo(ctx, e)) continue;
     const cap = entityStat(ctx, e, 'ammoCapacity');
     if (cap <= 0) continue;
     let have = 0;
@@ -476,5 +480,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     spawns: world.map.spawns.filter((s) => s.side === side).map((s) => s.id),
     launch,
     ...(fuel ? { fuel } : {}),
+    ...(world.rules.roles[side] !== 'full' ? { role: world.rules.roles[side] as 'structures' | 'units' } : {}),
+    ...(world.rules.infiniteAmmo ? { infiniteAmmo: true as const } : {}),
   };
 }

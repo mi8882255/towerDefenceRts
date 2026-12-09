@@ -170,6 +170,10 @@ export interface AiView {
   launch: Record<string, number[]>;
   /** rules.fuel on: my fuel situation */
   fuel?: AiFuelInfo;
+  /** phase 10b rules.roles (absent = full): structures = never spawnUnit / orderUnits; units = never build */
+  role?: 'structures' | 'units';
+  /** phase 10b rules.infiniteAmmo: ammo and fuel never run out (ammoNeed / fuel / factories don't matter) */
+  infiniteAmmo?: true;
 }
 
 export interface AiDecision {

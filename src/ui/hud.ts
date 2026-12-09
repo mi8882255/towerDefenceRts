@@ -52,6 +52,12 @@ export interface HudOptions {
   settings?: boolean;
   /** arcade: offered on the victory banner */
   next?: { label: string; start: () => void };
+  /** phase 10a: extra top-bar controls (fog of war), rebuilt with the top bar */
+  topExtra?: () => HTMLElement | null;
+  /** phase 10a: spectator watching through one side's eyes -> only that side's money */
+  moneySide?: () => Side | null;
+  /** phase 10a: fog of war of the local side — enemy events at hidden points are not reported */
+  visibleAt?: (x: number, y: number) => boolean;
 }
 
 /** Localised side name (Blue / Red). */
@@ -206,7 +212,7 @@ export class Hud {
       this.side
         ? h('span', { class: `side-tag ${this.side}`, text: sideName(this.side), title: t('hud.youPlay', { side: sideName(this.side) }) })
         : h('span', { class: 'side-tag spectator', text: t('hud.spectator') }),
-      this.moneyEl, this.timeEl, speeds, this.netEl,
+      this.moneyEl, this.timeEl, speeds, this.netEl, opts.topExtra?.(),
       h('div', { class: 'spacer' }),
       btn(t('hud.encyclopedia'), () => cb.openEncyclopedia(), { class: 'ghost', title: t('hud.encyclopediaTip') }),
       langSwitcher('lang-switch ghost'),
@@ -301,7 +307,7 @@ export class Hud {
         const d = defs.units.get(ev.defId);
         const name = d ? locName(d) : ev.defId;
         if (ev.side === me) this.feedback('crash', t('ev.crashOwn', { name }), true);
-        else this.feedback('crashEnemy', t('ev.crashEnemy', { name }));
+        else if (this.opts.visibleAt?.(ev.x, ev.y) ?? true) this.feedback('crashEnemy', t('ev.crashEnemy', { name }));
       }
     }
   }
@@ -311,7 +317,8 @@ export class Hud {
     const selectedId = selection.length === 1 ? selection[0] : null;
     const { state } = this.sim;
     const side = this.side;
-    const m = side ? money(state.sides[side].money) : `${money(state.sides.player.money)} : ${money(state.sides.enemy.money)}`;
+    const ms = side ?? this.opts.moneySide?.() ?? null;
+    const m = ms ? money(state.sides[ms].money) : `${money(state.sides.player.money)} : ${money(state.sides.enemy.money)}`;
     if (this.moneyEl.textContent !== m) this.moneyEl.textContent = m;
     this.timeEl.textContent = fmtTime(state.time);
     const speed = this.cb.getSpeed();
@@ -319,13 +326,22 @@ export class Hud {
 
     if (side) {
       const me = state.sides[side];
-      this.renderBuild(me);
-      this.renderUnits(me, side, selectedId);
+      // phase 10b rules.roles: 'units' never builds, 'structures' never sends units — their panels are hidden
+      const role = this.role();
+      this.buildEl.classList.toggle('hidden', role === 'units');
+      this.unitsEl.classList.toggle('hidden', role === 'structures');
+      if (role !== 'units') this.renderBuild(me);
+      if (role !== 'structures') this.renderUnits(me, side, selectedId);
       this.renderResearch(me, side);
     }
     this.renderSelection(selection);
     if (side) this.checkRepairs(side);
     this.renderOutcome();
+  }
+
+  /** rules.roles of the local side (spectator: full) */
+  private role(): 'full' | 'structures' | 'units' {
+    return this.side ? this.sim.world.rules.roles?.[this.side] ?? 'full' : 'full';
   }
 
   private helpBtn(defId: string): HTMLButtonElement {
@@ -351,7 +367,7 @@ export class Hud {
         `${name} — ${d.cost}$`,
         `${t('help.hp')} ${d.hp}`,
         weapons.length ? `${t('help.weapons')}: ${weapons.join(', ')}` : '',
-        d.ammoCapacity ? `${t('help.ammo')}: ${d.infiniteAmmo ? t('help.infinite') : d.ammoCapacity}` : '',
+        d.ammoCapacity ? `${t('help.ammo')}: ${d.infiniteAmmo || world.rules.infiniteAmmo ? t('help.infinite') : d.ammoCapacity}` : '',
         i < 9 ? t('hud.hotkey', { n: i + 1 }) : '',
       ].filter(Boolean).join('\n');
       const b = btn('', () => this.cb.setBuild(cur === d.id ? null : d.id), {
@@ -538,7 +554,7 @@ export class Hud {
       const ctrlKey = `g|${ordersKey(this.ordersUi, live)}`;
       if (ctrlKey !== this.keys.ctrl) {
         this.keys.ctrl = ctrlKey;
-        this.selCtrl.replaceChildren(...ordersPanel(this.ordersUi, live));
+        this.selCtrl.replaceChildren(...(this.role() === 'structures' ? [] : ordersPanel(this.ordersUi, live)));
       }
       return;
     }
@@ -602,7 +618,9 @@ export class Hud {
     // ammo / storage
     const isStore = !!bDef && bDef.storage > 0;
     const cap = isStore ? bDef!.storage : def.ammoCapacity;
-    if (def.infiniteAmmo) children.push(h('div', { class: 'muted small-text', text: `${t('help.ammo')}: ${t('help.infinite')}` }));
+    // phase 10b: rules.infiniteAmmo — every armed entity has infinite ammo (stores still show their stock)
+    const infinite = def.infiniteAmmo || (world.rules.infiniteAmmo && (def.weapons?.length ?? 0) > 0);
+    if (infinite) children.push(h('div', { class: 'muted small-text', text: `${t('help.ammo')}: ${t('help.infinite')}` }));
     else if (cap > 0 || totalAmmo(e) > 0) {
       const tot = totalAmmo(e);
       const k = cap > 0 ? tot / cap : 0;
@@ -666,10 +684,11 @@ export class Hud {
     if (key === this.keys.ctrl) return;
     this.keys.ctrl = key;
     const children: Node[] = [];
-    if (own && e.kind === 'unit') children.push(...ordersPanel(this.ordersUi, [e.id]));
+    const sendsUnits = this.role() !== 'structures'; // phase 10b: no orders / launch / guard requests for role structures
+    if (own && sendsUnits && e.kind === 'unit') children.push(...ordersPanel(this.ordersUi, [e.id]));
     if (own && bDef?.kind === 'factory') children.push(...productionControl(this.ordersUi, e));
     // launch units from this building
-    if (own && bDef && e.buildRemaining <= 0) {
+    if (own && sendsUnits && bDef && e.buildRemaining <= 0) {
       const launch = world.units.filter((u) => u.requiresBuilding === bDef.id);
       if (launch.length) {
         const row = h('div', { class: 'upgrades' });
@@ -700,7 +719,7 @@ export class Hud {
       children.push(h('h4', { text: t('hud.upgrades') }), ul);
     }
 
-    if (own && e.kind !== 'unit') children.push(...guardControl(this.ordersUi, e));
+    if (own && sendsUnits && e.kind !== 'unit') children.push(...guardControl(this.ordersUi, e));
 
     if (own && e.kind !== 'unit' && bDef?.kind !== 'hq') {
       const refund = Math.floor(def.cost * world.rules.sellRefund);

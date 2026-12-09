@@ -78,6 +78,22 @@ export interface RenderOptions {
   selectBox?: { x0: number; y0: number; x1: number; y1: number } | null;
   /** phase 9c: order placement preview */
   orderPreview?: OrderPreview | null;
+  /** phase 10a: fog of war of the viewing side (null/missing = everything visible) */
+  fog?: FogView | null;
+}
+
+/** Phase 10a: what the viewing side sees (computed a few times per second by ui/fog.ts). */
+export interface FogView {
+  /** viewing side: its own entities / projectiles are always drawn */
+  side: Side;
+  /** entity ids visible to `side` */
+  entities: ReadonlySet<number>;
+  /** world point on a visible tile */
+  visibleAt(x: number, y: number): boolean;
+  /** remembered enemy structures (last seen state) that are not visible now */
+  ghosts: readonly Entity[];
+  /** map-sized canvas (1 px per tile), alpha = darkness: hidden / explored / visible */
+  overlay: HTMLCanvasElement;
 }
 
 export interface RenderSource {
@@ -171,8 +187,12 @@ export class Renderer {
     this.drawBuildZones(world, cam, opt.buildMode, opt.localSide === undefined ? 'player' : opt.localSide);
     this.drawSpawns(world, cam);
 
+    const fog = opt.fog ?? null;
     const ents: Entity[] = [];
-    for (const k in state.entities) ents.push(state.entities[k]);
+    for (const k in state.entities) {
+      const e = state.entities[k];
+      if (!fog || e.side === fog.side || fog.entities.has(e.id)) ents.push(e);
+    }
     ents.sort((a, b) => a.id - b.id);
 
     const pos = (e: Entity) => {
@@ -195,6 +215,7 @@ export class Renderer {
     }
     this.drawGuardLinks(src, cam, opt, pos);
 
+    if (fog) for (const g of fog.ghosts) this.drawGhostStructure(defs, cam, g, opt);
     for (const e of ents) if (e.kind !== 'unit') this.drawStructure(defs, cam, e, pos(e), opt);
     const ctxStat = makeStatContext(world, defs, src.grid, state);
     const localSide = opt.localSide === undefined ? 'player' : opt.localSide;
@@ -205,6 +226,7 @@ export class Renderer {
     for (const e of ents) if (e.kind === 'unit' && e.layer === 'air') this.drawUnit(defs, cam, e, pos(e), false);
     for (const e of ents) if (e.kind === 'unit' && (localSide === null || e.side === localSide)) this.drawOrderMarks(cam, e, pos(e), defs, opt.now, world.rules.orders.digInTime);
 
+    if (fog) this.drawFog(src, cam, fog);
     // overlays (bars) on top of all bodies
     for (const e of ents) this.drawBars(src, cam, e, pos(e), opt.now, e.id === opt.selectedId || e.id === opt.hoverId);
 
@@ -491,6 +513,24 @@ export class Renderer {
     void opt;
   }
 
+  /** Phase 10a: a remembered enemy structure, as last seen (dimmed; the fog overlay darkens it further). */
+  private drawGhostStructure(defs: DefIndex, cam: Camera, g: Entity, opt: RenderOptions): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = 0.7;
+    const pp = { x: g.x, y: g.y, angle: g.angle, w: g.weapons.map((w) => w.angle) };
+    this.drawStructure(defs, cam, g, pp, opt);
+    ctx.restore();
+  }
+
+  /** Phase 10a: darkens hidden (unexplored) and explored-but-not-visible tiles; soft edges by smoothing. */
+  private drawFog(src: RenderSource, cam: Camera, fog: FogView): void {
+    const ctx = this.ctx;
+    const p = cam.worldToScreen(0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(fog.overlay, p.x, p.y, src.grid.width * cam.scale, src.grid.height * cam.scale);
+  }
+
   private drawUnit(defs: DefIndex, cam: Camera, e: Entity, pp: EntitySnapshot, camouflaged: boolean): void {
     const ctx = this.ctx;
     ctx.save();
@@ -583,7 +623,9 @@ export class Renderer {
   private drawProjectiles(src: RenderSource, cam: Camera, opt: RenderOptions): void {
     const ctx = this.ctx;
     const r = Math.max(1.5, cam.scale * 0.08);
+    const fog = opt.fog;
     for (const pr of src.state.projectiles) {
+      if (fog && pr.side !== fog.side && !fog.visibleAt(pr.x, pr.y)) continue;
       const prev = opt.prev?.proj.get(pr.id);
       const x = prev ? lerp(prev.x, pr.x, opt.alpha) : pr.x;
       const y = prev ? lerp(prev.y, pr.y, opt.alpha) : pr.y;
@@ -619,7 +661,7 @@ export class Renderer {
       ctx.fillStyle = k > 0.6 ? '#5fd35f' : k > 0.3 ? '#e6c84a' : '#e5533d';
       ctx.fillRect(cx - bw / 2, top, bw * k, bh);
     }
-    if (def.ammoCapacity > 0 && !def.infiniteAmmo && !(e.kind === 'unit' && (def as UnitDef).behavior === 'supply')) {
+    if (def.ammoCapacity > 0 && !def.infiniteAmmo && !src.world.rules.infiniteAmmo && !(e.kind === 'unit' && (def as UnitDef).behavior === 'supply')) {
       const k = Math.min(1, totalAmmo(e) / def.ammoCapacity);
       const y = top + bh + 2;
       const threshold = src.world.rules.resupplyThreshold;
@@ -655,7 +697,7 @@ export class Renderer {
       const u = def as UnitDef;
       if (u.fuel > 0) {
         const k = Math.max(0, Math.min(1, e.fuel / u.fuel));
-        const hasAmmoBar = def.ammoCapacity > 0 && !def.infiniteAmmo && u.behavior !== 'supply';
+        const hasAmmoBar = def.ammoCapacity > 0 && !def.infiniteAmmo && !src.world.rules.infiniteAmmo && u.behavior !== 'supply';
         const y = top + (bh + 2) * (hasAmmoBar ? 2 : 1);
         const fh = Math.max(2, bh * 0.75);
         ctx.fillStyle = 'rgba(0,0,0,0.65)';

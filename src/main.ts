@@ -3,7 +3,7 @@
 import './ui/style.css';
 import type { World, WorldInput } from './core/schema';
 import { Game, type NetGameOptions } from './ui/game';
-import type { LaunchOptions, WavesOption } from './net/protocol';
+import { asFogOption, asVictoryOption, type FogOption, type LaunchOptions, type VictoryOption, type WavesOption } from './net/protocol';
 import { openNetDialog } from './ui/net-dialog';
 import { getDefaultWorld, parseWorld } from './ui/sim-factory';
 import { mountEditor, type EditorHandle } from './editor/editor';
@@ -14,6 +14,7 @@ import { langSwitcher } from './ui/lang-switch';
 import { openEncyclopedia } from './ui/help-view';
 import { buildDefIndex } from './core/defs';
 import { arcadeLevels, isLevelOpen, loadProgress, markCompleted } from './ui/arcade';
+import { markSimpleCompleted, nextInSeries, simpleLevels, simpleScreen } from './ui/simple';
 
 const app = document.getElementById('app')!;
 document.documentElement.lang = getLang();
@@ -67,17 +68,19 @@ function button(text: string, onClick: () => void, cls = ''): HTMLButtonElement 
 // ---------------------------------------------------------------- launch options (menu, localStorage)
 
 type MenuMode = 'hvc' | 'cvc';
-interface MenuChoice { mode: MenuMode; side: 'player' | 'enemy'; waves: WavesOption }
+interface MenuChoice { mode: MenuMode; side: 'player' | 'enemy'; waves: WavesOption; fog: FogOption; victory: VictoryOption }
 const CHOICE_KEY = 'td.launch.v1';
 
 function loadChoice(): MenuChoice {
-  const d: MenuChoice = { mode: 'hvc', side: 'player', waves: 'world' };
+  const d: MenuChoice = { mode: 'hvc', side: 'player', waves: 'world', fog: 'world', victory: 'world' };
   try {
     const o = JSON.parse(localStorage.getItem(CHOICE_KEY) ?? '{}') as Partial<MenuChoice>;
     return {
       mode: o.mode === 'cvc' ? 'cvc' : d.mode,
       side: o.side === 'enemy' ? 'enemy' : d.side,
       waves: o.waves === 'off' ? 'off' : d.waves,
+      fog: asFogOption(o.fog),
+      victory: asVictoryOption(o.victory),
     };
   } catch {
     return d;
@@ -89,8 +92,9 @@ function saveChoice(c: MenuChoice): void {
 }
 
 function launchOf(c: MenuChoice): LaunchOptions {
-  if (c.mode === 'cvc') return { player: 'ai', enemy: 'ai', waves: c.waves };
-  return c.side === 'enemy' ? { player: 'ai', enemy: 'human', waves: c.waves } : { player: 'human', enemy: 'ai', waves: c.waves };
+  const o = { waves: c.waves, fog: c.fog, victory: c.victory };
+  if (c.mode === 'cvc') return { player: 'ai', enemy: 'ai', ...o };
+  return c.side === 'enemy' ? { player: 'ai', enemy: 'human', ...o } : { player: 'human', enemy: 'ai', ...o };
 }
 
 function select<T extends string>(options: [T, string][], value: T, onChange: (v: T) => void): HTMLSelectElement {
@@ -121,8 +125,18 @@ function menuOptions(choice: MenuChoice): HTMLElement {
   waves.addEventListener('change', () => { choice.waves = waves.checked ? 'world' : 'off'; saveChoice(choice); });
   const wavesLbl = el('label', 'check');
   wavesLbl.append(waves, el('span', '', t('menu.wavesFromWorld')));
+  // phase 10a: fog of war and victory condition at launch
+  const fogSel = select<FogOption>(
+    (['world', 'off', 'territory', 'vision'] as const).map((v) => [v, t(`fog.${v}`)]), choice.fog,
+    (v) => { choice.fog = v; saveChoice(choice); });
+  fogSel.title = t('menu.fogTip');
+  const victorySel = select<VictoryOption>(
+    (['world', 'hq', 'survive'] as const).map((v) => [v, t(`victory.${v}`)]), choice.victory,
+    (v) => { choice.victory = v; saveChoice(choice); });
+  victorySel.title = t('menu.victoryTip');
   sync();
-  box.append(el('span', 'muted', t('menu.language')), langSwitcher(), el('span', 'muted', t('menu.mode')), modeSel, sideLbl, sideSel, el('span', 'muted', t('menu.waves')), wavesLbl);
+  box.append(el('span', 'muted', t('menu.language')), langSwitcher(), el('span', 'muted', t('menu.mode')), modeSel, sideLbl, sideSel, el('span', 'muted', t('menu.waves')), wavesLbl,
+    el('span', 'muted', t('menu.fog')), fogSel, el('span', 'muted', t('menu.victory')), victorySel);
   return box;
 }
 
@@ -154,10 +168,13 @@ function showMenu(message?: { text: string; details?: string[] }): void {
   buttons.append(
     button(t('menu.playDemo'), () => startGame(getDefaultWorld().world, launchOf(choice)), 'primary'),
     button(levels.length ? t('menu.arcadeN', { n: levels.length }) : t('menu.arcade'), showArcade),
+    button(t('menu.simple'), showSimple),
     button(t('menu.network'), () => openNetDialog({
       world: getDefaultWorld().world,
       worldLabel: t('menu.demoWorldLabel'),
       waves: choice.waves,
+      fog: choice.fog,
+      victory: choice.victory,
       onStart: startNetGame,
     })),
     button(t('menu.encyclopedia'), () => openEncyclopedia({ world: demo, defs: buildDefIndex(demo), side: null })),
@@ -218,6 +235,7 @@ function showArcade(): void {
 
 function startArcadeLevel(i: number): void {
   const levels = arcadeLevels();
+  const fog = loadChoice().fog; // the menu's fog option applies to arcade levels too ('world' = the level's own)
   const lv = levels[i];
   if (!lv?.world) return;
   const hasNext = i + 1 < levels.length && !!levels[i + 1].world;
@@ -226,12 +244,43 @@ function startArcadeLevel(i: number): void {
   app.append(screen);
   game = new Game(screen, lv.world, {
     onExit: (m) => (m ? showMenu({ text: m }) : showArcade()),
-    launch: { player: 'human', enemy: 'ai', waves: 'world' },
+    launch: { player: 'human', enemy: 'ai', waves: 'world', fog },
     worldAi: true,
     onOutcome: (won) => { if (won) markCompleted(lv.id); },
     next: hasNext
       ? { label: t('arcade.next'), start: () => startArcadeLevel(i + 1) }
       : { label: t('arcade.backToList'), start: () => showArcade() },
+  });
+}
+
+// ---------------------------------------------------------------- simple mode (phase 10b, ui/simple.ts)
+
+function showSimple(): void {
+  clear();
+  rerender = showSimple;
+  app.append(simpleScreen({
+    onBack: () => showMenu(),
+    playLevel: startSimpleLevel,
+    // any world in simple mode: the menu's launch options, but always the human player vs the computer
+    playCustom: (world) => startGame(world, { ...launchOf(loadChoice()), player: 'human', enemy: 'ai' }),
+  }));
+}
+
+function startSimpleLevel(id: string): void {
+  const lv = simpleLevels().find((l) => l.id === id);
+  if (!lv?.world) return;
+  const next = nextInSeries(id);
+  clear();
+  const screen = el('div', 'screen');
+  app.append(screen);
+  game = new Game(screen, lv.world, {
+    onExit: (m) => (m ? showMenu({ text: m }) : showSimple()),
+    launch: { player: 'human', enemy: 'ai', waves: 'world', fog: loadChoice().fog },
+    worldAi: true,
+    onOutcome: (won) => { if (won) markSimpleCompleted(lv.id); },
+    next: next?.world
+      ? { label: t('arcade.next'), start: () => startSimpleLevel(next.id) }
+      : { label: t('arcade.backToList'), start: () => showSimple() },
   });
 }
 
@@ -319,13 +368,13 @@ function startGame(world: World, launch: LaunchOptions): void {
   game = new Game(screen, world, { onExit: exitToMenu, launch });
 }
 
-function startNetGame(world: World, net: NetGameOptions, waves: WavesOption): void {
+function startNetGame(world: World, net: NetGameOptions, o: Pick<LaunchOptions, 'waves' | 'fog' | 'victory'>): void {
   clear();
   const screen = el('div', 'screen');
   app.append(screen);
   const launch: LaunchOptions = net.side === 'player'
-    ? { player: 'human', enemy: 'remote', waves }
-    : { player: 'remote', enemy: 'human', waves };
+    ? { player: 'human', enemy: 'remote', ...o }
+    : { player: 'remote', enemy: 'human', ...o };
   game = new Game(screen, world, { onExit: exitToMenu, launch, net });
 }
 

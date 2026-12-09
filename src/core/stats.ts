@@ -36,6 +36,16 @@ export function getDef(ctx: SimContext, e: Entity): CombatantDef {
   return d;
 }
 
+/** Phase 10b: weapons of e never run dry — def.infiniteAmmo or the world rule rules.infiniteAmmo. */
+export function hasInfiniteAmmo(ctx: SimContext, e: Entity): boolean {
+  return ctx.world.rules.infiniteAmmo || getDef(ctx, e).infiniteAmmo;
+}
+
+/** rules.fuel is in effect (rules.infiniteAmmo switches the fuel rule off entirely). */
+export function fuelRuleOn(rules: World['rules']): boolean {
+  return rules.fuel.enabled && !rules.infiniteAmmo;
+}
+
 function appliesTo(up: UpgradeDef, e: Entity): boolean {
   const a = up.appliesTo;
   if (a.kind !== 'any' && a.kind !== e.kind) return false;

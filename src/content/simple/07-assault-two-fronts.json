@@ -1,0 +1,982 @@
+{
+  "formatVersion": 1,
+  "meta": {
+    "name": "Assault 3. Two Fronts",
+    "author": "tdrts",
+    "description": "Unit orders, raiders and camouflage against a fortress on two roads.",
+    "briefing": "Simple mode: you only send troops — nothing to build, ammo never runs out. Units march down the road to the enemy HQ and fight whatever they meet. The fortress covers two roads. Select your troops to give orders: keep a column at the speed of its slowest member, dig in, or set an ambush that holds fire until the enemies you choose come close. Research Camouflage and ambushers stay hidden until they shoot. Buggies drive cross-country and outrun anything. Hint: an ambush on the road stops the enemy waves cheaply; the big column goes for the HQ.",
+    "loc": {
+      "ru": {
+        "name": "Штурм 3. Два фронта",
+        "description": "Приказы, рейдеры и маскировка против крепости на двух дорогах.",
+        "briefing": "Простой режим: вы только отправляете войска — строить нечего, патроны бесконечны. Юниты идут по дороге к вражескому штабу и бьют всё, что встретят. Крепость прикрывает две дороги. Выделите войска, чтобы отдать приказ: держать колонну на скорости самого медленного, окопаться или устроить засаду, которая молчит, пока не подойдут выбранные враги. Исследуйте маскировку — засада невидима, пока не выстрелит. Багги едут напрямик и обгоняют всех. Подсказка: засада на дороге дёшево останавливает волны врага, а большая колонна идёт на штаб."
+      },
+      "uk": {
+        "name": "Штурм 3. Два фронти",
+        "description": "Накази, рейдери й маскування проти фортеці на двох дорогах.",
+        "briefing": "Простий режим: ви лише відправляєте війська — будувати нічого, набої нескінченні. Юніти йдуть дорогою до ворожого штабу й б'ють усе, що зустрінуть. Фортеця прикриває дві дороги. Виділіть війська, щоб віддати наказ: тримати колону на швидкості найповільнішого, окопатися або влаштувати засідку, яка мовчить, доки не підійдуть обрані вороги. Дослідіть маскування — засідка невидима, доки не вистрелить. Баггі їдуть навпростець і обганяють усіх. Підказка: засідка на дорозі дешево зупиняє хвилі ворога, а велика колона йде на штаб."
+      }
+    }
+  },
+  "rules": {
+    "tickRate": 20,
+    "sellRefund": 0.5,
+    "resupplyThreshold": 0.5,
+    "winOnWavesCleared": false,
+    "logistics": {
+      "maxServiceDistance": 30,
+      "dangerMemory": 45,
+      "dangerRadius": 3,
+      "avoidVisibleThreats": true
+    },
+    "fuel": {
+      "enabled": false
+    },
+    "retreat": {
+      "enabled": true,
+      "resumeFraction": 0.9,
+      "maxWait": 30,
+      "baseRepairRate": 0.01
+    },
+    "squads": {
+      "enabled": false
+    },
+    "startAmmo": {
+      "builtStructures": 1,
+      "placedStructures": 1,
+      "units": 1
+    },
+    "repair": {
+      "enabled": true,
+      "delay": 8,
+      "rate": 0.015,
+      "costPerHp": 0.25
+    },
+    "infiniteAmmo": true,
+    "roles": {
+      "player": "units",
+      "enemy": "structures"
+    },
+    "startMoney": {
+      "player": 1000,
+      "enemy": 0
+    },
+    "income": {
+      "player": 10,
+      "enemy": 1.5
+    }
+  },
+  "armorClasses": [
+    {
+      "id": "infantry",
+      "name": "Infantry",
+      "loc": {
+        "ru": {
+          "name": "Пехота"
+        },
+        "uk": {
+          "name": "Піхота"
+        }
+      }
+    },
+    {
+      "id": "light",
+      "name": "Light Vehicle",
+      "loc": {
+        "ru": {
+          "name": "Лёгкая техника"
+        },
+        "uk": {
+          "name": "Легка техніка"
+        }
+      }
+    },
+    {
+      "id": "armored",
+      "name": "Armored",
+      "loc": {
+        "ru": {
+          "name": "Бронетехника"
+        },
+        "uk": {
+          "name": "Бронетехніка"
+        }
+      }
+    },
+    {
+      "id": "structure",
+      "name": "Structure",
+      "loc": {
+        "ru": {
+          "name": "Сооружение"
+        },
+        "uk": {
+          "name": "Споруда"
+        }
+      }
+    },
+    {
+      "id": "air",
+      "name": "Air",
+      "loc": {
+        "ru": {
+          "name": "Авиация"
+        },
+        "uk": {
+          "name": "Авіація"
+        }
+      }
+    }
+  ],
+  "ammoTypes": [
+    {
+      "id": "rifle_rounds",
+      "name": "Rifle Rounds",
+      "damage": 6,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 0.8,
+        "armored": 0.1,
+        "structure": 0.15,
+        "air": 0.3
+      },
+      "splashRadius": 0,
+      "cost": 0.1,
+      "color": "#f2d16b",
+      "loc": {
+        "ru": {
+          "name": "Винтовочные патроны"
+        },
+        "uk": {
+          "name": "Гвинтівкові набої"
+        }
+      }
+    },
+    {
+      "id": "ap_shells",
+      "name": "AP Shells",
+      "damage": 40,
+      "vsArmor": {
+        "infantry": 0.4,
+        "light": 0.9,
+        "armored": 1.6,
+        "structure": 1,
+        "air": 0.05
+      },
+      "splashRadius": 0,
+      "cost": 0.6,
+      "color": "#c0c8d4",
+      "loc": {
+        "ru": {
+          "name": "Бронебойные снаряды"
+        },
+        "uk": {
+          "name": "Бронебійні снаряди"
+        }
+      }
+    },
+    {
+      "id": "he_shells",
+      "name": "HE Shells",
+      "damage": 28,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 1.4,
+        "armored": 0.5,
+        "structure": 0.6,
+        "air": 0.6
+      },
+      "splashRadius": 1.2,
+      "cost": 0.5,
+      "color": "#ff8a3d",
+      "loc": {
+        "ru": {
+          "name": "Фугасные снаряды"
+        },
+        "uk": {
+          "name": "Фугасні снаряди"
+        }
+      }
+    }
+  ],
+  "weapons": [
+    {
+      "id": "mg",
+      "name": "Machine Gun",
+      "range": 4,
+      "reloadTime": 0.25,
+      "projectileSpeed": 0,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Пулемёт"
+        },
+        "uk": {
+          "name": "Кулемет"
+        }
+      }
+    },
+    {
+      "id": "autocannon",
+      "name": "Autocannon",
+      "range": 4,
+      "reloadTime": 0.8,
+      "projectileSpeed": 25,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "ap_shells",
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "damageMul": 0.4,
+      "loc": {
+        "ru": {
+          "name": "Автопушка"
+        },
+        "uk": {
+          "name": "Автоматична гармата"
+        }
+      }
+    },
+    {
+      "id": "cannon_heavy",
+      "name": "Heavy Cannon",
+      "range": 7.5,
+      "reloadTime": 1.8,
+      "projectileSpeed": 12,
+      "accuracy": 0.75,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "ap_shells",
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "damageMul": 1.6,
+      "loc": {
+        "ru": {
+          "name": "Тяжёлое орудие"
+        },
+        "uk": {
+          "name": "Важка гармата"
+        }
+      }
+    },
+    {
+      "id": "rifle",
+      "name": "Rifle",
+      "range": 3,
+      "reloadTime": 0.5,
+      "projectileSpeed": 0,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Винтовка"
+        },
+        "uk": {
+          "name": "Гвинтівка"
+        }
+      }
+    },
+    {
+      "id": "tank_gun",
+      "name": "Tank Gun",
+      "range": 5,
+      "reloadTime": 1.6,
+      "projectileSpeed": 14,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "ap_shells",
+        "he_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Танковая пушка"
+        },
+        "uk": {
+          "name": "Танкова гармата"
+        }
+      }
+    }
+  ],
+  "towers": [
+    {
+      "id": "mg_nest",
+      "name": "MG Nest",
+      "cost": 90,
+      "hp": 350,
+      "armorClass": "structure",
+      "turnRate": 180,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 600,
+      "buildTime": 3,
+      "upgrades": [],
+      "color": "#6b8e23",
+      "description": "Cheap machine-gun post that shreds infantry at short range. Barely scratches armor and cannot shoot at aircraft; tanks and bombers kill it.",
+      "loc": {
+        "ru": {
+          "name": "Пулемётное гнездо",
+          "description": "Дешёвая пулемётная точка, косит пехоту на короткой дистанции. Броню почти не берёт и по авиации не стреляет; её убивают танки и бомбардировщики."
+        },
+        "uk": {
+          "name": "Кулеметне гніздо",
+          "description": "Дешева кулеметна точка, косить піхоту на короткій дистанції. Броню майже не бере і по авіації не стріляє; її знищують танки й бомбардувальники."
+        }
+      }
+    },
+    {
+      "id": "cannon_tower",
+      "name": "Cannon Tower",
+      "cost": 240,
+      "hp": 550,
+      "armorClass": "structure",
+      "turnRate": 45,
+      "detectionRange": 8,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "cannon_heavy"
+      ],
+      "ammoCapacity": 120,
+      "buildTime": 6,
+      "upgrades": [],
+      "color": "#556b2f",
+      "description": "Heavy long-range gun: AP shells crack tanks, HE shells clear infantry and light vehicles. Very tough, but turns slowly and eats shells; it needs a steady truck supply.",
+      "loc": {
+        "ru": {
+          "name": "Пушечная башня",
+          "description": "Тяжёлое дальнобойное орудие: бронебойные снаряды пробивают танки, фугасные выкашивают пехоту и лёгкую технику. Очень прочная, но медленно поворачивается и много ест; нужен постоянный подвоз снарядов."
+        },
+        "uk": {
+          "name": "Гарматна вежа",
+          "description": "Важка далекобійна гармата: бронебійні снаряди пробивають танки, фугасні викошують піхоту й легку техніку. Дуже міцна, але повільно повертається і багато їсть; потрібен постійний підвіз снарядів."
+        }
+      }
+    }
+  ],
+  "units": [
+    {
+      "id": "infantry",
+      "name": "Infantry",
+      "cost": 30,
+      "hp": 60,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "rifle"
+      ],
+      "infiniteAmmo": true,
+      "movement": "road",
+      "speed": 0.5,
+      "behavior": "assault",
+      "bounty": 2,
+      "radius": 0.25,
+      "color": "#d2b48c",
+      "retreatAmmo": null,
+      "retreatHp": null,
+      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down. Can dig in on order (entrench / ambush).",
+      "loc": {
+        "ru": {
+          "name": "Пехота",
+          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками. По приказу окапывается (окоп / засада)."
+        },
+        "uk": {
+          "name": "Піхота",
+          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками. За наказом окопується (окоп / засідка)."
+        }
+      },
+      "abilities": [
+        "entrench"
+      ]
+    },
+    {
+      "id": "apc",
+      "name": "APC",
+      "cost": 110,
+      "hp": 220,
+      "armorClass": "light",
+      "turnRate": 120,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "autocannon"
+      ],
+      "ammoCapacity": 80,
+      "movement": "road",
+      "speed": 1.3,
+      "behavior": "assault",
+      "bounty": 8,
+      "radius": 0.4,
+      "color": "#9aa79a",
+      "fuel": 90,
+      "fuelUse": 1,
+      "retreatAmmo": 0,
+      "retreatFuel": 0.2,
+      "description": "Fast armored carrier with an autocannon, good against infantry and light vehicles. Needs shells and fuel; AP shells and tanks beat it. Can dig in on order (entrench / ambush).",
+      "loc": {
+        "ru": {
+          "name": "БТР",
+          "description": "Быстрый бронетранспортёр с автопушкой, хорош против пехоты и лёгкой техники. Нужны снаряды и топливо; уязвим к бронебойным снарядам и танкам. По приказу окапывается (окоп / засада)."
+        },
+        "uk": {
+          "name": "БТР",
+          "description": "Швидкий бронетранспортер з автогарматою, добрий проти піхоти й легкої техніки. Потрібні снаряди й пальне; вразливий до бронебійних снарядів і танків. За наказом окопується (окоп / засідка)."
+        }
+      },
+      "fuelPerShot": 0.5,
+      "abilities": [
+        "entrench"
+      ]
+    },
+    {
+      "id": "tank",
+      "name": "Tank",
+      "cost": 300,
+      "hp": 700,
+      "armorClass": "armored",
+      "turnRate": 60,
+      "detectionRange": 5,
+      "detectionAccuracy": 0.65,
+      "weapons": [
+        "tank_gun"
+      ],
+      "ammoCapacity": 30,
+      "movement": "road",
+      "speed": 1,
+      "behavior": "entrench",
+      "bounty": 20,
+      "radius": 0.5,
+      "color": "#4f5d4f",
+      "entrenchedDamageTaken": 0.75,
+      "fuel": 80,
+      "fuelUse": 1,
+      "retreatAmmo": 0.1,
+      "retreatFuel": 0.2,
+      "retreatHp": null,
+      "description": "Heavy armor that digs in at the first structure it meets and takes a long time to kill. Needs shells and fuel brought by trucks and drives back to rearm; counter with AP shells, missiles and bombers. Can dig in on order (entrench / ambush). Burns fuel when firing too: a long fight drains the tank.",
+      "loc": {
+        "ru": {
+          "name": "Танк",
+          "description": "Тяжёлая броня: окапывается у первого встреченного строения, убивать его долго. Нужны снаряды и топливо от грузовиков, за боеприпасами отходит на базу; против него — бронебойные снаряды, ракеты и бомбардировщики. По приказу окапывается (окоп / засада). Тратит топливо и на стрельбу: долгий бой осушает бак."
+        },
+        "uk": {
+          "name": "Танк",
+          "description": "Важка броня: окопується біля першої зустрінутої споруди, знищувати його довго. Потрібні снаряди й пальне від вантажівок, по боєприпаси відходить на базу; проти нього — бронебійні снаряди, ракети й бомбардувальники. За наказом окопується (окоп / засідка). Витрачає пальне й на стрільбу: довгий бій осушує бак."
+        }
+      },
+      "fuelPerShot": 1,
+      "abilities": [
+        "entrench"
+      ]
+    },
+    {
+      "id": "buggy",
+      "name": "Buggy",
+      "cost": 90,
+      "hp": 110,
+      "armorClass": "light",
+      "turnRate": 150,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.55,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 200,
+      "movement": "ground",
+      "speed": 2.2,
+      "behavior": "raider",
+      "bounty": 6,
+      "radius": 0.3,
+      "color": "#c2a24a",
+      "evasion": 0.25,
+      "fuel": 140,
+      "fuelUse": 1,
+      "retreatAmmo": 0,
+      "retreatFuel": 0.2,
+      "description": "Fast, evasive off-road raider that hunts supply trucks, factories and depots. Fragile: machine guns and HE shells stop it.",
+      "loc": {
+        "ru": {
+          "name": "Багги",
+          "description": "Быстрый вёрткий рейдер-вездеход, охотится на грузовики снабжения, заводы и склады. Хрупкий: пулемёты и фугасы его останавливают."
+        },
+        "uk": {
+          "name": "Баггі",
+          "description": "Швидкий вертлявий рейдер-позашляховик, полює на вантажівки постачання, заводи й склади. Крихкий: кулемети й фугаси його зупиняють."
+        }
+      }
+    }
+  ],
+  "buildings": [
+    {
+      "id": "hq",
+      "name": "Headquarters",
+      "kind": "hq",
+      "w": 3,
+      "h": 3,
+      "hp": 1200,
+      "cost": 0,
+      "armorClass": "structure",
+      "detectionRange": 5,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 0,
+      "infiniteAmmo": true,
+      "description": "Headquarters: lose it and you lose the game. Has a machine gun for self-defence and serves as the last-resort base for retreating ground units.",
+      "loc": {
+        "ru": {
+          "name": "Штаб",
+          "description": "Штаб: потеряете его — проиграете. Есть пулемёт для самообороны; служит запасной базой для отступающих наземных войск."
+        },
+        "uk": {
+          "name": "Штаб",
+          "description": "Штаб: втратите його — програєте. Має кулемет для самооборони; слугує запасною базою для наземних військ, що відступають."
+        }
+      }
+    }
+  ],
+  "upgrades": [
+    {
+      "id": "research_camouflage",
+      "name": "Camouflage",
+      "scope": "global",
+      "cost": 350,
+      "researchTime": 40,
+      "appliesTo": {
+        "kind": "unit",
+        "ids": [
+          "infantry",
+          "apc",
+          "tank"
+        ]
+      },
+      "effects": [
+        {
+          "type": "grantAbility",
+          "ability": "camouflage"
+        }
+      ],
+      "description": "Infantry, APCs and tanks dug in on an ambush order stay hidden until they open fire.",
+      "loc": {
+        "ru": {
+          "name": "Маскировка",
+          "description": "Пехота, БТР и танки, окопавшиеся по приказу «засада», невидимы, пока не откроют огонь."
+        },
+        "uk": {
+          "name": "Маскування",
+          "description": "Піхота, БТР і танки, що окопалися за наказом «засідка», невидимі, доки не відкриють вогонь."
+        }
+      },
+      "requires": []
+    }
+  ],
+  "terrainTypes": [
+    {
+      "id": "grass",
+      "char": ".",
+      "name": "Grass",
+      "loc": {
+        "ru": {
+          "name": "Трава"
+        },
+        "uk": {
+          "name": "Трава"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "color": "#3f6b35"
+    },
+    {
+      "id": "road",
+      "char": "=",
+      "name": "Road",
+      "loc": {
+        "ru": {
+          "name": "Дорога"
+        },
+        "uk": {
+          "name": "Дорога"
+        }
+      },
+      "groundCost": 0.7,
+      "isRoad": true,
+      "buildable": false,
+      "color": "#8a7a5c"
+    },
+    {
+      "id": "bridge",
+      "char": "b",
+      "name": "Bridge",
+      "loc": {
+        "ru": {
+          "name": "Мост"
+        },
+        "uk": {
+          "name": "Міст"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": true,
+      "buildable": false,
+      "color": "#6e5a3a"
+    },
+    {
+      "id": "forest",
+      "char": "f",
+      "name": "Forest",
+      "loc": {
+        "ru": {
+          "name": "Лес"
+        },
+        "uk": {
+          "name": "Ліс"
+        }
+      },
+      "groundCost": 2.5,
+      "isRoad": false,
+      "buildable": true,
+      "color": "#2a4d27"
+    },
+    {
+      "id": "rock",
+      "char": "#",
+      "name": "Rock",
+      "loc": {
+        "ru": {
+          "name": "Скалы"
+        },
+        "uk": {
+          "name": "Скелі"
+        }
+      },
+      "groundCost": null,
+      "isRoad": false,
+      "buildable": false,
+      "color": "#6b6b6b"
+    },
+    {
+      "id": "water",
+      "char": "~",
+      "name": "Water",
+      "loc": {
+        "ru": {
+          "name": "Вода"
+        },
+        "uk": {
+          "name": "Вода"
+        }
+      },
+      "groundCost": null,
+      "isRoad": false,
+      "buildable": false,
+      "color": "#2d5f8a"
+    },
+    {
+      "id": "ore",
+      "char": "$",
+      "name": "Ore Deposit",
+      "loc": {
+        "ru": {
+          "name": "Месторождение руды"
+        },
+        "uk": {
+          "name": "Родовище руди"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "resource": true,
+      "color": "#c9a227"
+    }
+  ],
+  "map": {
+    "width": 40,
+    "height": 20,
+    "rows": [
+      "........................................",
+      "........................................",
+      "........................................",
+      "..........................==============",
+      "...............fff........=.............",
+      "..............fffff.......=.............",
+      "..............fffff.......=.............",
+      "..............fffff.......=.............",
+      "...............fff........=.............",
+      "..======================================",
+      "....................fff.................",
+      "...................fffff........fff.....",
+      "...................fffff.......fffff....",
+      "...................fffff.......fffff....",
+      "............###.....fff........fffff....",
+      "............###.................fff.....",
+      "............###.........................",
+      "........................................",
+      "........................................",
+      "........................................"
+    ],
+    "spawns": [
+      {
+        "id": "p_main",
+        "side": "player",
+        "x": 2.5,
+        "y": 9.5
+      },
+      {
+        "id": "e_main",
+        "side": "enemy",
+        "x": 39.5,
+        "y": 9.5
+      },
+      {
+        "id": "e_north",
+        "side": "enemy",
+        "x": 39.5,
+        "y": 3.5
+      }
+    ],
+    "structures": [
+      {
+        "defId": "hq",
+        "side": "player",
+        "x": 1,
+        "y": 6
+      },
+      {
+        "defId": "hq",
+        "side": "enemy",
+        "x": 36,
+        "y": 5
+      },
+      {
+        "defId": "mg_nest",
+        "side": "enemy",
+        "x": 27,
+        "y": 10
+      },
+      {
+        "defId": "cannon_tower",
+        "side": "enemy",
+        "x": 29,
+        "y": 8
+      },
+      {
+        "defId": "mg_nest",
+        "side": "enemy",
+        "x": 28,
+        "y": 5
+      },
+      {
+        "defId": "cannon_tower",
+        "side": "enemy",
+        "x": 33,
+        "y": 10
+      },
+      {
+        "defId": "mg_nest",
+        "side": "enemy",
+        "x": 33,
+        "y": 4
+      }
+    ],
+    "buildZones": [
+      {
+        "side": "player",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 20,
+          "h": 20
+        }
+      },
+      {
+        "side": "enemy",
+        "rect": {
+          "x": 30,
+          "y": 0,
+          "w": 10,
+          "h": 20
+        }
+      }
+    ]
+  },
+  "waves": [
+    {
+      "at": 40,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 5,
+          "interval": 1.2
+        }
+      ]
+    },
+    {
+      "at": 100,
+      "spawnId": "e_north",
+      "groups": [
+        {
+          "unitId": "apc",
+          "count": 1,
+          "interval": 1
+        },
+        {
+          "unitId": "infantry",
+          "count": 5,
+          "interval": 1
+        }
+      ]
+    },
+    {
+      "at": 160,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "buggy",
+          "count": 2,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 8,
+          "interval": 1
+        }
+      ]
+    },
+    {
+      "at": 220,
+      "spawnId": "e_north",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 1,
+          "interval": 1
+        },
+        {
+          "unitId": "apc",
+          "count": 2,
+          "interval": 2
+        }
+      ]
+    },
+    {
+      "at": 290,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 2,
+          "interval": 3
+        },
+        {
+          "unitId": "infantry",
+          "count": 12,
+          "interval": 0.8
+        }
+      ]
+    },
+    {
+      "at": 360,
+      "spawnId": "e_north",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 3,
+          "interval": 3
+        },
+        {
+          "unitId": "apc",
+          "count": 3,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 14,
+          "interval": 0.6
+        }
+      ]
+    },
+    {
+      "at": 430,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 5,
+          "interval": 2
+        },
+        {
+          "unitId": "apc",
+          "count": 5,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 24,
+          "interval": 0.4
+        }
+      ]
+    },
+    {
+      "at": 500,
+      "spawnId": "e_north",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 7,
+          "interval": 2
+        },
+        {
+          "unitId": "apc",
+          "count": 6,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 30,
+          "interval": 0.4
+        }
+      ]
+    }
+  ],
+  "ai": {
+    "enemy": "scripted",
+    "thinkInterval": 10,
+    "personality": "A cautious engineer-general who taunts about his walls."
+  }
+}

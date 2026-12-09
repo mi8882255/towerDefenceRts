@@ -24,6 +24,10 @@
  * A world with ai.enemy != 'none' runs the enemy ScriptedAi every ai.thinkInterval s (--no-ai: waves only;
  * --ai: run it even when the world says 'none'; --ai-player: the player side is a ScriptedAi too, computer vs computer).
  * --log   prints structure/truck/allied losses (with the enemies nearby), builds, research.
+ * Roles (phase 10b): the bot obeys the player's rules.roles from the world (--role full|structures|units overrides it,
+ *         --infinite sets rules.infiniteAmmo; --enemy-role X the enemy's role): 'structures' = towers / upgrades / research only,
+ *         'units' = the assault bot (columns of units, aircraft, research; never builds). Rejected 'role' commands are
+ *         counted in RESULT (roleRej=, both sides) — it should stay 0.
  * Debug env: TRACE=from-to dumps entities every 2 s in that window; BOTDBG=1 prints bot decisions; DUMP=1 prints the enemy units left.
  *
  * A map without a player factory stays without one (the bot only rebuilds a factory it lost):
@@ -52,7 +56,7 @@ const opt = (name: string, def: number): number => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] !== undefined ? Number(args[i + 1]) : def;
 };
-const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every'].includes(args[i - 1] ?? ''));
+const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role'].includes(args[i - 1] ?? ''));
 const worldPath = positional.find((a) => a.endsWith('.json')) ?? resolve(here, '../src/content/default-world.json');
 const seconds = Number(positional.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 600);
 const air = flags.has('--air'); // bot variant: lean defence, then lab → airfield/aviation research → air strikes
@@ -70,6 +74,14 @@ if (!parsed.ok || !parsed.world) {
   process.exit(1);
 }
 const world: World = parsed.world;
+const strOpt = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+for (const [flag, side] of [['--role', 'player'], ['--enemy-role', 'enemy']] as const) {
+  const r = strOpt(flag);
+  if (r === 'full' || r === 'structures' || r === 'units') world.rules.roles[side] = r;
+}
+if (flags.has('--infinite')) world.rules.infiniteAmmo = true;
+const ROLE = world.rules.roles.player;
+const INFINITE = world.rules.infiniteAmmo;
 const sim = new Simulation(world, seed);
 const statCtx = () => makeStatContext(sim.world, sim.defs, sim.grid, sim.state);
 
@@ -90,6 +102,8 @@ const stats = {
   rejected: 0,
   /** rejected commands by side and reason */
   rejectedBy: new Map<string, number>(),
+  /** commands rejected for the side's role (phase 10b), by side */
+  roleRejected: { player: 0, enemy: 0 },
   upgrades: 0,
   allied: 0,
   sustain: new Map<string, number>(), // phase 8: retreat / rearmed / departed / outOfFuel / crashed, by side and def
@@ -150,7 +164,7 @@ function record(ev: GameEvent[]): void {
         break;
       }
       case 'departed': inc(stats.sustain, `${e.side[0]}:departed:${e.defId}`); break;
-      case 'commandRejected': stats.rejected++; inc(stats.rejectedBy, `${e.command.side}: ${e.command.type} ${e.reason}`); if (log) console.log(`  ${sim.state.time.toFixed(1)} rejected ${JSON.stringify(e.command)}: ${e.reason}`); break;
+      case 'commandRejected': if (e.reason === 'role') stats.roleRejected[e.command.side]++; stats.rejected++; inc(stats.rejectedBy, `${e.command.side}: ${e.command.type} ${e.reason}`); if (log) console.log(`  ${sim.state.time.toFixed(1)} rejected ${JSON.stringify(e.command)}: ${e.reason}`); break;
       default: break;
     }
   }
@@ -264,8 +278,8 @@ function bestSpot(t: TowerDef): Tile | null {
   for (const c of myZone) {
     if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, 1, 1, t.id) || isResourceTile(c.x, c.y)) continue; // keep deposits for extractors
     const cx = c.x + 0.5, cy = c.y + 0.5;
-    const road = nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy });
-    if (!road || Math.hypot(road.x - cx, road.y - cy) > SUPPLY_RADIUS - 0.5) continue;
+    const road = INFINITE ? null : nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy }); // infinite ammo: no trucks to reach it
+    if (!INFINITE && (!road || Math.hypot(road.x - cx, road.y - cy) > SUPPLY_RADIUS - 0.5)) continue;
     if (dugIn.some((u) => Math.hypot(u.x - cx, u.y - cy) <= u.r + 0.5)) continue; // under fire from a dug-in tank
     // Aircraft go for the HQ and the factory: anti-air guards home, not the front line.
     if (canHitAir(t) && hq && Math.hypot(hq.x - cx, hq.y - cy) > 10) continue;
@@ -297,7 +311,7 @@ function bestSpot(t: TowerDef): Tile | null {
 }
 
 function build(defId: string, at: Tile | null): boolean {
-  if (!at) return false;
+  if (!at || ROLE === 'units') return false;
   sim.enqueue({ type: 'build', side: ME, defId, x: at.x, y: at.y });
   stats.towersBuilt++;
   return true;
@@ -341,6 +355,7 @@ function buildingSpot(defId: string): Tile | null {
 }
 
 function botBuild(): void {
+  if (ROLE === 'units') { botAssault(); return; }
   const side = sim.state.sides[ME];
   const ctx = statCtx();
   const reserve = 40; // keep something for ammo production
@@ -351,7 +366,7 @@ function botBuild(): void {
 
   // 1. Lost the factory? Rebuild it first: no factory, no ammo.
   const factoryDef = world.buildings.find((b) => b.kind === 'factory' && !b.locked && b.produces.length > 2);
-  if (factoryDef && startedWithFactory && !mine((e) => bkind(e) === 'factory').length) {
+  if (factoryDef && startedWithFactory && !INFINITE && !mine((e) => bkind(e) === 'factory').length) {
     if (money() >= factoryDef.cost) build(factoryDef.id, buildingSpot(factoryDef.id));
     return;
   }
@@ -460,7 +475,11 @@ function botBuild(): void {
   if ((push ? sim.state.time >= 150 : sim.state.time >= 360 || dug >= 2) && botSquad(money())) return;
   if (push) return; // saving for the next squad
   const extra = seen.armored ? armorPool.sort((a, b) => towerScore(b, 'armored') - towerScore(a, 'armored'))[0] : antiInf;
-  if (extra && money() >= extra.cost + 250 && towers.length < 14) build(extra.id, bestSpot(extra));
+  // role structures: towers are all there is to spend on — a bigger line, a smaller reserve
+  const [reserveExtra, maxTowers] = ROLE === 'structures' ? [120, 26] : [250, 14];
+  if (extra && money() >= extra.cost + reserveExtra && towers.length < maxTowers) { build(extra.id, bestSpot(extra)); return; }
+  if (ROLE === 'structures' && botUpgrade(money() - 100, 0)) { lastUpgradeAt = sim.state.time; return; }
+  if (ROLE === 'structures') botResearch(money() - 150);
 }
 
 /**
@@ -544,6 +563,7 @@ function launchSite(defId: string): Entity | undefined {
 }
 /** Sends a unit: from its launch building (fromId) or the first own spawn point. */
 function sendUnit(u: UnitDef): boolean {
+  if (ROLE === 'structures') return false;
   const sp = world.map.spawns.find((x) => x.side === ME);
   if (u.requiresBuilding) {
     const b = launchSite(u.requiresBuilding);
@@ -578,6 +598,70 @@ function pushColumn(ctx: ReturnType<typeof statCtx>): UnitDef[] {
   return [tough, tough, mid, roles[0], roles[0]];
 }
 
+/** Cheapest researchable global upgrade (building a lab first if research needs one; role units never builds). */
+function botResearch(money: number): boolean {
+  const side = sim.state.sides[ME];
+  if (side.researching.length) return false;
+  const research = world.upgrades.filter((u) => u.scope === 'global' && !side.researched.includes(u.id) &&
+    u.requires.every((q) => side.researched.includes(q))).sort((a, b) => a.cost - b.cost);
+  if (!research.length) return false;
+  const labDef = world.buildings.find((b) => b.kind === 'lab');
+  if (labDef) {
+    const lab = mine((e) => bkind(e) === 'lab')[0];
+    if (!lab) return money >= labDef.cost && build(labDef.id, buildingSpot(labDef.id));
+    if (lab.buildRemaining > 0) return false;
+  }
+  if (money < research[0].cost) return false;
+  sim.enqueue({ type: 'research', side: ME, upgradeId: research[0].id });
+  return true;
+}
+
+/**
+ * Role 'units' (assault bot): never builds. Enemies in our zone get a quick defence group; otherwise it saves up for a
+ * column (pushColumn, sent together with matchSpeed) and alternates with pairs of strike aircraft when it can launch them;
+ * spare money goes into research.
+ */
+let assaultTurn = 0;
+function botAssault(): void {
+  const ctx = statCtx();
+  const money = sim.state.sides[ME].money;
+  const ground = sendable(ctx).filter((u) => u.behavior !== 'raider').sort((a, b) => a.cost - b.cost);
+  const planes = world.units.filter((u) => u.movement === 'air' && u.behavior === 'assault' && u.weapons.length > 0 && isUnlocked(ctx, ME, u.id) &&
+    (!u.requiresBuilding || launchSite(u.requiresBuilding))).sort((a, b) => a.cost - b.cost);
+  const hq = myHq();
+  const nearHq = (e: Entity) => !!hq && Math.hypot(e.x - hq.x, e.y - hq.y) <= 12;
+  const threat = ents().filter((e) => e.side !== ME && e.kind === 'unit' && e.layer === 'ground' &&
+    sim.defs.units.get(e.defId)?.behavior !== 'supply' && nearHq(e)).length;
+  const defenders = mine((e) => e.kind === 'unit' && nearHq(e) &&
+    !['supply', 'engineer'].includes(sim.defs.units.get(e.defId)?.behavior ?? '')).length;
+  const costOf = (l: UnitDef[]) => l.reduce((a, u) => a + u.cost, 0);
+  if (ground.length && ((threat >= 1 && defenders === 0) || (threat >= 3 && defenders < threat / 2))) {
+    const mid = ground[Math.floor((ground.length - 1) / 2)];
+    const one = pushColumn(ctx);
+    const grp = money >= costOf(one) ? one : [mid, ground[0], ground[0]];
+    if (money >= costOf(grp)) { columnFrom = sim.state.nextId; for (const u of grp) sendUnit(u); return; }
+  }
+  if (planes.length && assaultTurn % 2 === 1) {
+    const p = planes[0]; // the cheapest strike aircraft (fast in, fast out)
+    if (money >= 2 * p.cost + 250) { sendUnit(p); sendUnit(p); assaultTurn++; } // (keeps a reserve for a home guard)
+    return;
+  }
+  // the column grows as the game goes on (the defence grows too): 1, 2, then 3 sets
+  // (but a column of armour is big enough as it is: at most ~1600 money in one go)
+  const one = pushColumn(ctx);
+  const sets = Math.max(1, Math.min(3, 2 + Math.floor(sim.state.time / 180), Math.floor(1600 / Math.max(1, costOf(one)))));
+  const col = Array.from({ length: sets }, () => one).flat();
+  const cost = costOf(col);
+  if (col.length && money >= cost) {
+    columnFrom = sim.state.nextId;
+    for (const u of col) sendUnit(u);
+    assaultTurn++;
+    return;
+  }
+  if (!col.length && planes.length) assaultTurn = 1;
+  if (money >= cost + 300) botResearch(money - cost);
+}
+
 function botUpgrade(money: number, minPriority = 1): boolean {
   const ctx = statCtx();
   const towers = mine((e) => e.kind === 'tower' && e.buildRemaining <= 0);
@@ -593,6 +677,8 @@ function botUpgrade(money: number, minPriority = 1): boolean {
       if (detAcc && seen.stealth && canHitAir(t)) pr = 10;
       else if (cap && (dryTowers.get(e.id) ?? 0) > 0) pr = 5 + (dryTowers.get(e.id) ?? 0);
       else if (up.effects.some((f) => f.type === 'stat' && f.stat === 'turnRate') && entityStat(ctx, e, 'turnRate') < 90) pr = 2;
+      else if (ROLE === 'structures' && up.effects.some((f) => f.type === 'addWeapon')) pr = 1;
+      if (cap && INFINITE) pr = -1; // an ammo rack is useless with infinite ammo
       if (pr >= minPriority) opts.push({ e, up: id, pr });
     }
   }
@@ -705,7 +791,7 @@ let ambushFrom = -1;
 let ambushAt: { x: number; y: number } | null | undefined;
 let ambushOrders = 0;
 const canEntrench = (u: UnitDef | undefined) => !!u && u.behavior !== 'supply' && u.behavior !== 'engineer' && u.movement !== 'air' && u.abilities.includes('entrench');
-const ambushMode = () => bot && !flags.has('--no-ambush') && (flags.has('--ambush') ||
+const ambushMode = () => bot && ROLE === 'full' && !flags.has('--no-ambush') && (flags.has('--ambush') ||
   (!world.towers.some((t) => towerScore(t, 'armored') >= 20) && world.units.some(canEntrench)));
 /** The road point a few tiles beyond our build zone on the enemy's way to our HQ (first enemy spawn's road route). */
 function ambushPoint(): { x: number; y: number } | null {
@@ -872,4 +958,4 @@ const hq = Object.values(sim.state.entities).find((e) => e.side === ME && sim.de
 if (hq) console.log(`player HQ hp: ${hq.hp.toFixed(0)}`);
 const left = new Map<string, number>();
 for (const e of Object.values(sim.state.entities)) if (e.side !== ME && e.kind === 'unit' && sim.defs.units.get(e.defId)?.behavior !== 'supply') inc(left, e.defId + (e.state === 'entrenched' ? '*' : ''));
-console.log(`RESULT ${sim.state.outcome} ${sim.state.time.toFixed(0)} deliv=${stats.deliveries.player} ooa=${stats.outOfAmmo.player} trucksLost=${stats.trucksLost.player} | enemy deliv=${stats.deliveries.enemy} (towers ${stats.towerDeliveries.enemy}) ooa=${stats.outOfAmmo.enemy} trucksLost=${stats.trucksLost.enemy} | towers built ${stats.towersBuilt} lost ${stats.towersLost.player} allied ${stats.allied} | enemy left: ${list(left)}`);
+console.log(`RESULT ${sim.state.outcome} ${sim.state.time.toFixed(0)} role=${ROLE}${INFINITE ? '/inf' : ''} roleRej=${stats.roleRejected.player}/${stats.roleRejected.enemy} deliv=${stats.deliveries.player} ooa=${stats.outOfAmmo.player} trucksLost=${stats.trucksLost.player} | enemy deliv=${stats.deliveries.enemy} (towers ${stats.towerDeliveries.enemy}) ooa=${stats.outOfAmmo.enemy} trucksLost=${stats.trucksLost.enemy} | towers built ${stats.towersBuilt} lost ${stats.towersLost.player} allied ${stats.allied} | enemy left: ${list(left)}`);

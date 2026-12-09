@@ -2,11 +2,11 @@
  * Economy: income, research, player/AI commands, entity creation/removal
  * (construction progress: construction.ts).
  */
-import type { Side } from './schema';
+import type { Role, Side } from './schema';
 import type { Command, Entity, EntityId, SimContext, Vec2, WeaponState } from './types';
 import { footprint } from './defs';
 import { canPlace, occupy, release } from './grid';
-import { entityStat, entityWeapons, getDef, isUnlocked, weaponAmmoTypes } from './stats';
+import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
 import { applyOrderCommand, assignGuard, guardRequestError } from './orders';
@@ -31,9 +31,8 @@ export function syncWeaponStates(ctx: SimContext, e: Entity): void {
  * of the entity's weapons. Infinite-ammo / zero-capacity entities get nothing.
  */
 function initialAmmo(ctx: SimContext, e: Entity, fraction: number): Record<string, number> {
-  const def = getDef(ctx, e);
   const cap = Math.floor(entityStat(ctx, e, 'ammoCapacity'));
-  if (def.infiniteAmmo || cap <= 0) return {};
+  if (hasInfiniteAmmo(ctx, e) || cap <= 0) return {};
   const types: string[] = [];
   for (const w of entityWeapons(ctx, e)) {
     const t = weaponAmmoTypes(ctx, e, w)[0];
@@ -60,7 +59,7 @@ export function spawnUnit(ctx: SimContext, side: Side, unitId: string, at: Vec2)
   syncWeaponStates(ctx, e);
   e.ammo = initialAmmo(ctx, e, ctx.world.rules.startAmmo.units);
   // rules.fuel: combat units with a fuel tank start full (trucks / engineers never need fuel).
-  if (ctx.world.rules.fuel.enabled && def.fuel > 0 && def.behavior !== 'supply' && def.behavior !== 'engineer') {
+  if (fuelRuleOn(ctx.world.rules) && def.fuel > 0 && def.behavior !== 'supply' && def.behavior !== 'engineer') {
     e.fuel = def.fuel;
   }
   ctx.state.entities[e.id] = e;
@@ -174,8 +173,23 @@ function withHpDelta(ctx: SimContext, ents: Entity[], fn: () => void): void {
   });
 }
 
+/**
+ * Phase 10b (rules.roles): may a side with this role issue the command? `structures` never sends or
+ * orders units (spawnUnit incl. guard requests, orderUnits, rally points); `units` never builds.
+ * Everything else (sell, upgrades, research, production) is open to every role. Scripted wave builds
+ * are not commands and are not affected.
+ */
+export function roleAllows(cmd: Command, role: Role): boolean {
+  if (role === 'structures') {
+    return cmd.type !== 'spawnUnit' && cmd.type !== 'orderUnits' && cmd.type !== 'setRally' && cmd.type !== 'releaseSquad';
+  }
+  if (role === 'units') return cmd.type !== 'build';
+  return true;
+}
+
 export function applyCommand(ctx: SimContext, cmd: Command): void {
-  const reason = check(ctx, cmd);
+  const role = ctx.world.rules.roles?.[cmd.side];
+  const reason = role && !roleAllows(cmd, role) ? 'role' : check(ctx, cmd);
   if (reason) ctx.events.push({ type: 'commandRejected', command: cmd, reason });
 }
 

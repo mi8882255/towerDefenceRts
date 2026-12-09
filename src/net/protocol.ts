@@ -16,6 +16,10 @@ export const INPUT_DELAY = 5;
 export const HASH_INTERVAL = 100;
 
 export type WavesOption = 'world' | 'off';
+/** phase 10a: fog of war at launch ('world' = the world's rules.fog) */
+export type FogOption = 'world' | 'off' | 'territory' | 'vision';
+/** victory condition at launch: 'world' = rules.winOnWavesCleared; 'hq' = only the enemy HQ; 'survive' = also outlast the waves */
+export type VictoryOption = 'world' | 'hq' | 'survive';
 export type SideControl = 'human' | 'ai' | 'remote';
 
 /** Launch options: how a game is run (not part of the world). */
@@ -23,6 +27,10 @@ export interface LaunchOptions {
   player: SideControl;
   enemy: SideControl;
   waves: WavesOption;
+  /** default 'world' */
+  fog?: FogOption;
+  /** default 'world' */
+  victory?: VictoryOption;
 }
 
 /** What the host sends at room creation and the guest receives on join. */
@@ -31,6 +39,20 @@ export interface GameSetup {
   world: unknown;
   seed: number;
   waves: WavesOption;
+  /** phase 10a (optional: older hosts send none = 'world') */
+  fog?: FogOption;
+  victory?: VictoryOption;
+}
+
+const FOG_OPTIONS: readonly FogOption[] = ['world', 'off', 'territory', 'vision'];
+const VICTORY_OPTIONS: readonly VictoryOption[] = ['world', 'hq', 'survive'];
+/** Sanitises an untrusted fog option (unknown -> 'world'). */
+export function asFogOption(v: unknown): FogOption {
+  return FOG_OPTIONS.includes(v as FogOption) ? (v as FogOption) : 'world';
+}
+/** Sanitises an untrusted victory option (unknown -> 'world'). */
+export function asVictoryOption(v: unknown): VictoryOption {
+  return VICTORY_OPTIONS.includes(v as VictoryOption) ? (v as VictoryOption) : 'world';
 }
 
 export type ClientMsg =

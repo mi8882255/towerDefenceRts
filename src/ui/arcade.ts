@@ -44,19 +44,20 @@ function storage(): StorageLike | null {
 
 export interface ArcadeProgress { completed: string[] }
 
-export function loadProgress(s: StorageLike | null = storage()): ArcadeProgress {
+/** `key`: the localStorage key of the series (arcade; simple mode uses its own). */
+export function loadProgress(s: StorageLike | null = storage(), key = ARCADE_KEY): ArcadeProgress {
   try {
-    const o = JSON.parse(s?.getItem(ARCADE_KEY) ?? '{}') as Partial<ArcadeProgress>;
+    const o = JSON.parse(s?.getItem(key) ?? '{}') as Partial<ArcadeProgress>;
     return { completed: Array.isArray(o.completed) ? o.completed.filter((x): x is string => typeof x === 'string') : [] };
   } catch {
     return { completed: [] };
   }
 }
 
-export function markCompleted(id: string, s: StorageLike | null = storage()): ArcadeProgress {
-  const p = loadProgress(s);
+export function markCompleted(id: string, s: StorageLike | null = storage(), key = ARCADE_KEY): ArcadeProgress {
+  const p = loadProgress(s, key);
   if (!p.completed.includes(id)) p.completed.push(id);
-  try { s?.setItem(ARCADE_KEY, JSON.stringify(p)); } catch { /* no storage */ }
+  try { s?.setItem(key, JSON.stringify(p)); } catch { /* no storage */ }
   return p;
 }
 

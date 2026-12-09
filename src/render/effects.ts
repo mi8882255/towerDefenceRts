@@ -76,10 +76,12 @@ export class Effects {
     this.list.push(f);
   }
 
-  draw(ctx: CanvasRenderingContext2D, cam: Camera): void {
+  /** `visibleAt` (phase 10a fog of war): effects starting on a hidden tile are not drawn. */
+  draw(ctx: CanvasRenderingContext2D, cam: Camera, visibleAt?: (x: number, y: number) => boolean): void {
     const s = cam.scale;
     ctx.save();
     for (const f of this.list) {
+      if (visibleAt && !visibleAt(f.x, f.y)) continue;
       const k = Math.min(1, Math.max(0, (this.now - f.t0) / f.life)); // 0..1 progress
       const a = 1 - k;
       const p = cam.worldToScreen(f.x, f.y);

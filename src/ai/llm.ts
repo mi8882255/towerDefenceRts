@@ -8,6 +8,7 @@ import type { Side } from '../core/schema';
 import type { Command, Entity } from '../core/types';
 import { footprint } from '../core/defs';
 import { canPlace } from '../core/grid';
+import { roleAllows } from '../core/economy';
 import { isUnlocked, makeStatContext } from '../core/stats';
 import { ScriptedAi } from './scripted';
 import type { AiSettings } from './settings';
@@ -109,11 +110,13 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
     return true;
   };
 
+  const role = world.rules.roles[side];
   for (const r of raw) {
     const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
     const type = typeof o.type === 'string' ? o.type : '?';
     const drop = (why: string) => { dropped.push(`${type}: ${why}`); };
     if (commands.length >= max) { drop(`over the limit of ${max} commands`); continue; }
+    if (!roleAllows({ type, side } as Command, role)) { drop(`not allowed for role '${role}'`); continue; }
     switch (type) {
       case 'build': {
         const defId = str(o.defId), x = int(o.x), y = int(o.y);
@@ -257,6 +260,9 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  build it only at spots.resource (top-left tiles for that def). They pay for themselves in a few minutes: take your free deposits early. Everything',
     '  (towers, buildings, units, research, upgrades) costs money; unaffordable commands are rejected. Damaged structures repair themselves for money.',
     '- Research = global upgrades; if needsLab is true you need a finished lab building first.',
+    '- If "role" is present you may do only part of the game: role "structures" = build / sell / upgrade / research only (never spawnUnit or orderUnits:',
+    '  spend on towers and their upgrades); role "units" = never build (spend on units, orders, research, upgrades of what you already have).',
+    '- If "infiniteAmmo" is true, weapons never run dry and fuel is off: ignore ammo, ammoNeed, factories and fuel.',
     '- A unit with "needs" (e.g. barracks, airfield) is launched from one of my finished buildings of that def: fromId = an id from launch[needs]',
     '  (spread units over them). launch[needs] = [] means I have none: build one first (if it is in buildings). Units without "needs" use a spawnId from spawns.',
     '- If "fuel" is present, units with a "fuel" tank burn fuel while moving (aircraft all the time; out of fuel: ground units stop, aircraft crash).',
