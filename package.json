@@ -3,16 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "probe": "tsx tools/sim-probe.ts"
+    "probe": "tsx tools/sim-probe.ts",
+    "electron:dev": "node electron/dev.cjs",
+    "electron:build": "vite build && electron-builder --mac --dir"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
@@ -20,5 +25,22 @@
   },
   "dependencies": {
     "zod": "^4.6.7"
+  },
+  "build": {
+    "appId": "com.example.tdrts",
+    "productName": "TD RTS",
+    "files": [
+      "dist/**",
+      "electron/**",
+      "!electron/dev.cjs"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "mac": {
+      "category": "public.app-category.games",
+      "target": "dir",
+      "identity": null
+    }
   }
 }

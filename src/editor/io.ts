@@ -7,6 +7,12 @@ import type { WorldInput } from '../core/schema';
 import { FORMAT_VERSION } from '../core/schema';
 import { validateWorld, type ValidationResult } from '../core/validate';
 import type { EditorStore } from './store';
+import type { TdNative } from '../native';
+
+/** Electron bridge (electron/preload.cjs), or null in the plain browser build. */
+export function native(): TdNative | null {
+  return (globalThis as { tdNative?: TdNative }).tdNative ?? null;
+}
 
 // ------------------------------------------------------------------ template
 
@@ -64,7 +70,13 @@ export function fileNameFor(world: WorldInput): string {
   return `${base}.world.json`;
 }
 
+/** Browser: triggers a download. Electron: native save dialog (fire-and-forget; see saveWorldNative). */
 export function downloadWorld(world: WorldInput): void {
+  const nat = native();
+  if (nat) {
+    nat.saveWorldFile(fileNameFor(world), worldToJson(world)).catch((e) => alert(`Export failed: ${(e as Error).message}`));
+    return;
+  }
   const blob = new Blob([worldToJson(world)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -108,6 +120,13 @@ export function parseImport(text: string): ImportResult {
 
 /** Opens a file picker and resolves with the file name + text (null if cancelled). */
 export function pickFile(accept = '.json,application/json'): Promise<{ name: string; text: string } | null> {
+  const nat = native();
+  if (nat) {
+    return nat.openWorldFile().then(
+      (text) => (text === null ? null : { name: 'selected file', text }),
+      (e) => { alert(`Import failed: ${(e as Error).message}`); return null; },
+    );
+  }
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -169,8 +188,39 @@ export function listSlots(): SlotInfo[] {
   return out.sort((a, b) => b.savedAt - a.savedAt);
 }
 
+/**
+ * Electron File menu (Import world… / Export world…) acting on an editor store.
+ * Only active while an editor is mounted (wired from startAutosave); outside the editor the menu items do nothing.
+ * Returns an unsubscribe fn.
+ */
+export function bindNativeMenu(store: EditorStore): () => void {
+  const nat = native();
+  if (!nat?.onMenuCommand) return () => {};
+  return nat.onMenuCommand(async (cmd) => {
+    try {
+      if (cmd === 'export') {
+        await nat.saveWorldFile(fileNameFor(store.world), worldToJson(store.world));
+        return;
+      }
+      const text = await nat.openWorldFile();
+      if (text === null) return;
+      const r = parseImport(text);
+      if (r.fatal || !r.raw) { alert(`Import failed: ${r.fatal ?? 'cannot load'}`); return; }
+      if (!r.validation.ok) {
+        const errs = r.validation.errors;
+        const head = errs.slice(0, 8).join('\n') + (errs.length > 8 ? `\n…and ${errs.length - 8} more` : '');
+        if (!confirm(`${errs.length} validation error(s):\n${head}\n\nLoad anyway and fix it in the editor?`)) return;
+      }
+      store.replace(r.raw);
+    } catch (e) {
+      alert(`${cmd === 'export' ? 'Export' : 'Import'} failed: ${(e as Error).message}`);
+    }
+  });
+}
+
 /** Saves the store to the autosave slot every `ms` if it changed. Returns a stop fn. */
 export function startAutosave(store: EditorStore, ms = 10_000): () => void {
+  const unbindMenu = bindNativeMenu(store);
   let dirty = false;
   const unsub = store.subscribe(() => { dirty = true; });
   const flush = () => {
@@ -179,5 +229,5 @@ export function startAutosave(store: EditorStore, ms = 10_000): () => void {
     try { saveSlot(AUTOSAVE_SLOT, store.world); } catch (e) { console.warn('autosave failed', e); }
   };
   const t = setInterval(flush, ms);
-  return () => { flush(); clearInterval(t); unsub(); };
+  return () => { flush(); clearInterval(t); unsub(); unbindMenu(); };
 }
