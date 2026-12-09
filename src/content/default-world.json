@@ -30,7 +30,7 @@
     },
     "sellRefund": 0.5,
     "resupplyThreshold": 0.5,
-    "winOnWavesCleared": true,
+    "winOnWavesCleared": false,
     "startAmmo": {
       "builtStructures": 0.3,
       "placedStructures": 0.6,

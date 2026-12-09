@@ -61,7 +61,7 @@ const world = {
           'Переживіть усі хвилі або знищіть ворожий штаб.' },
     },
   },
-  rules: { tickRate: 20, startMoney: { player: 750, enemy: 300 }, income: { player: 3.5, enemy: 2 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
+  rules: { tickRate: 20, startMoney: { player: 750, enemy: 300 }, income: { player: 3.5, enemy: 2 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: false,
     // stationary defences start with a little ammo and stockpile it (topUpStructures); units start full
     startAmmo: { builtStructures: 0.3, placedStructures: 0.6, units: 1 },
     logistics: { maxServiceDistance: 40, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true, topUpStructures: true },
