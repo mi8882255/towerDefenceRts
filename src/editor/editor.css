@@ -1,0 +1,69 @@
+/* ---------------- editor shell */
+.ed-root { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+.ed-top { display: flex; align-items: center; gap: 6px; padding: 6px 10px; flex: none; }
+.ed-title { font-weight: 700; margin-right: 4px; }
+.ed-name { width: 200px; }
+.ed-sep { width: 1px; height: 20px; background: var(--panel-border); margin: 0 4px; }
+.ed-tabs { display: flex; gap: 2px; flex: none; padding-left: 4px; }
+.ed-tab { border-radius: 6px 6px 0 0; padding: 5px 14px; border-bottom: none; }
+.ed-tab.active { background: var(--panel); border-color: var(--accent); }
+.ed-body { position: relative; flex: 1; min-height: 0; }
+.ed-panel { position: absolute; inset: 0; }
+.ed-defs { overflow: auto; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 6px; }
+
+.ed-valid { flex: none; max-height: 160px; display: flex; flex-direction: column; overflow: hidden; }
+.ed-valid-head { display: flex; align-items: center; gap: 8px; padding: 5px 10px; cursor: pointer; user-select: none; }
+.ed-valid.collapsed .ed-valid-list { display: none; }
+.ed-valid:not(.has-errors) .ed-valid-list { display: none; }
+.ed-valid-list { overflow-y: auto; margin: 0; padding: 0 10px 6px 28px; }
+.ed-ok { color: var(--good); font-weight: 600; }
+.ed-bad { color: #ffb3a8; font-weight: 600; }
+.ed-valid.flash { animation: ed-flash 0.35s ease-in-out 4; }
+@keyframes ed-flash { 50% { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger); } }
+.ed-errlist { font-size: 12px; color: #ffb3a8; margin: 4px 0; padding-left: 18px; }
+.ed-errlist li { margin: 1px 0; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+
+.ed-toasts { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; z-index: 30; pointer-events: none; }
+
+.ed-overlay { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.ed-modal { min-width: 420px; max-width: 720px; max-height: 80vh; overflow: auto; padding: 10px 16px 16px; }
+.ed-modal h2 { margin: 0; font-size: 16px; }
+.ed-modal-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ed-textarea { width: 100%; min-height: 220px; font: 12px ui-monospace, Menlo, monospace; color: var(--text); background: #0b0d10; border: 1px solid var(--panel-border); border-radius: 4px; padding: 6px; resize: vertical; }
+.ed-slot { padding: 4px 0; border-bottom: 1px solid #222832; }
+.ed-wide { flex: 1; }
+
+/* ---------------- map editor */
+.me-root { display: flex; gap: 6px; }
+.me-tools {
+  width: 232px; flex: none; overflow-y: auto; padding: 8px;
+  background: var(--panel); border: 1px solid var(--panel-border); border-radius: 6px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.me-tools h3 { margin: 6px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+.me-toolgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.me-toolgrid button { padding: 5px 6px; }
+.me-opts { display: flex; flex-direction: column; gap: 4px; }
+.me-size { margin-top: auto; border-top: 1px solid #222832; padding-top: 4px; }
+.me-palette { display: flex; flex-direction: column; gap: 3px; }
+.me-swatch-btn { display: flex; align-items: center; gap: 6px; text-align: left; padding: 3px 7px; }
+.me-list { display: flex; flex-direction: column; gap: 1px; max-height: 220px; overflow-y: auto; }
+.me-item { padding: 2px 4px; border-radius: 3px; cursor: pointer; margin: 0; }
+.me-item:hover { background: #222832; }
+.me-item.sel { background: #1d3352; }
+.me-hint { margin-top: 4px; }
+.me-input {
+  font: inherit; color: var(--text); background: #0b0d10;
+  border: 1px solid var(--panel-border); border-radius: 4px; padding: 3px 6px; min-width: 0;
+}
+.me-input:focus { outline: none; border-color: var(--accent); }
+.me-num { width: 62px; }
+.me-section .row .me-input { flex: 1; }
+.me-canvas-wrap { position: relative; flex: 1; min-width: 0; overflow: hidden; border: 1px solid var(--panel-border); border-radius: 6px; }
+.me-canvas { position: absolute; left: 0; top: 0; display: block; cursor: crosshair; }
+.me-status {
+  position: absolute; left: 8px; bottom: 8px; padding: 3px 8px; font-size: 12px;
+  background: var(--panel); border: 1px solid var(--panel-border); border-radius: 4px; pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.me-fit { position: absolute; right: 8px; top: 8px; }

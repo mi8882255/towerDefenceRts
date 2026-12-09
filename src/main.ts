@@ -1,16 +1,21 @@
 /// <reference types="vite/client" />
-/** Entry point: main menu -> game screen (editor is a placeholder for now). */
+/** Entry point: main menu -> game screen / world editor (play tests return to the editor). */
 import './ui/style.css';
-import type { World } from './core/schema';
+import type { World, WorldInput } from './core/schema';
 import { Game } from './ui/game';
 import { getDefaultWorld, parseWorld } from './ui/sim-factory';
+import { mountEditor, type EditorHandle } from './editor/editor';
+import { AUTOSAVE_SLOT, loadSlot, template } from './editor/io';
 
 const app = document.getElementById('app')!;
 let game: Game | null = null;
+let editor: EditorHandle | null = null;
 
 function clear(): void {
   game?.destroy();
   game = null;
+  editor?.destroy();
+  editor = null;
   app.replaceChildren();
 }
 
@@ -38,7 +43,7 @@ function showMenu(message?: { text: string; details?: string[] }): void {
   const buttons = el('div', 'menu-buttons');
   buttons.append(
     button('Play demo', () => startGame(getDefaultWorld().world), 'primary'),
-    button('Editor', showEditorPlaceholder),
+    button('Editor', showEditorChooser),
     button('Import world JSON…', importWorld),
   );
   menu.append(buttons);
@@ -58,11 +63,50 @@ function showMenu(message?: { text: string; details?: string[] }): void {
   app.append(menu);
 }
 
-function showEditorPlaceholder(): void {
+function showEditorChooser(): void {
   clear();
   const menu = el('div', 'menu');
-  menu.append(el('h1', '', 'Editor'), el('div', 'muted', 'The world editor is not implemented yet.'), button('Back', () => showMenu()));
+  menu.append(el('h1', '', 'Editor'), el('div', 'muted', 'Start editing from:'));
+  const buttons = el('div', 'menu-buttons');
+  const auto = loadSlot(AUTOSAVE_SLOT);
+  if (auto && auto.world && typeof auto.world === 'object') {
+    const when = new Date(auto.info.savedAt).toLocaleString();
+    buttons.append(button(`Continue autosave: ${auto.info.name} (${when})`, () => openEditor(auto.world), 'primary'));
+  }
+  buttons.append(
+    button('Demo world', () => openEditor(getDefaultWorld().world), auto ? '' : 'primary'),
+    button('New empty world', () => openEditor(template())),
+    button('Back', () => showMenu(), 'ghost'),
+  );
+  menu.append(buttons);
   app.append(menu);
+}
+
+function openEditor(world: WorldInput): void {
+  clear();
+  const screen = el('div', 'screen');
+  app.append(screen);
+  editor = mountEditor(screen, world, {
+    onPlay: (w) => playFromEditor(w),
+    onExit: () => showMenu(),
+  });
+}
+
+/** Runs the game on top of the (hidden) editor; the game's Menu button returns to the editor. */
+function playFromEditor(world: World): void {
+  const ed = editor;
+  if (!ed) return;
+  ed.setHidden(true);
+  const screen = el('div', 'screen');
+  app.append(screen);
+  game = new Game(screen, world, {
+    onExit: () => {
+      game?.destroy();
+      game = null;
+      screen.remove();
+      ed.setHidden(false);
+    },
+  });
 }
 
 function importWorld(): void {
