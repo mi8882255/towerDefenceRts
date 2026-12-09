@@ -135,7 +135,7 @@ export const TowerSchema = z.object({
 export type TowerDef = z.infer<typeof TowerSchema>;
 
 /** Phase 9: player orders a unit may take (see rules.orders). */
-export const UnitAbilitySchema = z.enum(['entrench', 'camouflage']);
+export const UnitAbilitySchema = z.enum(['entrench', 'camouflage', 'repair']);
 export type UnitAbility = z.infer<typeof UnitAbilitySchema>;
 
 export const UnitBehaviorSchema = z.enum([
@@ -176,7 +176,7 @@ export const UnitSchema = z.object({
   retreatFuel: Prob.default(0.25).describe('Retreat to refuel when fuel <= this fraction of capacity (air units also turn back when only the fuel to get home, +25%, is left)'),
   retreatHp: Prob.nullable().default(null).describe('Retreat when hp <= this fraction of max hp (none = fight to the end); retreated units heal at a base at rules.retreat.baseRepairRate'),
   fuelPerShot: z.number().nonnegative().default(0).describe('Fuel units burned per shot fired (rules.fuel)'),
-  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger. Global upgrades can grant them (grantAbility)'),
+  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger; repair = as a guard, repairs its structure. Global upgrades can grant them (grantAbility)'),
   requiresBuilding: Ref('buildings').optional().describe('Units sent by a side (not waves) must be launched from a completed own building of this def, e.g. an airfield, and appear next to it'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
