@@ -104,7 +104,13 @@ describe('ScriptedAi', () => {
   });
 
   it('builds anti-air when the opponent fields aircraft (chosen by dps, not id)', () => {
-    const sim = new Simulation(defaultWorld((w) => { w.rules.startMoney.enemy = 2000; }));
+    const sim = new Simulation(defaultWorld((w) => {
+      w.rules.startMoney.enemy = 2000;
+      // the demo locks aircraft behind research and an airfield: launch them from the spawn here
+      const plane = w.units.find((u) => u.id === 'attack_plane')!;
+      plane.locked = false;
+      delete plane.requiresBuilding;
+    }));
     sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'attack_plane', spawnId: 'p_main' });
     sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'attack_plane', spawnId: 'p_main' });
     sim.state.sides.player.money = 5000;
@@ -177,9 +183,10 @@ describe('LlmAi parsing and validation', () => {
 
   it('drops commands the side cannot afford (in order)', () => {
     const sim = new Simulation(defaultWorld());
-    sim.state.sides.enemy.money = 300;
+    const tank = sim.defs.units.get('tank')!.cost;
+    sim.state.sides.enemy.money = tank + 40;
     const raw = [
-      { type: 'spawnUnit', unitId: 'tank', spawnId: 'e_main' },      // 260 -> 40 left
+      { type: 'spawnUnit', unitId: 'tank', spawnId: 'e_main' },      // -> 40 left
       { type: 'spawnUnit', unitId: 'apc', spawnId: 'e_main' },       // 110: dropped
       { type: 'spawnUnit', unitId: 'infantry', spawnId: 'e_main' },  // 30 -> 10 left
     ];

@@ -285,6 +285,9 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   }
   e.rearmIdle = got || truckComing(ctx, e) ? 0 : (e.rearmIdle ?? 0) + ctx.dt;
   if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
+  // Aircraft short of fuel never give up: taking off would only end in a crash. They stay grounded
+  // (out of battle) until fuel arrives.
+  if (e.layer === 'air' && e.fuel !== undefined && def.fuel > 0 && e.fuel <= def.retreatFuel * def.fuel + EPS) return;
   // Give up waiting.
   delete e.rearmIdle;
   clearNav(e);

@@ -246,6 +246,7 @@ export const UpgradeSchema = z.object({
   id: Id.describe('Unique upgrade id'),
   name: z.string().describe('Display name'),
   description: z.string().default('').describe('Text shown to the player'),
+  loc: LocSchema,
   cost: z.number().nonnegative().describe('Price in money'),
   /** seconds */
   researchTime: z.number().nonnegative().default(0).describe('Research time, seconds'),

@@ -26,9 +26,30 @@ road([[57, 17], [57, 10], [62, 10]]);                     // enemy rear road
 
 const world = {
   formatVersion: 1,
-  meta: { name: 'Demo: River Crossing', author: 'tdrts', description: 'Hold the river line. Keep the ammo trucks rolling.' },
-  rules: { tickRate: 20, startMoney: { player: 500, enemy: 300 }, income: { player: 3, enemy: 3 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
-    logistics: { maxServiceDistance: 40, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true } },
+  meta: {
+    name: 'Demo: River Crossing', author: 'tdrts', description: 'Hold the river line. Keep the ammo trucks rolling.',
+    briefing: 'The enemy attacks across the river by three roads, then by air. Towers fire only what trucks bring them: ' +
+      'keep the ammo factory producing what your towers lack and protect the trucks. Tanks need shells and fuel — build a refinery ' +
+      'before you send your own armor from the barracks. A lab opens missiles, the airfield and combat aviation. ' +
+      'Survive every wave, or destroy the enemy HQ.',
+    loc: {
+      ru: { name: 'Демо: Переправа', description: 'Удержите рубеж реки. Грузовики с патронами должны ехать.',
+        briefing: 'Враг наступает через реку по трём дорогам, потом с воздуха. Башни стреляют только тем, что им привезли грузовики: ' +
+          'пусть завод выпускает то, чего башням не хватает, и берегите грузовики. Танкам нужны снаряды и топливо — постройте НПЗ, ' +
+          'прежде чем отправлять свою бронетехнику из казарм. Лаборатория открывает ракеты, аэродром и боевую авиацию. ' +
+          'Переживите все волны или уничтожьте вражеский штаб.' },
+      uk: { name: 'Демо: Переправа', description: 'Утримайте рубіж річки. Вантажівки з набоями мають їхати.',
+        briefing: 'Ворог наступає через річку трьома дорогами, потім з повітря. Вежі стріляють лише тим, що їм привезли вантажівки: ' +
+          'хай завод випускає те, чого вежам бракує, і бережіть вантажівки. Танкам потрібні снаряди й пальне — збудуйте НПЗ, ' +
+          'перш ніж відправляти власну бронетехніку з казарм. Лабораторія відкриває ракети, аеродром і бойову авіацію. ' +
+          'Переживіть усі хвилі або знищіть ворожий штаб.' },
+    },
+  },
+  rules: { tickRate: 20, startMoney: { player: 600, enemy: 300 }, income: { player: 4, enemy: 3 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
+    logistics: { maxServiceDistance: 40, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true },
+    fuel: { enabled: true, ammoType: 'fuel' },
+    retreat: { enabled: true, resumeFraction: 0.9, maxWait: 30, baseRepairRate: 0.01 },
+    squads: { enabled: false } },
   ...defs,
   terrainTypes: [
     { id: 'grass', char: '.', name: 'Grass', groundCost: 1, isRoad: false, buildable: true, color: '#3f6b35' },
@@ -52,12 +73,17 @@ const world = {
       { defId: 'ammo_factory', side: 'player', x: 4, y: 9 },
       { defId: 'mg_nest', side: 'player', x: 27, y: 15 },
       { defId: 'cannon_tower', side: 'player', x: 25, y: 18 },
+      { defId: 'barracks', side: 'player', x: 8, y: 18 },
       { defId: 'hq', side: 'enemy', x: 59, y: 18 },
       { defId: 'ammo_factory', side: 'enemy', x: 59, y: 12 },
       { defId: 'munitions_plant', side: 'enemy', x: 52, y: 19 },
       { defId: 'mg_nest', side: 'enemy', x: 42, y: 15 },
       { defId: 'cannon_tower', side: 'enemy', x: 45, y: 18 },
       { defId: 'flak_tower', side: 'enemy', x: 54, y: 15 },
+      // enemy rear: fuel for its armor, an airfield its aircraft return to (rearm / refuel), barracks for the AI
+      { defId: 'refinery', side: 'enemy', x: 58, y: 6 },
+      { defId: 'airfield', side: 'enemy', x: 56, y: 27 },
+      { defId: 'barracks', side: 'enemy', x: 54, y: 18 },
     ],
     buildZones: [
       { side: 'player', rect: { x: 0, y: 0, w: 32, h: H } },

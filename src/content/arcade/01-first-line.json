@@ -1,0 +1,414 @@
+{
+  "formatVersion": 1,
+  "meta": {
+    "name": "1. First Line",
+    "author": "tdrts",
+    "description": "Build machine-gun nests along the road.",
+    "briefing": "Enemy infantry marches down the road to your headquarters. Click the build menu and place MG Nests next to the road: they shoot anything that comes within range. In this training level the nests never run out of ammo. Hint: build the first nest right away, then add more as the money comes in; spread them along the road so every soldier walks past several guns.",
+    "loc": {
+      "ru": {
+        "name": "1. Первый рубеж",
+        "description": "Постройте пулемётные гнёзда вдоль дороги.",
+        "briefing": "Вражеская пехота идёт по дороге к вашему штабу. Откройте меню постройки и ставьте пулемётные гнёзда рядом с дорогой: они стреляют по всему, что входит в радиус. В этом учебном уровне у гнёзд бесконечные патроны. Подсказка: первое гнездо стройте сразу, остальные — по мере появления денег; растяните их вдоль дороги, чтобы каждый солдат проходил мимо нескольких пулемётов."
+      },
+      "uk": {
+        "name": "1. Перший рубіж",
+        "description": "Збудуйте кулеметні гнізда вздовж дороги.",
+        "briefing": "Ворожа піхота йде дорогою до вашого штабу. Відкрийте меню будівництва й ставте кулеметні гнізда поруч із дорогою: вони стріляють по всьому, що входить у радіус. У цьому навчальному рівні гнізда мають нескінченні набої. Підказка: перше гніздо будуйте одразу, решту — щойно з'являються гроші; розтягніть їх уздовж дороги, щоб кожен солдат проходив повз кілька кулеметів."
+      }
+    }
+  },
+  "rules": {
+    "tickRate": 20,
+    "sellRefund": 0.5,
+    "resupplyThreshold": 0.5,
+    "winOnWavesCleared": true,
+    "logistics": {
+      "maxServiceDistance": 30,
+      "dangerMemory": 45,
+      "dangerRadius": 3,
+      "avoidVisibleThreats": true
+    },
+    "fuel": {
+      "enabled": false
+    },
+    "retreat": {
+      "enabled": true,
+      "resumeFraction": 0.9,
+      "maxWait": 30,
+      "baseRepairRate": 0.01
+    },
+    "squads": {
+      "enabled": false
+    },
+    "startMoney": {
+      "player": 220,
+      "enemy": 0
+    },
+    "income": {
+      "player": 2.5,
+      "enemy": 0
+    }
+  },
+  "armorClasses": [
+    {
+      "id": "infantry",
+      "name": "Infantry"
+    },
+    {
+      "id": "light",
+      "name": "Light Vehicle"
+    },
+    {
+      "id": "armored",
+      "name": "Armored"
+    },
+    {
+      "id": "structure",
+      "name": "Structure"
+    },
+    {
+      "id": "air",
+      "name": "Air"
+    }
+  ],
+  "ammoTypes": [
+    {
+      "id": "rifle_rounds",
+      "name": "Rifle Rounds",
+      "damage": 6,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 0.8,
+        "armored": 0.1,
+        "structure": 0.15,
+        "air": 0.3
+      },
+      "splashRadius": 0,
+      "cost": 0.1,
+      "color": "#f2d16b"
+    }
+  ],
+  "weapons": [
+    {
+      "id": "mg",
+      "name": "Machine Gun",
+      "range": 4,
+      "reloadTime": 0.25,
+      "projectileSpeed": 0,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    },
+    {
+      "id": "rifle",
+      "name": "Rifle",
+      "range": 3,
+      "reloadTime": 0.5,
+      "projectileSpeed": 0,
+      "accuracy": 0.8,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "rifle_rounds"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 180
+    }
+  ],
+  "towers": [
+    {
+      "id": "mg_nest",
+      "name": "MG Nest",
+      "cost": 100,
+      "hp": 650,
+      "armorClass": "structure",
+      "turnRate": 180,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 300,
+      "buildTime": 3,
+      "upgrades": [],
+      "color": "#6b8e23",
+      "description": "Cheap machine-gun post that shreds infantry at short range. Barely scratches armor and cannot shoot at aircraft; tanks and bombers kill it.",
+      "loc": {
+        "ru": {
+          "name": "Пулемётное гнездо",
+          "description": "Дешёвая пулемётная точка, косит пехоту на короткой дистанции. Броню почти не берёт и по авиации не стреляет; её убивают танки и бомбардировщики."
+        },
+        "uk": {
+          "name": "Кулеметне гніздо",
+          "description": "Дешева кулеметна точка, косить піхоту на короткій дистанції. Броню майже не бере і по авіації не стріляє; її знищують танки й бомбардувальники."
+        }
+      },
+      "infiniteAmmo": true
+    }
+  ],
+  "units": [
+    {
+      "id": "infantry",
+      "name": "Infantry",
+      "cost": 30,
+      "hp": 60,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "rifle"
+      ],
+      "infiniteAmmo": true,
+      "movement": "road",
+      "speed": 0.8,
+      "behavior": "assault",
+      "bounty": 8,
+      "radius": 0.25,
+      "color": "#d2b48c",
+      "retreatAmmo": null,
+      "retreatHp": null,
+      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down.",
+      "loc": {
+        "ru": {
+          "name": "Пехота",
+          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками."
+        },
+        "uk": {
+          "name": "Піхота",
+          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками."
+        }
+      }
+    }
+  ],
+  "buildings": [
+    {
+      "id": "hq",
+      "name": "Headquarters",
+      "kind": "hq",
+      "w": 3,
+      "h": 3,
+      "hp": 1200,
+      "cost": 0,
+      "armorClass": "structure",
+      "detectionRange": 5,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 0,
+      "infiniteAmmo": true,
+      "description": "Headquarters: lose it and you lose the game. Has a machine gun for self-defence and serves as the last-resort base for retreating ground units.",
+      "loc": {
+        "ru": {
+          "name": "Штаб",
+          "description": "Штаб: потеряете его — проиграете. Есть пулемёт для самообороны; служит запасной базой для отступающих наземных войск."
+        },
+        "uk": {
+          "name": "Штаб",
+          "description": "Штаб: втратите його — програєте. Має кулемет для самооборони; слугує запасною базою для наземних військ, що відступають."
+        }
+      }
+    }
+  ],
+  "upgrades": [],
+  "terrainTypes": [
+    {
+      "id": "grass",
+      "char": ".",
+      "name": "Grass",
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "color": "#3f6b35"
+    },
+    {
+      "id": "road",
+      "char": "=",
+      "name": "Road",
+      "groundCost": 0.7,
+      "isRoad": true,
+      "buildable": false,
+      "color": "#8a7a5c"
+    },
+    {
+      "id": "bridge",
+      "char": "b",
+      "name": "Bridge",
+      "groundCost": 1,
+      "isRoad": true,
+      "buildable": false,
+      "color": "#6e5a3a"
+    },
+    {
+      "id": "forest",
+      "char": "f",
+      "name": "Forest",
+      "groundCost": 2.5,
+      "isRoad": false,
+      "buildable": true,
+      "color": "#2a4d27"
+    },
+    {
+      "id": "rock",
+      "char": "#",
+      "name": "Rock",
+      "groundCost": null,
+      "isRoad": false,
+      "buildable": false,
+      "color": "#6b6b6b"
+    },
+    {
+      "id": "water",
+      "char": "~",
+      "name": "Water",
+      "groundCost": null,
+      "isRoad": false,
+      "buildable": false,
+      "color": "#2d5f8a"
+    }
+  ],
+  "map": {
+    "width": 40,
+    "height": 20,
+    "rows": [
+      "........................................",
+      "........................................",
+      "...........fff..........................",
+      "..........fffff.........................",
+      "..........fffff.........................",
+      "..........fffff.........................",
+      "...........fff..........................",
+      "........................................",
+      "........................................",
+      "..======================================",
+      "........................................",
+      "........................................",
+      "........................................",
+      ".............................fff........",
+      ".................###........fffff.......",
+      ".................###........fffff.......",
+      ".................###........fffff.......",
+      ".............................fff........",
+      "........................................",
+      "........................................"
+    ],
+    "spawns": [
+      {
+        "id": "p_main",
+        "side": "player",
+        "x": 2.5,
+        "y": 9.5
+      },
+      {
+        "id": "e_main",
+        "side": "enemy",
+        "x": 39.5,
+        "y": 9.5
+      }
+    ],
+    "structures": [
+      {
+        "defId": "hq",
+        "side": "player",
+        "x": 1,
+        "y": 6
+      },
+      {
+        "defId": "hq",
+        "side": "enemy",
+        "x": 36,
+        "y": 5
+      }
+    ],
+    "buildZones": [
+      {
+        "side": "player",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 20,
+          "h": 20
+        }
+      },
+      {
+        "side": "enemy",
+        "rect": {
+          "x": 30,
+          "y": 0,
+          "w": 10,
+          "h": 20
+        }
+      }
+    ]
+  },
+  "waves": [
+    {
+      "at": 15,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 5,
+          "interval": 1.5
+        }
+      ]
+    },
+    {
+      "at": 45,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 8,
+          "interval": 1.2
+        }
+      ]
+    },
+    {
+      "at": 80,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 12,
+          "interval": 1
+        }
+      ]
+    },
+    {
+      "at": 120,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 16,
+          "interval": 0.8
+        }
+      ]
+    },
+    {
+      "at": 165,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 24,
+          "interval": 0.6
+        }
+      ]
+    }
+  ],
+  "ai": {
+    "enemy": "none",
+    "thinkInterval": 10,
+    "personality": ""
+  }
+}
