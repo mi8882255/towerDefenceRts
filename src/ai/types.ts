@@ -25,8 +25,8 @@ export interface AiStructure {
   /** centre, tiles (rounded) */
   x: number;
   y: number;
-  /** hp, % of max */
-  hp: number;
+  /** hp, % of max; missing = 100 (undamaged) */
+  hp?: number;
   /** ammo, % of capacity (only for structures that store ammo for their weapons) */
   ammo?: number;
   /** under construction */
@@ -62,11 +62,20 @@ export interface AiTowerInfo {
 export interface AiBuildingInfo {
   id: string; cost: number; kind: BuildingKind; w: number; h: number;
   produces?: string[];
+  /** money/s it earns while standing (extractors) */
+  income?: number;
+  /** must cover a resource deposit tile: build it only on spots.resource */
+  res?: true;
 }
+
+/** A group of my own combat units (for orderUnits): centre and unit ids. */
+export interface AiSquad { x: number; y: number; ids: number[]; types: Record<string, number>; dug?: number }
 
 export interface AiUnitInfo {
   id: string; cost: number; hp: number; move: Movement; role: UnitBehavior;
   armor: string; dps: Dps;
+  /** orders it can take (entrench, camouflage), research included */
+  ab?: string[];
   /** fuel tank (rules.fuel on and the unit burns fuel) */
   fuel?: number;
   /** building def it must be launched from (def.requiresBuilding): spawnUnit fromId = one of launch[needs] */
@@ -105,7 +114,7 @@ export interface AiView {
   /** game time, s */
   time: number;
   money: number;
-  /** passive income, money/s */
+  /** income, money/s: passive + my standing income buildings */
   income: number;
   /** HQ centres */
   hq: { x: number; y: number } | null;
@@ -116,6 +125,8 @@ export interface AiView {
     structures: AiStructure[];
     /** my units by def id (supply trucks / engineers excluded) */
     units: Record<string, number>;
+    /** my ground combat units in up to 3 groups (up to 6 ids each) (ids for orderUnits; dug = how many are dug in) */
+    squads: AiSquad[];
   };
   enemy: {
     /** visible opponent units by def id (supply excluded; undetected stealth units are hidden) */
@@ -136,8 +147,10 @@ export interface AiView {
     tower: AiSpot[];
     /** free 1x1 tiles near my HQ (good for anti-air) */
     base: AiSpot[];
-    /** free top-left tiles for each building footprint, near my HQ and a road */
+    /** free top-left tiles for each building footprint, near my HQ and a road (off resource deposits) */
     building: { w: number; h: number; at: [number, number][] }[];
+    /** free top-left tiles over resource deposits for each building with res (extractors), nearest to my HQ first */
+    resource: { def: string; at: [number, number][] }[];
   };
   towers: AiTowerInfo[];
   buildings: AiBuildingInfo[];

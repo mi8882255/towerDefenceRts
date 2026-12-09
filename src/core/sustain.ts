@@ -144,7 +144,11 @@ function triggered(ctx: SimContext, e: Entity, def: UnitDef, r: Reason): boolean
 function retreatTrigger(ctx: SimContext, e: Entity, def: UnitDef): Reason | null {
   if (e.retreatReason && !triggered(ctx, e, def, e.retreatReason)) delete e.retreatReason;
   for (const r of REASONS) {
-    if (r !== e.retreatReason && triggered(ctx, e, def, r)) return r;
+    if (!triggered(ctx, e, def, r)) continue;
+    if (r !== e.retreatReason) return r;
+    // A give-up with some ammo left suppresses the ammo trigger, but not once every weapon is dry:
+    // otherwise a dry unit would idle in the field for good (and block the waves-cleared win).
+    if (r === 'ammo' && !e.weapons.some((ws) => weaponHasAmmo(ctx, e, ws.weaponId))) return r;
   }
   return null;
 }

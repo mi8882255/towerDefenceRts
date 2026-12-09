@@ -3,12 +3,12 @@
  * Data-driven: towers/units are chosen by their dps against armor classes, never by id.
  *
  * Each think, in priority order:
- *   1. factories run on automatic production; one is pinned to an ammo type only while my towers/units
- *      are badly short of it (back to automatic after); with rules.fuel a mixed factory able to make
- *      fuel stays automatic, a dedicated refinery keeps making fuel,
+ *   1. factories run on automatic production (by demand, phase 9a): a pinned one is put back to automatic,
  *   2. a lost factory is rebuilt (and a refinery when my units need fuel and I have none),
  *   3. anti-air near the HQ once the opponent has shown aircraft; cost-effective towers against the
  *      armor seen on the best traffic spots while the opponent is attacking (or the defence is thin),
+ *   3b. income buildings (extractors, data-driven by `income` / `res`) on my free deposits while no enemy
+ *      is near and no anti-air is being saved for,
  *   4. research when rich (building a lab first if research needs one),
  *   5. an ammo-capacity upgrade for a tower that keeps running dry,
  *   6. spare money goes into a mixed squad sent in one go (bigger as the game goes on), only of units
@@ -121,29 +121,13 @@ export class ScriptedAi implements AiController {
     // ---- fuel (rules.fuel): does anything of mine burn it (now or in the squads I'd send)?
     const fuel = v.fuel;
     const fuelType = fuel?.type;
-    // (a full refinery costs nothing, so it keeps going even while my launch building is being replaced)
-    const fuelMatters = !!fuel && (fuel.units > 0 || v.units.some((u) => u.fuel));
     const fuelNeeded = !!fuel && (fuel.units > 0 || v.units.some((u) => u.fuel && launchable(v, u)));
-    // fuel in stores is short: less than about half a tank per fuel-burning unit (and a minimum)
-    const fuelShort = !!fuel && fuelNeeded && fuel.stock < 60 + 50 * fuel.units;
 
-    // ---- 1. production
-    const need = { ...v.ammoNeed };
-    if (fuelType && fuelShort) need[fuelType] = (need[fuelType] ?? 0) + 1;
+    // ---- 1. production: factories stay on automatic (by demand); a pinned one goes back to automatic
     for (const s of v.mine.structures) {
       const b = buildingInfo.get(s.def);
-      if (!b?.produces || s.building) continue;
-      let best: string | null = null, bn = 0;
-      for (const a of b.produces) if ((need[a] ?? 0) > bn) { bn = need[a]; best = a; }
-      if (best) need[best] -= 1; // a second factory takes the next shortfall
-      // Factories run on automatic production (by demand, phase 9a); pin a type only on a big
-      // shortfall of it, and go back to automatic (null) once it is covered.
-      let want: string | null | undefined;
-      const fuelFactory = !!fuelType && fuelMatters && b.produces.includes(fuelType);
-      if (fuelFactory && b.produces.length === 1) want = s.producing === fuelType ? undefined : fuelType; // a refinery: fuel
-      else if (best && bn >= 1 && !fuelFactory && b.produces.length > 1) want = s.producing === best ? undefined : best;
-      else if (s.producing != null && (bn < 0.3 || fuelFactory) && b.produces.length > 1) want = null;
-      if (want !== undefined) cmds.push({ type: 'setProduction', side, entityId: s.id, ammoTypeId: want });
+      if (!b?.produces || s.building || s.producing == null) continue;
+      if (b.produces.length > 1) cmds.push({ type: 'setProduction', side, entityId: s.id, ammoTypeId: null });
     }
 
     // ---- 2. no factory: rebuild one first
@@ -175,9 +159,10 @@ export class ScriptedAi implements AiController {
       }
     }
 
-    // ---- 3. defence
     const threatNear = v.enemy.groups.filter((g) => g.near && !g.air).reduce((a, g) => a + g.n, 0);
     const underFire = v.mine.structures.some((s) => s.attacked);
+
+    // ---- 3. defence
     const aaCount = myTowers.filter((s) => isAA(towerInfo.get(s.def))).length;
     const wantAA = this.seenAir > 0.5 ? Math.min(3, 1 + Math.floor(this.seenAir / 3)) : 0;
     const groundTowers = myTowers.filter((s) => groundScore(towerInfo.get(s.def)!.dps) > 0).length;
@@ -212,6 +197,25 @@ export class ScriptedAi implements AiController {
       if (!spend(pick.cost)) { saving = true; break; } // defence first: save up for it
       cmds.push({ type: 'build', side, defId: pick.id, x: spot.x, y: spot.y });
       notable = true;
+    }
+
+    // ---- 3b. income buildings (extractors on my free deposits) early, while no enemy is near: they pay for themselves
+    const earning = v.mine.structures.some((s) => s.building && (buildingInfo.get(s.def)?.income ?? 0) > 0);
+    // (saving up for routine towers does not block it: an extractor pays for them later; saving for anti-air does)
+    if (!(saving && aaCount < wantAA) && !full() && !earning && threatNear === 0 && !underFire && factories.length) {
+      const earners = v.buildings.filter((b) => (b.income ?? 0) > 0).sort((a, b) => b.income! / b.cost - a.income! / a.cost || a.cost - b.cost);
+      for (const b of earners) {
+        const at = b.res
+          ? v.spots.resource.find((r) => r.def === b.id)?.at.find(([x, y]) => !usedSpots.has(`${x},${y}`))
+          : buildingSpot(b.w, b.h);
+        if (!at) continue;
+        if (spend(b.cost)) {
+          usedSpots.add(`${at[0]},${at[1]}`);
+          cmds.push({ type: 'build', side, defId: b.id, x: at[0], y: at[1] });
+          notable = true;
+        }
+        break;
+      }
     }
 
     // ---- 4. research when rich

@@ -16,12 +16,15 @@
  * --push  the same bot playing the allied-push strategy: a lean tower line, and every spare
  *         coin saved up into columns of allied units (PUSH_UNIT=armor|cheap|heavy, default armor:
  *         2 tanks + the mid unit + 2 of the cheapest), with a refinery first if they burn fuel.
+ * --ambush / --no-ambush  force the bot's ambush routine on / off (default: on when no buildable tower is
+ *         anti-armor and some unit can entrench): camouflage research, then an ambush party (armor + infantry)
+ *         that digs in on the road just beyond our build zone (orderUnits ambush, trigger: enemy armor).
  * --air   the push bot going for air power instead: lab, the research chain that unlocks the
  *         airfield and aircraft, an airfield, then strike aircraft launched from it (spawnUnit fromId).
  * A world with ai.enemy != 'none' runs the enemy ScriptedAi every ai.thinkInterval s (--no-ai: waves only;
  * --ai: run it even when the world says 'none'; --ai-player: the player side is a ScriptedAi too, computer vs computer).
  * --log   prints structure/truck/allied losses (with the enemies nearby), builds, research.
- * Debug env: TRACE=from-to dumps entities every 2 s in that window; BOTDBG=1 prints bot decisions.
+ * Debug env: TRACE=from-to dumps entities every 2 s in that window; BOTDBG=1 prints bot decisions; DUMP=1 prints the enemy units left.
  *
  * A map without a player factory stays without one (the bot only rebuilds a factory it lost):
  * that's the logistics counterfactual.
@@ -29,7 +32,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import type { Side, TowerDef, UnitDef, World } from '../src/core/schema';
+import type { BuildingDef, Side, TowerDef, UnitDef, World } from '../src/core/schema';
 import type { Entity, GameEvent } from '../src/core/types';
 import { validateWorld } from '../src/core/validate';
 import { Simulation } from '../src/core/sim';
@@ -38,7 +41,7 @@ import { findPath, nearestRoadTile } from '../src/core/pathfinding';
 import { SUPPLY_RADIUS } from '../src/core/logistics';
 import { ScriptedAi } from '../src/ai/scripted';
 import { buildAiView } from '../src/ai/view';
-import { entityStat, entityWeapons, isUnlocked, makeStatContext, weaponAmmoTypes, weaponTargets } from '../src/core/stats';
+import { entityAbilities, entityStat, entityWeapons, isUnlocked, makeStatContext, weaponAmmoTypes, weaponTargets } from '../src/core/stats';
 
 // ---------------------------------------------------------------- args
 
@@ -259,7 +262,7 @@ function bestSpot(t: TowerDef): Tile | null {
     x: e.x, y: e.y, r: Math.max(0, ...e.weapons.map((w) => sim.defs.weapons.get(w.weaponId)?.range ?? 0)) }));
   let best: Tile | null = null, bs = 0;
   for (const c of myZone) {
-    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, 1, 1)) continue;
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, 1, 1, t.id) || isResourceTile(c.x, c.y)) continue; // keep deposits for extractors
     const cx = c.x + 0.5, cy = c.y + 0.5;
     const road = nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy });
     if (!road || Math.hypot(road.x - cx, road.y - cy) > SUPPLY_RADIUS - 0.5) continue;
@@ -310,7 +313,7 @@ function depotSpot(defId: string): Tile | null {
   const gx = (hq.x + fx) / 2 + (fx - hq.x) * 0.15, gy = (hq.y + fy) / 2;
   let best: Tile | null = null, bd = Infinity;
   for (const c of myZone) {
-    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h)) continue;
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, defId) || (!b.needsResource && coversDeposit(c, b))) continue;
     const cx = c.x + b.w / 2, cy = c.y + b.h / 2;
     const road = nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy });
     if (!road || Math.hypot(road.x - cx, road.y - cy) > 2) continue;
@@ -327,7 +330,7 @@ function buildingSpot(defId: string): Tile | null {
   if (!hq) return null;
   let best: Tile | null = null, bd = Infinity;
   for (const c of myZone) {
-    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h)) continue;
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, defId) || (!b.needsResource && coversDeposit(c, b))) continue;
     const cx = c.x + b.w / 2, cy = c.y + b.h / 2;
     const road = nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy });
     if (!road || Math.hypot(road.x - cx, road.y - cy) > 2.5) continue;
@@ -352,6 +355,12 @@ function botBuild(): void {
     if (money() >= factoryDef.cost) build(factoryDef.id, buildingSpot(factoryDef.id));
     return;
   }
+
+  // 1b. Money buildings (extractors on deposits) early: they pay for themselves; keep a reserve when enemies are in our zone.
+  const threatened = ents().some((e) => e.side !== ME && e.kind === 'unit' && e.layer === 'ground' &&
+    sim.defs.units.get(e.defId)?.behavior !== 'supply' && inMyZone.has(Math.floor(e.y) * W + Math.floor(e.x)));
+  if (botEconomy(money(), threatened ? 200 : 60)) return;
+  if (ambushMode() && botAmbush(money())) return;
 
   // 2. What does the threat call for?
   const pickBest = (armor: string, pool: TowerDef[]) =>
@@ -384,6 +393,7 @@ function botBuild(): void {
       if (needsRefinery(col)) { if (money() >= refineryDef()!.cost) build(refineryDef()!.id, buildingSpot(refineryDef()!.id)); return; }
       const cost = col.reduce((a, u) => a + u.cost, 0);
       if (money() >= cost) {
+        columnFrom = sim.state.nextId;
         for (const u of col) sendUnit(u);
         return;
       }
@@ -633,80 +643,145 @@ function botSquad(money: number): boolean {
   return true;
 }
 
+/**
+ * Factories run on automatic production (phase 9a: by demand of every own consumer): the bot only
+ * puts back to automatic a factory that got pinned somehow.
+ */
 function botProduction(): void {
+  for (const f of mine((e) => bkind(e) === 'factory')) {
+    if (f.producing != null) sim.enqueue({ type: 'setProduction', side: ME, entityId: f.id, ammoTypeId: null });
+  }
+}
+
+/** The footprint of b at c covers a deposit tile (other buildings keep off deposits). */
+function coversDeposit(c: Tile, b: { w: number; h: number }): boolean {
+  for (let y = c.y; y < c.y + b.h; y++) for (let x = c.x; x < c.x + b.w; x++) if (isResourceTile(x, y)) return true;
+  return false;
+}
+
+// --- economy: buildings that earn money (data driven: building.income, needsResource)
+const isResourceTile = (x: number, y: number) => !!sim.defs.terrainTypes[sim.grid.terrain[y * W + x]]?.resource;
+/** Money buildings worth building now: income > 0, unlocked. */
+function incomeDefs(): BuildingDef[] {
   const ctx = statCtx();
-  // Trucks keep getting killed on the way: every lost load is money burnt. Pause until the road is clear.
-  const pause = truckLosses.filter((t) => sim.state.time - t < 60).length >= 2;
-  // ammo each weapon would actually fire at what we've seen: weight armor classes by sightings
-  // what is out there right now, weighted by hit points (a dug-in tank counts for a lot)
-  const mix: Record<string, number> = { infantry: 60 };
-  for (const u of ents()) {
-    if (u.side === ME || u.kind !== 'unit') continue;
-    const d = sim.defs.units.get(u.defId)!;
-    if (d.behavior === 'supply') continue;
-    mix[d.armorClass] = (mix[d.armorClass] ?? 0) + u.hp * (u.state === 'entrenched' ? 2 : 1);
+  return world.buildings.filter((b) => b.income > 0 && isUnlocked(ctx, ME, b.id));
+}
+/**
+ * Free spot for an income building: over a deposit if it needs one, near a road (trucks are not needed,
+ * but roads are where the bot can defend it), not where our towers keep dying; nearest to the HQ first.
+ */
+function incomeSpot(b: BuildingDef): Tile | null {
+  const hq = myHq();
+  if (!hq) return null;
+  let best: Tile | null = null, bd = Infinity;
+  for (const c of myZone) {
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, b.id)) continue;
+    const cx = c.x + b.w / 2, cy = c.y + b.h / 2;
+    if (losses.some((l) => Math.hypot(l.x - cx, l.y - cy) < 5 && sim.state.time - l.t < 120)) continue;
+    // don't take a deposit with a footprint that wastes neighbouring deposit tiles: prefer covering more of them
+    let cover = 0;
+    for (let y = c.y; y < c.y + b.h; y++) for (let x = c.x; x < c.x + b.w; x++) if (isResourceTile(x, y)) cover++;
+    const d = Math.hypot(cx - hq.x, cy - hq.y) - 3 * cover;
+    if (d < bd) { bd = d; best = c; }
   }
-  const preferred = (e: Entity, w: string): string | undefined => {
-    const types = weaponAmmoTypes(ctx, e, w);
-    const layers = weaponTargets(ctx, e, w);
-    let best: string | undefined, bv = -1;
-    for (const t of types) {
-      const am = sim.defs.ammoTypes.get(t)!;
-      let v = 0;
-      for (const [ac, n] of Object.entries(mix)) if ((ac === 'air') === false || layers.includes('air')) v += n * (am.vsArmor[ac] ?? 1);
-      if (v > bv) { bv = v; best = t; }
-    }
-    return best;
-  };
-  const need = new Map<string, number>();
-  const capSum = new Map<string, number>(), capN = new Map<string, number>();
-  for (const e of ents()) {
-    if (e.side !== ME || (e.kind !== 'tower' && e.kind !== 'unit')) continue;
-    const def = e.kind === 'tower' ? sim.defs.towers.get(e.defId) : sim.defs.units.get(e.defId);
-    if (!def || def.infiniteAmmo) continue;
-    const cap = entityStat(ctx, e, 'ammoCapacity');
-    if (cap <= 0) continue;
-    let have = 0;
-    for (const k in e.ammo) have += e.ammo[k];
-    const missing = cap - have;
-    const ws = entityWeapons(ctx, e);
-    for (const w of ws) {
-      const t = preferred(e, w);
-      // in "fractions of a magazine", so 20 missing shells weigh as much as 200 missing bullets
-      // (below the resupply threshold = a truck will be sent: that's urgent)
-      const urgent = have < world.rules.resupplyThreshold * cap ? 1.5 : 0.3;
-      if (t) { need.set(t, (need.get(t) ?? 0) + urgent * missing / cap / ws.length); capSum.set(t, (capSum.get(t) ?? 0) + cap); capN.set(t, (capN.get(t) ?? 0) + 1); }
-    }
+  return best;
+}
+/** Builds an income building when it pays back before the game ends and nothing urgent waits. */
+function botEconomy(money: number, urgent: number): boolean {
+  if (sim.state.time > seconds - 200) return false;
+  if (mine((e) => e.buildRemaining > 0 && (sim.defs.buildings.get(e.defId)?.income ?? 0) > 0).length) return false; // one at a time
+  for (const b of incomeDefs().sort((a, c) => c.income / c.cost - a.income / a.cost)) {
+    if (money < b.cost + urgent) continue;
+    const at = incomeSpot(b);
+    if (at) { build(b.id, at); return true; }
   }
-  // rules.fuel: own units with a fuel tank want fuel the same way (in fractions of a tank).
-  const ft = world.rules.fuel.enabled ? world.rules.fuel.ammoType : undefined;
-  if (ft) for (const e of ents()) {
-    if (e.side !== ME || e.kind !== 'unit' || e.fuel === undefined) continue;
-    const cap = sim.defs.units.get(e.defId)?.fuel ?? 0;
-    if (cap <= 0) continue;
-    const urgent = e.fuel < world.rules.resupplyThreshold * cap ? 1.5 : 0.3;
-    need.set(ft, (need.get(ft) ?? 0) + urgent * (cap - e.fuel) / cap + 0.05);
-    capSum.set(ft, (capSum.get(ft) ?? 0) + cap); capN.set(ft, (capN.get(ft) ?? 0) + 1);
+  return false;
+}
+
+// --- ambush: where no tower of ours can stop armor, units that can dig in hold the road ahead of our zone
+// (--ambush forces it on, --no-ambush off; otherwise on when no buildable tower is anti-armor and some unit can entrench)
+const ambushers = new Set<number>();
+let ambushFrom = -1;
+let ambushAt: { x: number; y: number } | null | undefined;
+let ambushOrders = 0;
+const canEntrench = (u: UnitDef | undefined) => !!u && u.behavior !== 'supply' && u.behavior !== 'engineer' && u.movement !== 'air' && u.abilities.includes('entrench');
+const ambushMode = () => bot && !flags.has('--no-ambush') && (flags.has('--ambush') ||
+  (!world.towers.some((t) => towerScore(t, 'armored') >= 20) && world.units.some(canEntrench)));
+/** The road point a few tiles beyond our build zone on the enemy's way to our HQ (first enemy spawn's road route). */
+function ambushPoint(): { x: number; y: number } | null {
+  if (ambushAt !== undefined) return ambushAt;
+  const hq = myHq();
+  const sp = world.map.spawns.find((x) => x.side !== ME);
+  const path = hq && sp ? findPath(sim.grid, sim.defs, 'road', { x: sp.x, y: sp.y }, { x: hq.x, y: hq.y }) : null;
+  ambushAt = null;
+  if (!path) return null;
+  // walk back from our HQ: leave our zone, then 8 more tiles (out of reach of the fights at our towers)
+  let out = -1;
+  for (let i = path.length - 1; i >= 0; i--) {
+    if (!inMyZone.has(Math.floor(path[i].y) * W + Math.floor(path[i].x))) { out = i; break; }
   }
-  // Stock already sitting in factories/depots and on trucks covers part of it: produce the type
-  // whose shortfall is least covered.
-  const stock = new Map<string, number>();
-  for (const e of ents()) {
-    if (e.side !== ME || (bkind(e) !== 'factory' && bkind(e) !== 'depot' && bkind(e) !== 'airfield' &&
-      !(e.kind === 'unit' && sim.defs.units.get(e.defId)?.behavior === 'supply'))) continue;
-    for (const [t, n] of Object.entries(e.ammo)) stock.set(t, (stock.get(t) ?? 0) + n);
+  if (out < 0) return null;
+  const p = path[Math.max(0, out - 8)];
+  ambushAt = { x: Math.floor(p.x) + 0.5, y: Math.floor(p.y) + 0.5 };
+  return ambushAt;
+}
+/** Every second: ambushers that reached the ambush point dig in there and wait for enemy armor. */
+function ambushArrivals(): void {
+  const at = ambushPoint();
+  if (!at) return;
+  if (ambushFrom >= 0) for (const e of mine((x) => x.kind === 'unit' && x.id >= ambushFrom)) if (canEntrench(sim.defs.units.get(e.defId))) ambushers.add(e.id);
+  for (const id of [...ambushers]) if (!sim.state.entities[id]) ambushers.delete(id);
+  const ready = [...ambushers].map((id) => sim.state.entities[id])
+    .filter((e) => !e.order && (e.state === 'moving' || e.state === 'engaging') && Math.hypot(e.x - at.x, e.y - at.y) <= 3);
+  if (!ready.length) return;
+  // Camouflaged: spring on armor only (infantry and light vehicles drive past into our nests, the tanks get the
+  // first volley). Not camouflaged: holding fire would only make them targets, so fire at anything.
+  const ctx = statCtx();
+  const hidden = ready.every((e) => entityAbilities(ctx, e).includes('camouflage'));
+  const armor = [...new Set(world.units.filter((u) => u.movement !== 'air' && u.behavior !== 'supply' && u.hp >= 400).map((u) => u.armorClass))];
+  sim.enqueue({ type: 'orderUnits', side: ME, ids: ready.map((e) => e.id), order: { type: 'ambush', x: at.x, y: at.y, trigger: hidden && armor.length ? { armorClasses: armor } : {} } });
+  ambushOrders++;
+}
+/**
+ * Keeps an ambush party on the road (two of the toughest anti-armor units that can dig in), then
+ * researches camouflage (with a lab).
+ */
+function botAmbush(money: number): boolean {
+  const ctx = statCtx();
+  const side = sim.state.sides[ME];
+  ambushFrom = -1;
+  if (!ambushPoint()) return false;
+  const pool = sendable(ctx).filter(canEntrench).sort((a, b) => a.cost - b.cost);
+  if (!pool.length) return false;
+  const want = 2 + 2 * Math.floor(sim.state.time / 150);
+  // the toughest anti-armor unit (dug in it shrugs off small arms); two of them
+  const anti = [...pool].filter((u) => towerScore(u as unknown as TowerDef, 'armored') >= 20).sort((a, b) => b.hp - a.hp)[0] ?? pool[pool.length - 1];
+  const party = [anti, anti];
+  const cost = party.reduce((a, u) => a + u.cost, 0);
+  if (ambushers.size < want) {
+    if (money < cost) return ambushers.size < 2; // nobody on the road: save for it
+    ambushFrom = sim.state.nextId;
+    for (const u of party) sendUnit(u);
+    return true;
   }
-  const score = (t: string) => (need.get(t) ?? 0) / (1 + (stock.get(t) ?? 0) / ((capSum.get(t) ?? 1) / (capN.get(t) ?? 1)));
-  for (const f of ents()) {
-    const b = sim.defs.buildings.get(f.defId);
-    if (f.side !== ME || b?.kind !== 'factory') continue;
-    let best: string | null = null, bn = 0.3;
-    for (const t of b.produces) if (score(t) > bn) { bn = score(t); best = t; }
-    // nothing short: pause production (it costs money and clogs the storage)
-    if (pause) best = null;
-    if (best !== f.producing) sim.enqueue({ type: 'setProduction', side: ME, entityId: f.id, ammoTypeId: best });
-    if (best) stock.set(best, (stock.get(best) ?? 0) + 100); // a second factory takes the next shortfall
+  // then camouflage (with a lab): later parties hold fire for the armor, unseen
+  const camo = world.upgrades.find((u) => u.scope === 'global' && u.effects.some((f) => f.type === 'grantAbility' && f.ability === 'camouflage'));
+  const lab = mine((e) => bkind(e) === 'lab' && e.buildRemaining <= 0)[0];
+  if (camo && lab && !side.researched.includes(camo.id) && !side.researching.some((r) => r.upgradeId === camo.id) &&
+      camo.requires.every((q) => side.researched.includes(q))) {
+    if (money >= camo.cost + 60) { sim.enqueue({ type: 'research', side: ME, upgradeId: camo.id }); return true; }
   }
+  return false;
+}
+
+// --- push: the column sent together keeps together (orderUnits matchSpeed), so tanks don't outrun their infantry screen
+let columnFrom = -1;
+function botColumnOrders(): void {
+  if (columnFrom < 0) return;
+  const ids = mine((e) => e.kind === 'unit' && e.id >= columnFrom && !['supply', 'engineer'].includes(sim.defs.units.get(e.defId)?.behavior ?? '') && e.layer === 'ground')
+    .map((e) => e.id);
+  columnFrom = -1;
+  if (ids.length >= 2) sim.enqueue({ type: 'orderUnits', side: ME, ids, order: { type: 'matchSpeed' } });
 }
 
 // ---------------------------------------------------------------- run
@@ -738,7 +813,8 @@ const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0 }) :
 const aiEvery = Math.max(1, Math.round(world.ai.thinkInterval * tickRate));
 let aiCmds = 0;
 for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
-  if (bot && i % botEvery === 0) { botProduction(); botBuild(); }
+  if (bot && i % botEvery === 0) { botProduction(); botColumnOrders(); botBuild(); }
+  if (bot && i % tickRate === 0 && ambushMode()) ambushArrivals();
   if (enemyAi && i > 0 && i % aiEvery === 0) for (const c of enemyAi.decide(buildAiView(sim, 'enemy')).commands) {
     sim.enqueue(c); aiCmds++;
     if (log) console.log(`  ${sim.state.time.toFixed(1)} ai ${JSON.stringify(c)}  (money ${sim.state.sides.enemy.money.toFixed(0)})`);
@@ -752,8 +828,8 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   if ((i + 1) % printEvery === 0) timeline();
   if (trace && (i + 1) % (2 * tickRate) === 0 && sim.state.time >= trace[0] && sim.state.time <= trace[1]) {
     console.log(`  [${sim.state.time.toFixed(0)}] ` + Object.values(sim.state.entities).filter((e) => e.kind !== 'building' || e.side === ME)
-      .filter((e) => e.kind !== 'unit' || Math.abs(e.x - 27) < 10 || e.layer === 'air' || e.side !== ME)
-      .map((e) => `${e.side[0]}${e.defId.slice(0, 6)}${e.producing ? "[" + e.producing + " " + JSON.stringify(e.ammo) + "]" : ""}@${e.x.toFixed(0)},${e.y.toFixed(0)} hp${e.hp.toFixed(0)} a${Object.values(e.ammo).reduce((a, b) => a + b, 0).toFixed(0)}${e.state ? ' ' + e.state[0] : ''}${e.weapons.some((w) => w.targetId) ? '!' : ''}`).join(' | '));
+      .filter((e) => e.kind !== 'unit' || !!process.env.TRACEALL || Math.abs(e.x - 27) < 10 || e.layer === 'air' || e.side !== ME)
+      .map((e) => `${e.side[0]}${e.defId.slice(0, 6)}${e.producing ? "[" + e.producing + " " + JSON.stringify(e.ammo) + "]" : ""}@${e.x.toFixed(0)},${e.y.toFixed(0)} hp${e.hp.toFixed(0)} a${Object.values(e.ammo).reduce((a, b) => a + b, 0).toFixed(0)}${e.state ? ' ' + e.state[0] : ''}${e.order ? ' ' + e.order.type[0] + (e.order.type === 'ambush' && e.order.sprung ? 'S' : '') + (e.order.dug ? 'D' : '') : ''}${e.weapons.some((w) => w.targetId) ? '!' : ''}`).join(' | '));
     const marks = (side: Side) => (sim.state.danger?.[side] ?? []).map((m) => `${m.x.toFixed(0)},${m.y.toFixed(0)}<${m.until.toFixed(0)}`).join(' ') || '-';
     console.log(`    danger: player ${marks('player')}  enemy ${marks('enemy')}`);
   }
@@ -768,7 +844,8 @@ console.log(`towers alive: player ${count((e) => e.side === 'player' && e.kind =
   `   lost: player ${stats.towersLost.player}  enemy ${stats.towersLost.enemy}   bot built: ${stats.towersBuilt} (rejected cmds: ${stats.rejected})`);
 console.log(`deliveries: player ${stats.deliveries.player} (${stats.roundsDelivered.player} rds, depot pushes ${stats.depotPushes.player})` +
   `  enemy ${stats.deliveries.enemy} (${stats.roundsDelivered.enemy} rds)`);
-console.log(`bot: upgrades ${stats.upgrades}  allied units ${stats.allied}` + (enemyAi ? `   enemy AI commands: ${aiCmds}` : ''));
+console.log(`bot: upgrades ${stats.upgrades}  allied units ${stats.allied}` + (enemyAi ? `   enemy AI commands: ${aiCmds}` : '') +
+  (ambushMode() ? `   ambush orders: ${ambushOrders} (at ${JSON.stringify(ambushPoint())})` : ''));
 console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.trucksLost.enemy}`);
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);
 console.log(`kills by unit type: ${list(stats.kills)}`);
@@ -780,11 +857,17 @@ if (world.rules.fuel.enabled) {
   for (const s of ['player', 'enemy'] as Side[]) {
     const tanks = Object.values(sim.state.entities).filter((e) => e.side === s && e.kind === 'unit' && e.fuel !== undefined);
     const stock = Object.values(sim.state.entities).filter((e) => e.side === s && e.kind === 'building').reduce((a, e) => a + (e.ammo[ft] ?? 0), 0);
-    const refin = Object.values(sim.state.entities).filter((e) => e.side === s && e.producing === ft).length;
+    const refin = Object.values(sim.state.entities).filter((e) => e.side === s && e.buildRemaining <= 0 &&
+      !!sim.defs.buildings.get(e.defId)?.produces.includes(ft) && (e.producing == null || e.producing === ft)).length;
     console.log(`fuel ${s}: units ${tanks.length} (with fuel ${tanks.filter((e) => (e.fuel ?? 0) > 0).length}, dry ${tanks.filter((e) => (e.fuel ?? 0) <= 0).length}), stock ${stock.toFixed(0)}, producing ${refin}`);
   }
 }
 if (stats.sustain.size) console.log(`sustain: ${[...stats.sustain].sort().map(([k, v]) => `${k} ${v}`).join(', ')}`);
+if (process.env.DUMP) for (const e of Object.values(sim.state.entities)) {
+  if (e.side === ME || e.kind !== 'unit' || sim.defs.units.get(e.defId)?.behavior === 'supply') continue;
+  const { path: _p, weapons: _w, ...rest } = e;
+  console.log(`  left: ${JSON.stringify(rest)}`);
+}
 const hq = Object.values(sim.state.entities).find((e) => e.side === ME && sim.defs.buildings.get(e.defId)?.kind === 'hq');
 if (hq) console.log(`player HQ hp: ${hq.hp.toFixed(0)}`);
 const left = new Map<string, number>();

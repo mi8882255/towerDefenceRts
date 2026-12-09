@@ -78,6 +78,12 @@ const int = (v: unknown): number | null => {
   return typeof n === 'number' && Number.isInteger(n) ? n : null;
 };
 const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 && v.length < 100 ? v : null);
+const num = (v: unknown): number | null => {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+const strList = (v: unknown, known: (id: string) => boolean): string[] | null =>
+  v === undefined || v === null ? [] : Array.isArray(v) && v.every((x) => typeof x === 'string' && known(x)) ? [...new Set(v as string[])] : null;
 
 /**
  * Turns untrusted command objects into Commands for `side`. Drops anything malformed, referencing
@@ -172,6 +178,55 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
         commands.push({ type: 'upgradeEntity', side, entityId: e.id, upgradeId: id });
         break;
       }
+      case 'orderUnits': {
+        // own combat units only (other ids are skipped, like the simulation does); the order is checked for shape here,
+        // abilities / ranges are left to the simulation
+        const ids = (Array.isArray(o.ids) ? o.ids : []).map(int).filter((id): id is number => {
+          const e = own(id);
+          const u = e?.kind === 'unit' ? defs.units.get(e.defId) : undefined;
+          return !!u && u.behavior !== 'supply' && u.behavior !== 'engineer';
+        });
+        const uniq = [...new Set(ids)];
+        if (!uniq.length) { drop('no units of mine in ids'); break; }
+        const ord = (o.order && typeof o.order === 'object' ? o.order : {}) as Record<string, unknown>;
+        const inMap = (x: number | null, y: number | null) => x !== null && y !== null && x >= 0 && y >= 0 && x < grid.width && y < grid.height;
+        let order: Extract<Command, { type: 'orderUnits' }>['order'] | null = null;
+        switch (ord.type) {
+          case 'speed': {
+            const limit = ord.limit === null || ord.limit === undefined ? null : num(ord.limit);
+            if (limit !== null && !(limit > 0)) { drop('speed limit must be > 0 or null'); break; }
+            order = { type: 'speed', limit };
+            break;
+          }
+          case 'matchSpeed': order = { type: 'matchSpeed' }; break;
+          case 'resume': order = { type: 'resume' }; break;
+          case 'entrench': case 'ambush': {
+            const x = num(ord.x), y = num(ord.y);
+            if (!inMap(x, y)) { drop(`${ord.type} needs x, y on the map`); break; }
+            if (ord.type === 'entrench') { order = { type: 'entrench', x: x!, y: y! }; break; }
+            const t = (ord.trigger && typeof ord.trigger === 'object' ? ord.trigger : {}) as Record<string, unknown>;
+            const armorClasses = strList(t.armorClasses, (id) => world.armorClasses.some((a) => a.id === id));
+            const unitIds = strList(t.unitIds, (id) => defs.units.has(id));
+            const minCount = t.minCount === undefined || t.minCount === null ? 1 : int(t.minCount);
+            if (!armorClasses || !unitIds || minCount === null || minCount < 1) { drop('bad ambush trigger'); break; }
+            const trigger: { armorClasses?: string[]; unitIds?: string[]; minCount?: number } = {};
+            if (armorClasses.length) trigger.armorClasses = armorClasses;
+            if (unitIds.length) trigger.unitIds = unitIds;
+            if (minCount > 1) trigger.minCount = minCount;
+            order = { type: 'ambush', x: x!, y: y!, trigger };
+            break;
+          }
+          case 'guard': {
+            const t = own(int(ord.targetId));
+            if (!t || t.kind === 'unit') { drop(`guard target ${String(ord.targetId)} is not my structure`); break; }
+            order = { type: 'guard', targetId: t.id };
+            break;
+          }
+          default: drop(`unknown order '${String(ord.type)}'`);
+        }
+        if (order) commands.push({ type: 'orderUnits', side, ids: uniq, order });
+        break;
+      }
       case 'sell': {
         const e = own(int(o.entityId));
         if (!e || e.kind === 'unit') { drop(`entity ${String(o.entityId)} is not my structure`); break; }
@@ -198,17 +253,23 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '- Units appear at your spawn points and march to the opponent HQ (road units use roads, ground units go cross-country, aircraft fly straight), shooting whatever is in range.',
     '- Towers shoot units in range. Towers and some units need ammo: factories produce ammo (it costs money per round) and trucks deliver it. Factories are automatic by default: they make every type they can, by demand; setProduction with an ammo id pins one type, null returns to automatic. A tower without ammo is useless.',
     '- dps maps give damage per second against armor classes. Only weapons with dps against airArmor classes can hit aircraft. Units of the opponent have armor classes listed in enemy.byArmor.',
-    '- Money comes from passive income and kill bounties. Everything (towers, buildings, units, research, upgrades) costs money; unaffordable commands are rejected.',
+    '- Money comes from passive income, kill bounties and income buildings (buildings with "income", e.g. extractors). One with "res" must stand on a resource deposit:',
+    '  build it only at spots.resource (top-left tiles for that def). They pay for themselves in a few minutes: take your free deposits early. Everything',
+    '  (towers, buildings, units, research, upgrades) costs money; unaffordable commands are rejected. Damaged structures repair themselves for money.',
     '- Research = global upgrades; if needsLab is true you need a finished lab building first.',
     '- A unit with "needs" (e.g. barracks, airfield) is launched from one of my finished buildings of that def: fromId = an id from launch[needs]',
     '  (spread units over them). launch[needs] = [] means I have none: build one first (if it is in buildings). Units without "needs" use a spawnId from spawns.',
     '- If "fuel" is present, units with a "fuel" tank burn fuel while moving (aircraft all the time; out of fuel: ground units stop, aircraft crash).',
     '  Fuel is the ammo type fuel.type: a factory producing it (a refinery; automatic mode includes it) must keep producing it, trucks deliver it, units refuel at factories/depots/airfields.',
     '  Never pin the refinery to another type while I have fuel units (fuel.units); fuel.makers = 0 means build a refinery before sending fuel units.',
+    '- Unit orders (orderUnits, ids from mine.squads): matchSpeed = the group moves at its slowest member\'s speed (tanks keep their infantry screen);',
+    '  entrench at x,y = units with ab "entrench" dig in there (within a few tiles) and hold (damage taken reduced); ambush = the same, but they hold fire until',
+    '  the trigger (enemy armorClasses / unitIds, minCount in range) and stay hidden if their ab has "camouflage" (research); guard = stay by my structure',
+    '  and fight what it sees; resume = back to the normal attack.',
     '',
-    'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp %, ammo %, attacked, factory producing (null = automatic)/stock %), mine.units,',
+    'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp % (missing = 100), ammo %, attacked, factory producing (null = automatic)/stock %), mine.units, mine.squads (my ground unit groups: x, y, ids, types, dug),',
     'enemy (the human: visible units, clusters "groups" with near=true when inside your zone, towers, antiAir count), spots (free build tiles: spots.tower ranked by covered enemy traffic',
-    '"s", spots.base near your HQ, spots.building top-left tiles per footprint), towers/buildings/units you can buy (cost, dps, hp, range; units: needs, fuel tank),',
+    '"s", spots.base near your HQ, spots.building top-left tiles per footprint, spots.resource deposit tiles per extractor def), towers/buildings/units you can buy (cost, dps, hp, range; units: needs, fuel tank, ab = orders it can take),',
     'research, localUpgrades, ammoNeed, spawns, launch (my launch buildings by def), fuel (when fuel is on: my fuel units / low / dry, stock in stores, refineries making / existing).',
     '',
     'COMMANDS (your side is implied; use only ids and tiles from the state):',
@@ -219,9 +280,11 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  {"type":"setProduction","entityId":<factory id>,"ammoTypeId":"<ammo id from produces>" (pin) or null (automatic)}',
     '  {"type":"upgradeEntity","entityId":<structure id>,"upgradeId":"<local upgrade id>"}',
     '  {"type":"sell","entityId":<structure id>}',
+    '  {"type":"orderUnits","ids":[<unit ids>],"order":{"type":"matchSpeed"|"resume"} | {"type":"speed","limit":<tiles/s> or null}',
+    '      | {"type":"entrench","x":<n>,"y":<n>} | {"type":"ambush","x":<n>,"y":<n>,"trigger":{"armorClasses":[...],"unitIds":[...],"minCount":<int>}} | {"type":"guard","targetId":<structure id>}}',
     `At most ${maxCommands} commands per turn; their total cost must fit your money. Keep ~40 money for ammo production. An empty list is fine when saving up.`,
     '',
-    'GOOD PLAY: build anti-air near the HQ when the enemy has aircraft; build towers strong against the armor you see on spots with high "s" when enemy groups are near;',
+    'GOOD PLAY: extractors on free deposits early; build anti-air near the HQ when the enemy has aircraft; build towers strong against the armor you see on spots with high "s" when enemy groups are near;',
     'leave factories on automatic (pin a type only for a big shortfall in ammoNeed, then unpin); attack in groups (several units in one turn) rather than one by one; research when rich.',
     '',
     `PERSONALITY: ${opts.personality.trim() || 'a confident, sarcastic veteran general who enjoys mocking the opponent'}`,
@@ -253,6 +316,17 @@ function replySchema(view: AiView, max: number): Record<string, unknown> {
     { type: 'object', properties: { type: { const: 'upgradeEntity' }, entityId: { type: 'integer' }, upgradeId: e(view.localUpgrades.map((u) => u.id)) }, required: ['type', 'entityId', 'upgradeId'] },
     { type: 'object', properties: { type: { const: 'sell' }, entityId: { type: 'integer' } }, required: ['type', 'entityId'] },
   );
+  const myUnitIds = view.mine.squads.flatMap((q) => q.ids);
+  if (myUnitIds.length) {
+    variants.push({ type: 'object', properties: {
+      type: { const: 'orderUnits' }, ids: { type: 'array', items: { type: 'integer', enum: myUnitIds } },
+      order: { type: 'object', properties: {
+        type: { type: 'string', enum: ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume'] },
+        limit: { type: ['number', 'null'] }, x: { type: 'number' }, y: { type: 'number' }, targetId: { type: 'integer' },
+        trigger: { type: 'object', properties: { armorClasses: { type: 'array', items: { type: 'string' } }, unitIds: { type: 'array', items: { type: 'string' } }, minCount: { type: 'integer' } } },
+      }, required: ['type'] },
+    }, required: ['type', 'ids', 'order'] });
+  }
   if (view.research.length) {
     variants.push({ type: 'object', properties: { type: { const: 'research' }, upgradeId: e(view.research.map((r) => r.id)) }, required: ['type', 'upgradeId'] });
   }

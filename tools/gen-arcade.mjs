@@ -55,13 +55,14 @@ const TERRAIN = [
   { id: 'forest', char: 'f', name: 'Forest', loc: { ru: { name: 'Лес' }, uk: { name: 'Ліс' } }, groundCost: 2.5, isRoad: false, buildable: true, color: '#2a4d27' },
   { id: 'rock', char: '#', name: 'Rock', loc: { ru: { name: 'Скалы' }, uk: { name: 'Скелі' } }, groundCost: null, isRoad: false, buildable: false, color: '#6b6b6b' },
   { id: 'water', char: '~', name: 'Water', loc: { ru: { name: 'Вода' }, uk: { name: 'Вода' } }, groundCost: null, isRoad: false, buildable: false, color: '#2d5f8a' },
+  { id: 'ore', char: '$', name: 'Ore Deposit', loc: { ru: { name: 'Месторождение руды' }, uk: { name: 'Родовище руди' } }, groundCost: 1, isRoad: false, buildable: true, resource: true, color: '#c9a227' },
 ];
 
 /**
  * W×H map. roads: polylines (axis-aligned). river: x column (wiggling) or null. Player zone: x < pz,
- * enemy zone: x ≥ ez.
+ * enemy zone: x ≥ ez. deposits: [x, y] tiles of ore (resource terrain, for extractors).
  */
-function makeMap({ W = 40, H = 20, roads, river = null, forests = [], rocks = [], spawns, structures, pz = 20, ez = 30 }) {
+function makeMap({ W = 40, H = 20, roads, river = null, forests = [], rocks = [], deposits = [], spawns, structures, pz = 20, ez = 30 }) {
   const g = Array.from({ length: H }, () => Array(W).fill('.'));
   const set = (x, y, c) => { if (x >= 0 && y >= 0 && x < W && y < H) g[y][x] = c; };
   const blob = (cx, cy, r, c) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r + 1) set(x, y, c); };
@@ -72,12 +73,13 @@ function makeMap({ W = 40, H = 20, roads, river = null, forests = [], rocks = []
     let [x, y] = pts[i - 1]; const [tx, ty] = pts[i];
     while (true) { set(x, y, g[y][x] === '~' || g[y][x] === 'b' ? 'b' : '='); if (x === tx && y === ty) break; x += Math.sign(tx - x); y += Math.sign(ty - y); }
   }
-  // structures stand on grass
+  for (const [x, y] of deposits) { if (g[y][x] !== '.') throw new Error(`deposit at ${x},${y} on '${g[y][x]}'`); set(x, y, '$'); }
+  // structures stand on grass (extractors on ore)
   for (const s of structures) {
     const d = [...DEFS.towers, ...DEFS.buildings].find((e) => e.id === s.defId);
     const w = d.w ?? 1, h = d.h ?? 1;
     for (let y = s.y; y < s.y + h; y++) for (let x = s.x; x < s.x + w; x++) {
-      if (g[y]?.[x] !== '.' && g[y]?.[x] !== 'f') throw new Error(`structure ${s.defId} at ${s.x},${s.y} on '${g[y]?.[x]}'`);
+      if (g[y]?.[x] !== '.' && g[y]?.[x] !== 'f' && g[y]?.[x] !== '$') throw new Error(`structure ${s.defId} at ${s.x},${s.y} on '${g[y]?.[x]}'`);
     }
   }
   return {
@@ -112,6 +114,9 @@ const rules = (o = {}) => ({
   logistics: { maxServiceDistance: 30, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true },
   fuel: { enabled: false }, retreat: { enabled: true, resumeFraction: 0.9, maxWait: 30, baseRepairRate: 0.01 },
   squads: { enabled: false },
+  // as in the demo: towers start with a little ammo and stockpile it; repair for money is cheap enough to leave on
+  startAmmo: { builtStructures: 0.3, placedStructures: 0.6, units: 1 },
+  repair: { enabled: true, delay: 6, rate: 0.02, costPerHp: 0.06 },
   ...o,
 });
 
@@ -188,16 +193,16 @@ LEVELS.push({
   slug: '03-armor',
   meta: meta('3. Armor', 'Cannons, AP and HE shells against armor.',
     'APCs and tanks shrug off machine guns. Cannon Towers fire shells: AP (armor-piercing) cracks tanks, HE (high explosive) shreds infantry and light vehicles. ' +
-    'Select the factory to choose what it produces — it makes one ammo type at a time. Tanks dig in at the first structure they meet. ' +
-    'Hint: build a Cannon Tower before the first APC arrives, switch the factory to AP shells when tanks show up, and keep MG nests for the infantry.',
+    'The factory makes whatever your towers are short of on its own; select it to pin one type if you want. Tanks dig in at the first structure they meet. ' +
+    'Hint: build a Cannon Tower before the first APC arrives, add a second one when tanks show up, and keep MG nests for the infantry.',
     ['3. Броня', 'Пушки, бронебойные и фугасные снаряды против брони.',
       'БТР и танкам пулемёты почти не страшны. Пушечные башни стреляют снарядами: бронебойные пробивают танки, фугасные выкашивают пехоту и лёгкую технику. ' +
-      'Выберите завод, чтобы указать, что он производит, — он делает один тип боеприпасов за раз. Танки окапываются у первого встреченного строения. ' +
-      'Подсказка: поставьте пушечную башню до первого БТР, переключите завод на бронебойные, когда появятся танки, а пехоту оставьте пулемётам.'],
+      'Завод сам выпускает то, чего не хватает башням; выберите его, чтобы при желании закрепить один тип. Танки окапываются у первого встреченного строения. ' +
+      'Подсказка: поставьте пушечную башню до первого БТР, добавьте вторую, когда появятся танки, а пехоту оставьте пулемётам.'],
     ['3. Броня', 'Гармати, бронебійні й фугасні снаряди проти броні.',
       'БТР і танкам кулемети майже не страшні. Гарматні вежі стріляють снарядами: бронебійні пробивають танки, фугасні викошують піхоту й легку техніку. ' +
-      'Виберіть завод, щоб указати, що він виробляє, — він робить один тип боєприпасів за раз. Танки окопуються біля першої зустрінутої споруди. ' +
-      'Підказка: поставте гарматну вежу до першого БТР, перемкніть завод на бронебійні, коли з\'являться танки, а піхоту залиште кулеметам.']),
+      'Завод сам випускає те, чого бракує вежам; виберіть його, щоб за бажання закріпити один тип. Танки окопуються біля першої зустрінутої споруди. ' +
+      'Підказка: поставте гарматну вежу до першого БТР, додайте другу, коли з\'являться танки, а піхоту залиште кулеметам.']),
   defs: subset({ towers: ['mg_nest', 'cannon_tower'], units: ['infantry', 'apc', 'tank'], buildings: ['hq', 'ammo_factory'], upgrades: [] },
     { hq: { hp: 1500 } }),
   rules: rules({ startMoney: { player: 450, enemy: 0 }, income: { player: 3.5, enemy: 0 } }),
@@ -245,18 +250,53 @@ LEVELS.push({
   ],
 });
 
-// 05 — sending allied units.
+// 05 — economy: deposits, extractors, repair for money.
 LEVELS.push({
-  slug: '05-counterattack',
-  meta: meta('5. Counter-attack', 'Send your own troops from the barracks.',
+  slug: '05-economy',
+  meta: meta('5. Economy', 'Ore deposits, extractors and repair.',
+    'Money does not only trickle in: golden ore deposits pay. Build an Ore Extractor over a deposit tile — it earns money every second ' +
+    'while it stands and pays for itself in a few minutes. Passive income here is low, so extractors decide this fight. ' +
+    'Damaged structures repair themselves a few seconds after the shooting stops, paying for every hit point, so keep some money in hand. ' +
+    'Hint: an extractor right away on a safe deposit, the next one after your first towers; the deposit by the main road is rich but exposed — cover it with a nest.',
+    ['5. Экономика', 'Месторождения, рудники и ремонт.',
+      'Деньги не только капают сами: золотистые месторождения приносят доход. Постройте рудник поверх тайла месторождения — он даёт деньги каждую секунду, ' +
+      'пока стоит, и окупается за несколько минут. Пассивный доход здесь мал, так что исход боя решают рудники. ' +
+      'Повреждённые строения сами чинятся через несколько секунд после боя, платя за каждую единицу прочности, — держите немного денег про запас. ' +
+      'Подсказка: рудник сразу на безопасном месторождении, следующий — после первых башен; месторождение у главной дороги богатое, но открытое — прикройте его гнездом.'],
+    ['5. Економіка', 'Родовища, рудні й ремонт.',
+      'Гроші не лише капають самі: золотаві родовища приносять дохід. Збудуйте рудню поверх клітинки родовища — вона дає гроші щосекунди, ' +
+      'поки стоїть, і окупається за кілька хвилин. Пасивний дохід тут малий, тож результат бою вирішують рудні. ' +
+      'Пошкоджені споруди самі лагодяться за кілька секунд після бою, платячи за кожну одиницю міцності, — тримайте трохи грошей про запас. ' +
+      'Підказка: рудня одразу на безпечному родовищі, наступна — після перших веж; родовище біля головної дороги багате, але відкрите — прикрийте його гніздом.']),
+  defs: subset({ towers: ['mg_nest', 'cannon_tower'], units: ['infantry', 'apc', 'buggy'], buildings: ['hq', 'ammo_factory', 'extractor'], upgrades: [] },
+    { hq: { hp: 1500 } }),
+  rules: rules({ startMoney: { player: 350, enemy: 0 }, income: { player: 1, enemy: 0 } }),
+  map: makeMap({ roads: [MAIN, NORTH, REAR], forests: [[14, 15, 2], [33, 13, 2]], rocks: [[18, 2, 1]], spawns: sp('p_main', 'e_main', 'e_north'),
+    deposits: [[2, 14], [3, 14], [13, 2], [14, 2], [17, 11], [18, 11]],
+    structures: [P_HQ, E_HQ, { defId: 'ammo_factory', side: 'player', x: 8, y: 2 }, { defId: 'mg_nest', side: 'player', x: 16, y: 10 }] }),
+  waves: [
+    wave(20, 'e_main', ['infantry', 5, 1.5]),
+    wave(60, 'e_main', ['infantry', 8, 1.2]),
+    wave(100, 'e_north', ['buggy', 2, 2], ['infantry', 6, 1]),
+    wave(140, 'e_main', ['apc', 2, 3], ['infantry', 8, 1]),
+    wave(185, 'e_north', ['apc', 3, 2], ['infantry', 12, 0.8]),
+    wave(230, 'e_main', ['apc', 3, 2], ['buggy', 3, 1.5], ['infantry', 14, 0.7]),
+    wave(275, 'e_north', ['apc', 4, 2], ['infantry', 20, 0.6]),
+  ],
+});
+
+// 06 — sending allied units.
+LEVELS.push({
+  slug: '06-counterattack',
+  meta: meta('6. Counter-attack', 'Send your own troops from the barracks.',
     'Your Barracks can send troops: cheap infantry, APCs and tanks. They march down the road to the enemy HQ and fight whatever they meet; ' +
     'tanks dig in at enemy structures. A tank that runs out of shells drives back to a factory to rearm. Destroy the enemy HQ to win early — or simply survive every wave. ' +
     'Hint: towers first; then send tanks with an infantry screen in one group — units sent one by one die one by one.',
-    ['5. Контратака', 'Отправляйте свои войска из казарм.',
+    ['6. Контратака', 'Отправляйте свои войска из казарм.',
       'Из казарм можно отправлять войска: дешёвую пехоту, БТР и танки. Они идут по дороге к вражескому штабу и бьют всё, что встретят; ' +
       'танки окапываются у вражеских строений. Танк без снарядов возвращается к заводу перевооружиться. Уничтожьте вражеский штаб, чтобы победить досрочно, — или просто переживите все волны. ' +
       'Подсказка: сначала башни; потом отправляйте танки с пехотным прикрытием одной группой — по одному юниты и гибнут по одному.'],
-    ['5. Контратака', 'Відправляйте власні війська з казарм.',
+    ['6. Контратака', 'Відправляйте власні війська з казарм.',
       'З казарм можна відправляти війська: дешеву піхоту, БТР і танки. Вони йдуть дорогою до ворожого штабу й б\'ють усе, що зустрінуть; ' +
       'танки окопуються біля ворожих споруд. Танк без снарядів повертається до заводу переозброїтися. Знищіть ворожий штаб, щоб перемогти достроково, — або просто переживіть усі хвилі. ' +
       'Підказка: спершу вежі; потім відправляйте танки з піхотним прикриттям однією групою — поодинці юніти й гинуть поодинці.']),
@@ -276,20 +316,60 @@ LEVELS.push({
   ],
 });
 
-// 06 — aircraft and anti-air.
+// 07 — unit orders: entrench, ambush with a trigger, camouflage research, guards.
 LEVELS.push({
-  slug: '06-air-raid',
-  meta: meta('6. Air Raid', 'Flak against planes; your own airfield.',
+  slug: '07-ambush',
+  meta: meta('7. Ambush', 'Dig in, ambush with a trigger, camouflage and guards.',
+    'You may only build next to your HQ, and machine-gun nests cannot stop the enemy tanks: fight in the field. Select your troops and order them to dig in — ' +
+    'dug-in units take less damage and hold the spot. An ambush order also makes them hold fire until the enemies you choose come in range ' +
+    '(the trigger: only armor, say, or at least three units), then the whole group opens fire at once. Research Camouflage in the lab and ambushers stay ' +
+    'invisible until they shoot. Any structure can also ask for guards: units that stand by it, fight what it sees and patch it up. ' +
+    'Hint: send tanks with an infantry screen, set the ambush in the forest along the road and trigger it on armor.',
+    ['7. Засада', 'Окапывание, засада с триггером, маскировка и охрана.',
+      'Строить можно только у штаба, а пулемётные гнёзда вражеские танки не остановят: воюйте в поле. Выделите свои войска и прикажите им окопаться — ' +
+      'окопавшиеся получают меньше урона и держат место. Приказ «засада» вдобавок запрещает им стрелять, пока в радиус не войдут выбранные враги ' +
+      '(триггер: например, только бронетехника или не меньше трёх юнитов), — тогда вся группа открывает огонь разом. Исследуйте в лаборатории маскировку — и засада ' +
+      'невидима, пока не выстрелит. Любое строение может запросить охрану: юниты стоят рядом, бьют то, что оно видит, и подлатывают его. ' +
+      'Подсказка: отправьте танки с пехотным прикрытием, устройте засаду в лесу у дороги и поставьте триггер на бронетехнику.'],
+    ['7. Засідка', 'Окопування, засідка з тригером, маскування й охорона.',
+      'Будувати можна лише біля штабу, а кулеметні гнізда ворожих танків не зупинять: воюйте в полі. Виділіть свої війська й накажіть їм окопатися — ' +
+      'окопані отримують менше шкоди й тримають місце. Наказ «засідка» ще й забороняє їм стріляти, доки в радіус не ввійдуть обрані вороги ' +
+      '(тригер: наприклад, лише бронетехніка або щонайменше три юніти), — тоді вся група відкриває вогонь разом. Дослідіть у лабораторії маскування — і засідка ' +
+      'невидима, доки не вистрелить. Будь-яка споруда може запросити охорону: юніти стоять поруч, б\'ють те, що вона бачить, і латають її. ' +
+      'Підказка: відправте танки з піхотним прикриттям, влаштуйте засідку в лісі біля дороги й поставте тригер на бронетехніку.']),
+  defs: subset({ towers: ['mg_nest'], units: ['infantry', 'apc', 'tank'], buildings: ['hq', 'ammo_factory', 'barracks', 'lab'],
+    upgrades: ['research_camouflage'] }, { hq: { hp: 1500 } }),
+  rules: rules({ startMoney: { player: 700, enemy: 0 }, income: { player: 3.5, enemy: 0 } }),
+  map: makeMap({ roads: [MAIN, NORTH, REAR], forests: [[16, 6, 2], [21, 12, 2], [33, 13, 2]], rocks: [[13, 15, 1]], spawns: sp('p_main', 'e_main', 'e_north'),
+    pz: 9,
+    structures: [P_HQ, E_HQ, { defId: 'ammo_factory', side: 'player', x: 7, y: 2 }, { defId: 'barracks', side: 'player', x: 4, y: 10 },
+      { defId: 'lab', side: 'player', x: 1, y: 12 }, { defId: 'mg_nest', side: 'player', x: 7, y: 10 }, { defId: 'mg_nest', side: 'enemy', x: 31, y: 10 }] }),
+  waves: [
+    // vehicle columns come on their own (an ambush triggered on vehicles gets them), infantry in between
+    wave(25, 'e_main', ['infantry', 6, 1.2]),
+    wave(60, 'e_main', ['apc', 2, 2]),
+    wave(100, 'e_north', ['infantry', 8, 1], ['apc', 1, 2]),
+    wave(140, 'e_main', ['apc', 3, 2]),
+    wave(185, 'e_north', ['infantry', 10, 0.8], ['apc', 2, 2]),
+    wave(230, 'e_main', ['tank', 2, 4], ['apc', 2, 2]),
+    wave(270, 'e_north', ['apc', 3, 2], ['infantry', 10, 0.8]),
+  ],
+});
+
+// 08 — aircraft and anti-air.
+LEVELS.push({
+  slug: '08-air-raid',
+  meta: meta('8. Air Raid', 'Flak against planes; your own airfield.',
     'Enemy aircraft fly straight at your base, ignoring roads. Only anti-air weapons can hit them: build Flak Towers near the HQ and the factory. ' +
     'Enemy planes return to their airfield to rearm, so they come back. With a lab you can research the Airfield and then Combat Aviation — ' +
     'expensive, but planes launched from your airfield strike anywhere and return there to rearm. ' +
     'Hint: one or two flak towers before the first raid at 1:40; AA Shells research lets cannon towers fire at aircraft too.',
-    ['6. Авианалёт', 'Зенитки против самолётов; свой аэродром.',
+    ['8. Авианалёт', 'Зенитки против самолётов; свой аэродром.',
       'Вражеские самолёты летят прямо на базу, не разбирая дорог. Сбить их может только ПВО: стройте зенитные башни у штаба и завода. ' +
       'Вражеские самолёты возвращаются на свой аэродром перевооружиться — и прилетают снова. С лабораторией можно исследовать аэродром, а затем боевую авиацию — ' +
       'дорого, но самолёты с вашего аэродрома бьют куда угодно и возвращаются туда за боеприпасами. ' +
       'Подсказка: одна-две зенитки до первого налёта в 1:40; исследование «Зенитные снаряды» позволяет и пушечным башням стрелять по авиации.'],
-    ['6. Авіаналіт', 'Зенітки проти літаків; власний аеродром.',
+    ['8. Авіаналіт', 'Зенітки проти літаків; власний аеродром.',
       'Ворожі літаки летять просто на базу, не розбираючи доріг. Збити їх може лише ППО: будуйте зенітні вежі біля штабу й заводу. ' +
       'Ворожі літаки повертаються на свій аеродром переозброїтися — і прилітають знову. З лабораторією можна дослідити аеродром, а потім бойову авіацію — ' +
       'дорого, але літаки з вашого аеродрому б\'ють будь-де й повертаються туди по боєприпаси. ' +
@@ -315,20 +395,20 @@ LEVELS.push({
   ],
 });
 
-// 07 — fuel, depots, retreat.
+// 09 — fuel, depots, retreat.
 LEVELS.push({
-  slug: '07-fuel',
-  meta: meta('7. Fuel', 'Refinery, fuel trucks, depots and retreat.',
+  slug: '09-fuel',
+  meta: meta('9. Fuel', 'Refinery, fuel trucks, depots and retreat.',
     'Vehicles and aircraft now burn fuel. Out of fuel, a tank stops where it is and a plane crashes. A Fuel Refinery produces fuel and its truck ' +
     'delivers it like ammo. A Depot near the front stores factory surplus, lets trucks reload closer to the fighting and rearms retreating units. ' +
     'Damaged or dry units retreat to the nearest factory or depot; enemy tanks do the same — their convoys can be cut. ' +
     'Hint: build the refinery before sending tanks; a depot halfway to the front halves truck trips.',
-    ['7. Топливо', 'НПЗ, топливозаправщики, склады и отступление.',
+    ['9. Топливо', 'НПЗ, топливозаправщики, склады и отступление.',
       'Техника и авиация теперь расходуют топливо. Без топлива танк встаёт на месте, а самолёт падает. НПЗ производит топливо, а его грузовик ' +
       'возит его, как патроны. Склад у фронта хранит излишки заводов, позволяет грузовикам загружаться ближе к бою и перевооружает отступивших. ' +
       'Повреждённые или пустые юниты отходят к ближайшему заводу или складу; вражеские танки тоже — их снабжение можно перерезать. ' +
       'Подсказка: постройте НПЗ до отправки танков; склад на полпути к фронту вдвое сокращает рейсы грузовиков.'],
-    ['7. Пальне', 'НПЗ, паливозаправники, склади й відступ.',
+    ['9. Пальне', 'НПЗ, паливозаправники, склади й відступ.',
       'Техніка й авіація тепер витрачають пальне. Без пального танк стає на місці, а літак падає. НПЗ виробляє пальне, а його вантажівка ' +
       'возить його, як набої. Склад біля фронту зберігає надлишки заводів, дозволяє вантажівкам завантажуватися ближче до бою й переозброює тих, хто відступив. ' +
       'Пошкоджені або порожні юніти відходять до найближчого заводу чи складу; ворожі танки теж — їхнє постачання можна перерізати. ' +
@@ -345,29 +425,29 @@ LEVELS.push({
       { defId: 'airfield', side: 'enemy', x: 36, y: 14 }, { defId: 'mg_nest', side: 'enemy', x: 31, y: 8 }] }),
   waves: [
     wave(20, 'e_main', ['infantry', 10, 1], ['apc', 1, 2]),
-    wave(60, 'e_south', ['buggy', 3, 2], ['apc', 2, 2]),
-    wave(100, 'e_north', ['tank', 2, 4], ['infantry', 10, 0.8]),
+    wave(60, 'e_south', ['buggy', 2, 2], ['apc', 2, 2]),
+    wave(100, 'e_north', ['tank', 2, 4], ['infantry', 8, 0.8]),
     wave(145, 'e_air', ['attack_plane', 2, 3]),
     wave(150, 'e_main', ['apc', 3, 2], ['infantry', 12, 0.7]),
     wave(200, 'e_south', ['tank', 2, 3], ['buggy', 3, 1.5]),
-    wave(250, 'e_north', ['tank', 3, 3], ['apc', 3, 2], ['infantry', 14, 0.6]),
+    wave(250, 'e_north', ['tank', 2, 3], ['apc', 3, 2], ['infantry', 14, 0.6]),
   ],
 });
 
-// 08 — full arsenal vs the scripted AI.
+// 10 — full arsenal vs the scripted AI.
 const FULL = subset({ towers: DEFS.towers.map((t) => t.id), units: DEFS.units.map((u) => u.id), buildings: DEFS.buildings.map((b) => b.id),
   upgrades: DEFS.upgrades.map((u) => u.id) }, { hq: { hp: 2000 } }, ['fuel']);
 LEVELS.push({
-  slug: '08-full-arsenal',
-  meta: meta('8. Full Arsenal', 'Everything you have learned, against a commanding AI.',
+  slug: '10-full-arsenal',
+  meta: meta('10. Full Arsenal', 'Everything you have learned, against a commanding AI.',
     'The full arsenal on both sides. Besides the waves, the enemy commander now builds towers, runs its factories and sends its own squads. ' +
     'Watch what it fields and answer it: AP shells against armor, flak against aircraft, radar against stealth drones, raiders against its trucks. ' +
     'Hint: a solid tower line on both roads first, a refinery before your armor, the lab when the line holds; a push that kills its factories starves its towers.',
-    ['8. Полный арсенал', 'Всё, чему вы научились, против ИИ-командира.',
+    ['10. Полный арсенал', 'Всё, чему вы научились, против ИИ-командира.',
       'Полный арсенал у обеих сторон. Кроме волн, вражеский командир сам строит башни, управляет заводами и отправляет свои отряды. ' +
       'Следите, что он выставляет, и отвечайте: бронебойные против брони, зенитки против авиации, радар против стелс-дронов, рейдеры против его грузовиков. ' +
       'Подсказка: сначала крепкий рубеж на обеих дорогах, НПЗ — до своей бронетехники, лаборатория — когда рубеж держится; удар по его заводам оставит его башни без патронов.'],
-    ['8. Повний арсенал', 'Усе, чого ви навчилися, проти ШІ-командира.',
+    ['10. Повний арсенал', 'Усе, чого ви навчилися, проти ШІ-командира.',
       'Повний арсенал в обох сторін. Крім хвиль, ворожий командир сам будує вежі, керує заводами й відправляє свої загони. ' +
       'Стежте, що він виставляє, і відповідайте: бронебійні проти броні, зенітки проти авіації, радар проти стелс-дронів, рейдери проти його вантажівок. ' +
       'Підказка: спершу міцний рубіж на обох дорогах, НПЗ — до власної бронетехніки, лабораторія — коли рубіж тримається; удар по його заводах залишить його вежі без набоїв.']),
@@ -375,6 +455,7 @@ LEVELS.push({
   rules: rules({ startMoney: { player: 700, enemy: 600 }, income: { player: 5, enemy: 5 }, fuel: { enabled: true, ammoType: 'fuel' } }),
   map: makeMap({ roads: [MAIN, NORTH, SOUTH, REAR, [[35, 9], [35, 13]]], river: 27, forests: [[14, 16, 2], [33, 17, 1]], rocks: [[18, 2, 1]],
     spawns: sp('p_main', 'e_main', 'e_north', 'e_south', 'e_air'), pz: 21, ez: 30,
+    deposits: [[3, 14], [4, 14], [15, 5], [16, 5], [19, 12], [20, 12], [37, 12], [38, 12], [31, 15], [32, 15]],
     structures: [P_HQ, E_HQ, { defId: 'ammo_factory', side: 'player', x: 8, y: 2 }, { defId: 'barracks', side: 'player', x: 4, y: 10 },
       { defId: 'mg_nest', side: 'player', x: 17, y: 10 }, { defId: 'cannon_tower', side: 'player', x: 19, y: 7 },
       { defId: 'ammo_factory', side: 'enemy', x: 32, y: 1 }, { defId: 'refinery', side: 'enemy', x: 37, y: 1 },

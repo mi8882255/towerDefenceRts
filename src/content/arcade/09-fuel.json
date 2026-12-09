@@ -1,20 +1,20 @@
 {
   "formatVersion": 1,
   "meta": {
-    "name": "6. Air Raid",
+    "name": "9. Fuel",
     "author": "tdrts",
-    "description": "Flak against planes; your own airfield.",
-    "briefing": "Enemy aircraft fly straight at your base, ignoring roads. Only anti-air weapons can hit them: build Flak Towers near the HQ and the factory. Enemy planes return to their airfield to rearm, so they come back. With a lab you can research the Airfield and then Combat Aviation — expensive, but planes launched from your airfield strike anywhere and return there to rearm. Hint: one or two flak towers before the first raid at 1:40; AA Shells research lets cannon towers fire at aircraft too.",
+    "description": "Refinery, fuel trucks, depots and retreat.",
+    "briefing": "Vehicles and aircraft now burn fuel. Out of fuel, a tank stops where it is and a plane crashes. A Fuel Refinery produces fuel and its truck delivers it like ammo. A Depot near the front stores factory surplus, lets trucks reload closer to the fighting and rearms retreating units. Damaged or dry units retreat to the nearest factory or depot; enemy tanks do the same — their convoys can be cut. Hint: build the refinery before sending tanks; a depot halfway to the front halves truck trips.",
     "loc": {
       "ru": {
-        "name": "6. Авианалёт",
-        "description": "Зенитки против самолётов; свой аэродром.",
-        "briefing": "Вражеские самолёты летят прямо на базу, не разбирая дорог. Сбить их может только ПВО: стройте зенитные башни у штаба и завода. Вражеские самолёты возвращаются на свой аэродром перевооружиться — и прилетают снова. С лабораторией можно исследовать аэродром, а затем боевую авиацию — дорого, но самолёты с вашего аэродрома бьют куда угодно и возвращаются туда за боеприпасами. Подсказка: одна-две зенитки до первого налёта в 1:40; исследование «Зенитные снаряды» позволяет и пушечным башням стрелять по авиации."
+        "name": "9. Топливо",
+        "description": "НПЗ, топливозаправщики, склады и отступление.",
+        "briefing": "Техника и авиация теперь расходуют топливо. Без топлива танк встаёт на месте, а самолёт падает. НПЗ производит топливо, а его грузовик возит его, как патроны. Склад у фронта хранит излишки заводов, позволяет грузовикам загружаться ближе к бою и перевооружает отступивших. Повреждённые или пустые юниты отходят к ближайшему заводу или складу; вражеские танки тоже — их снабжение можно перерезать. Подсказка: постройте НПЗ до отправки танков; склад на полпути к фронту вдвое сокращает рейсы грузовиков."
       },
       "uk": {
-        "name": "6. Авіаналіт",
-        "description": "Зенітки проти літаків; власний аеродром.",
-        "briefing": "Ворожі літаки летять просто на базу, не розбираючи доріг. Збити їх може лише ППО: будуйте зенітні вежі біля штабу й заводу. Ворожі літаки повертаються на свій аеродром переозброїтися — і прилітають знову. З лабораторією можна дослідити аеродром, а потім бойову авіацію — дорого, але літаки з вашого аеродрому б'ють будь-де й повертаються туди по боєприпаси. Підказка: одна-дві зенітки до першого нальоту о 1:40; дослідження «Зенітні снаряди» дозволяє й гарматним вежам стріляти по авіації."
+        "name": "9. Пальне",
+        "description": "НПЗ, паливозаправники, склади й відступ.",
+        "briefing": "Техніка й авіація тепер витрачають пальне. Без пального танк стає на місці, а літак падає. НПЗ виробляє пальне, а його вантажівка возить його, як набої. Склад біля фронту зберігає надлишки заводів, дозволяє вантажівкам завантажуватися ближче до бою й переозброює тих, хто відступив. Пошкоджені або порожні юніти відходять до найближчого заводу чи складу; ворожі танки теж — їхнє постачання можна перерізати. Підказка: збудуйте НПЗ до відправлення танків; склад на півдорозі до фронту вдвічі скорочує рейси вантажівок."
       }
     }
   },
@@ -30,7 +30,8 @@
       "avoidVisibleThreats": true
     },
     "fuel": {
-      "enabled": false
+      "enabled": true,
+      "ammoType": "fuel"
     },
     "retreat": {
       "enabled": true,
@@ -41,13 +42,24 @@
     "squads": {
       "enabled": false
     },
+    "startAmmo": {
+      "builtStructures": 0.3,
+      "placedStructures": 0.6,
+      "units": 1
+    },
+    "repair": {
+      "enabled": true,
+      "delay": 6,
+      "rate": 0.02,
+      "costPerHp": 0.06
+    },
     "startMoney": {
-      "player": 600,
+      "player": 650,
       "enemy": 300
     },
     "income": {
       "player": 4.5,
-      "enemy": 2
+      "enemy": 3
     }
   },
   "armorClasses": [
@@ -227,6 +239,23 @@
           "name": "Ракети"
         }
       }
+    },
+    {
+      "id": "fuel",
+      "name": "Fuel",
+      "damage": 0,
+      "vsArmor": {},
+      "splashRadius": 0,
+      "cost": 0.1,
+      "color": "#d9a400",
+      "loc": {
+        "ru": {
+          "name": "Топливо"
+        },
+        "uk": {
+          "name": "Пальне"
+        }
+      }
     }
   ],
   "weapons": [
@@ -403,39 +432,14 @@
           "name": "Блок НАР"
         }
       }
-    },
-    {
-      "id": "bomb",
-      "name": "Bomb",
-      "range": 1.5,
-      "reloadTime": 3,
-      "projectileSpeed": 10,
-      "accuracy": 0.85,
-      "ammoPerShot": 1,
-      "ammoTypes": [
-        "he_shells"
-      ],
-      "targets": [
-        "ground"
-      ],
-      "fireArc": 180,
-      "damageMul": 2.5,
-      "loc": {
-        "ru": {
-          "name": "Бомба"
-        },
-        "uk": {
-          "name": "Бомба"
-        }
-      }
     }
   ],
   "towers": [
     {
       "id": "mg_nest",
       "name": "MG Nest",
-      "cost": 100,
-      "hp": 650,
+      "cost": 90,
+      "hp": 700,
       "armorClass": "structure",
       "turnRate": 180,
       "detectionRange": 4.5,
@@ -443,11 +447,10 @@
       "weapons": [
         "mg"
       ],
-      "ammoCapacity": 300,
+      "ammoCapacity": 600,
       "buildTime": 3,
       "upgrades": [
         "up_turret_motor",
-        "up_radar",
         "up_ammo_rack"
       ],
       "color": "#6b8e23",
@@ -466,8 +469,8 @@
     {
       "id": "cannon_tower",
       "name": "Cannon Tower",
-      "cost": 260,
-      "hp": 1200,
+      "cost": 240,
+      "hp": 1300,
       "armorClass": "structure",
       "turnRate": 45,
       "detectionRange": 8,
@@ -475,11 +478,10 @@
       "weapons": [
         "cannon_heavy"
       ],
-      "ammoCapacity": 30,
+      "ammoCapacity": 120,
       "buildTime": 6,
       "upgrades": [
         "up_turret_motor",
-        "up_radar",
         "up_ammo_rack"
       ],
       "color": "#556b2f",
@@ -498,7 +500,7 @@
     {
       "id": "flak_tower",
       "name": "Flak Tower",
-      "cost": 200,
+      "cost": 180,
       "hp": 600,
       "armorClass": "structure",
       "turnRate": 120,
@@ -507,11 +509,10 @@
       "weapons": [
         "flak_gun"
       ],
-      "ammoCapacity": 100,
+      "ammoCapacity": 300,
       "buildTime": 5,
       "upgrades": [
         "up_turret_motor",
-        "up_radar",
         "up_ammo_rack"
       ],
       "color": "#4682b4",
@@ -543,7 +544,7 @@
       ],
       "infiniteAmmo": true,
       "movement": "road",
-      "speed": 0.8,
+      "speed": 0.5,
       "behavior": "assault",
       "bounty": 8,
       "radius": 0.25,
@@ -551,17 +552,20 @@
       "requiresBuilding": "barracks",
       "retreatAmmo": null,
       "retreatHp": null,
-      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down.",
+      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down. Can dig in on order (entrench / ambush).",
       "loc": {
         "ru": {
           "name": "Пехота",
-          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками."
+          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками. По приказу окапывается (окоп / засада)."
         },
         "uk": {
           "name": "Піхота",
-          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками."
+          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками. За наказом окопується (окоп / засідка)."
         }
-      }
+      },
+      "abilities": [
+        "entrench"
+      ]
     },
     {
       "id": "apc",
@@ -577,27 +581,31 @@
       ],
       "ammoCapacity": 80,
       "movement": "road",
-      "speed": 1.4,
+      "speed": 1.3,
       "behavior": "assault",
       "bounty": 25,
       "radius": 0.4,
       "color": "#9aa79a",
       "requiresBuilding": "barracks",
-      "fuel": 120,
+      "fuel": 90,
       "fuelUse": 1,
       "retreatAmmo": 0,
       "retreatFuel": 0.2,
-      "description": "Fast armored carrier with an autocannon, good against infantry and light vehicles. Needs shells and fuel; AP shells and tanks beat it.",
+      "description": "Fast armored carrier with an autocannon, good against infantry and light vehicles. Needs shells and fuel; AP shells and tanks beat it. Can dig in on order (entrench / ambush).",
       "loc": {
         "ru": {
           "name": "БТР",
-          "description": "Быстрый бронетранспортёр с автопушкой, хорош против пехоты и лёгкой техники. Нужны снаряды и топливо; уязвим к бронебойным снарядам и танкам."
+          "description": "Быстрый бронетранспортёр с автопушкой, хорош против пехоты и лёгкой техники. Нужны снаряды и топливо; уязвим к бронебойным снарядам и танкам. По приказу окапывается (окоп / засада)."
         },
         "uk": {
           "name": "БТР",
-          "description": "Швидкий бронетранспортер з автогарматою, добрий проти піхоти й легкої техніки. Потрібні снаряди й пальне; вразливий до бронебійних снарядів і танків."
+          "description": "Швидкий бронетранспортер з автогарматою, добрий проти піхоти й легкої техніки. Потрібні снаряди й пальне; вразливий до бронебійних снарядів і танків. За наказом окопується (окоп / засідка)."
         }
-      }
+      },
+      "fuelPerShot": 0.5,
+      "abilities": [
+        "entrench"
+      ]
     },
     {
       "id": "tank",
@@ -620,20 +628,61 @@
       "color": "#4f5d4f",
       "entrenchedDamageTaken": 0.75,
       "requiresBuilding": "barracks",
-      "fuel": 150,
+      "fuel": 80,
       "fuelUse": 1,
       "retreatAmmo": 0.1,
       "retreatFuel": 0.2,
       "retreatHp": null,
-      "description": "Heavy armor that digs in at the first structure it meets and takes a long time to kill. Needs shells and fuel brought by trucks and drives back to rearm; counter with AP shells, missiles and bombers.",
+      "description": "Heavy armor that digs in at the first structure it meets and takes a long time to kill. Needs shells and fuel brought by trucks and drives back to rearm; counter with AP shells, missiles and bombers. Can dig in on order (entrench / ambush). Burns fuel when firing too: a long fight drains the tank.",
       "loc": {
         "ru": {
           "name": "Танк",
-          "description": "Тяжёлая броня: окапывается у первого встреченного строения, убивать его долго. Нужны снаряды и топливо от грузовиков, за боеприпасами отходит на базу; против него — бронебойные снаряды, ракеты и бомбардировщики."
+          "description": "Тяжёлая броня: окапывается у первого встреченного строения, убивать его долго. Нужны снаряды и топливо от грузовиков, за боеприпасами отходит на базу; против него — бронебойные снаряды, ракеты и бомбардировщики. По приказу окапывается (окоп / засада). Тратит топливо и на стрельбу: долгий бой осушает бак."
         },
         "uk": {
           "name": "Танк",
-          "description": "Важка броня: окопується біля першої зустрінутої споруди, знищувати його довго. Потрібні снаряди й пальне від вантажівок, по боєприпаси відходить на базу; проти нього — бронебійні снаряди, ракети й бомбардувальники."
+          "description": "Важка броня: окопується біля першої зустрінутої споруди, знищувати його довго. Потрібні снаряди й пальне від вантажівок, по боєприпаси відходить на базу; проти нього — бронебійні снаряди, ракети й бомбардувальники. За наказом окопується (окоп / засідка). Витрачає пальне й на стрільбу: довгий бій осушує бак."
+        }
+      },
+      "fuelPerShot": 1,
+      "abilities": [
+        "entrench"
+      ]
+    },
+    {
+      "id": "buggy",
+      "name": "Buggy",
+      "cost": 90,
+      "hp": 110,
+      "armorClass": "light",
+      "turnRate": 150,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.55,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 200,
+      "movement": "ground",
+      "speed": 2.2,
+      "behavior": "raider",
+      "bounty": 18,
+      "radius": 0.3,
+      "color": "#c2a24a",
+      "evasion": 0.25,
+      "requiresBuilding": "barracks",
+      "fuel": 140,
+      "fuelUse": 1,
+      "retreatAmmo": 0,
+      "retreatFuel": 0.2,
+      "description": "Fast, evasive off-road raider that hunts supply trucks, factories and depots. Fragile: machine guns and HE shells stop it.",
+      "loc": {
+        "ru": {
+          "name": "Багги",
+          "description": "Быстрый вёрткий рейдер-вездеход, охотится на грузовики снабжения, заводы и склады. Хрупкий: пулемёты и фугасы его останавливают."
+        },
+        "uk": {
+          "name": "Баггі",
+          "description": "Швидкий вертлявий рейдер-позашляховик, полює на вантажівки постачання, заводи й склади. Крихкий: кулемети й фугаси його зупиняють."
         }
       }
     },
@@ -673,45 +722,6 @@
         "uk": {
           "name": "Штурмовик",
           "description": "Швидкий ударний літак з ракетами проти броні та споруд; злітає з аеродрому і повертається туди по боєприпаси й пальне. Дорогий; його збивають зенітки та ракети."
-        }
-      }
-    },
-    {
-      "id": "bomber",
-      "name": "Bomber",
-      "cost": 750,
-      "hp": 260,
-      "armorClass": "air",
-      "turnRate": 45,
-      "detectionRange": 4,
-      "detectionAccuracy": 0.65,
-      "weapons": [
-        "bomb"
-      ],
-      "ammoCapacity": 8,
-      "movement": "air",
-      "speed": 1.2,
-      "evasion": 0.1,
-      "behavior": "assault",
-      "bounty": 90,
-      "radius": 0.7,
-      "color": "#5f6f8f",
-      "locked": true,
-      "requiresBuilding": "airfield",
-      "fuelUse": 1,
-      "retreatAmmo": 0,
-      "retreatFuel": 0.2,
-      "retreatHp": 0.3,
-      "fuel": 240,
-      "description": "Slow heavy bomber whose bombs smash towers and groups of units; launched from an airfield. Expensive and an easy target for flak and missile towers.",
-      "loc": {
-        "ru": {
-          "name": "Бомбардировщик",
-          "description": "Медленный тяжёлый бомбардировщик, бомбы разносят башни и скопления войск; взлетает с аэродрома. Дорогой и лёгкая цель для зениток и ракетных башен."
-        },
-        "uk": {
-          "name": "Бомбардувальник",
-          "description": "Повільний важкий бомбардувальник, бомби розносять вежі й скупчення військ; злітає з аеродрому. Дорогий і легка ціль для зеніток і ракетних веж."
         }
       }
     },
@@ -796,15 +806,71 @@
       "truckCount": 2,
       "truckRebuildTime": 12,
       "rearmRate": 20,
-      "description": "Produces one ammo type at a time (rifle rounds, shells, flak, missiles) for money and runs supply trucks. Without it towers fire only what they have; protect it from raiders.",
+      "description": "Turns money into ammo (rifle rounds, shells, flak, missiles) and runs supply trucks. Automatic by default: makes whatever your towers and units are short of; you can pin one type. Without it towers fire only what they have; protect it from raiders.",
       "loc": {
         "ru": {
           "name": "Оружейный завод",
-          "description": "Производит по одному типу боеприпасов за раз (патроны, снаряды, зенитные, ракеты) за деньги и держит грузовики снабжения. Без него башни стреляют только тем, что есть; берегите от рейдеров."
+          "description": "Превращает деньги в боеприпасы (патроны, снаряды, зенитные, ракеты) и держит грузовики снабжения. По умолчанию автоматически делает то, чего не хватает башням и войскам; можно закрепить один тип. Без него башни стреляют только тем, что есть; берегите от рейдеров."
         },
         "uk": {
           "name": "Збройовий завод",
-          "description": "Виробляє по одному типу боєприпасів за раз (набої, снаряди, зенітні, ракети) за гроші й тримає вантажівки постачання. Без нього вежі стріляють лише тим, що є; бережіть від рейдерів."
+          "description": "Перетворює гроші на боєприпаси (набої, снаряди, зенітні, ракети) і тримає вантажівки постачання. Типово автоматично робить те, чого бракує вежам і військам; можна закріпити один тип. Без нього вежі стріляють лише тим, що є; бережіть від рейдерів."
+        }
+      }
+    },
+    {
+      "id": "refinery",
+      "name": "Fuel Refinery",
+      "kind": "factory",
+      "w": 2,
+      "h": 2,
+      "hp": 700,
+      "cost": 200,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "productionRate": 3,
+      "produces": [
+        "fuel"
+      ],
+      "storage": 400,
+      "truckUnit": "supply_truck",
+      "truckCount": 1,
+      "truckRebuildTime": 15,
+      "rearmRate": 20,
+      "color": "#a07a2a",
+      "description": "Produces fuel for tanks, vehicles and aircraft, and has its own fuel truck. Without fuel ground units stall and planes crash.",
+      "loc": {
+        "ru": {
+          "name": "НПЗ",
+          "description": "Производит топливо для танков, техники и авиации, держит свой топливозаправщик. Без топлива техника встаёт, а самолёты падают."
+        },
+        "uk": {
+          "name": "НПЗ",
+          "description": "Виробляє пальне для танків, техніки й авіації, має власний паливозаправник. Без пального техніка стає, а літаки падають."
+        }
+      }
+    },
+    {
+      "id": "depot",
+      "name": "Supply Depot",
+      "kind": "depot",
+      "cost": 120,
+      "storage": 400,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "hp": 500,
+      "rearmRate": 20,
+      "description": "Forward storage: factories send surplus here, trucks reload here closer to the front, and retreating units rearm and refuel next to it.",
+      "loc": {
+        "ru": {
+          "name": "Склад",
+          "description": "Передовой склад: заводы отправляют сюда излишки, грузовики загружаются ближе к фронту, отступившие юниты пополняют здесь патроны и топливо."
+        },
+        "uk": {
+          "name": "Склад",
+          "description": "Передовий склад: заводи надсилають сюди надлишки, вантажівки завантажуються ближче до фронту, юніти, що відступили, поповнюють тут набої й пальне."
         }
       }
     },
@@ -826,53 +892,6 @@
         "uk": {
           "name": "Казарми",
           "description": "Військова база, дозволяє відправляти власні наземні війська: піхоту, БТР, танки й баггі."
-        }
-      }
-    },
-    {
-      "id": "lab",
-      "name": "Research Lab",
-      "kind": "lab",
-      "cost": 300,
-      "armorClass": "structure",
-      "detectionRange": 0,
-      "weapons": [],
-      "hp": 600,
-      "description": "Research lab: required for global research such as anti-air shells, missiles, the airfield and aviation.",
-      "loc": {
-        "ru": {
-          "name": "Лаборатория",
-          "description": "Исследовательская лаборатория: нужна для глобальных исследований — зенитные снаряды, ракеты, аэродром и авиация."
-        },
-        "uk": {
-          "name": "Лабораторія",
-          "description": "Дослідницька лабораторія: потрібна для глобальних досліджень — зенітні снаряди, ракети, аеродром і авіація."
-        }
-      }
-    },
-    {
-      "id": "airfield",
-      "name": "Airfield",
-      "kind": "airfield",
-      "locked": true,
-      "cost": 500,
-      "armorClass": "structure",
-      "detectionRange": 0,
-      "weapons": [],
-      "hp": 1200,
-      "w": 3,
-      "h": 2,
-      "storage": 300,
-      "rearmRate": 15,
-      "description": "Launches your aircraft and stores ammo and fuel for them: planes return here to rearm and refuel. Unlocked by research; a prime target for enemy bombers.",
-      "loc": {
-        "ru": {
-          "name": "Аэродром",
-          "description": "Отсюда взлетает ваша авиация; хранит для неё боеприпасы и топливо — самолёты возвращаются сюда перевооружиться и заправиться. Открывается исследованием; главная цель вражеских бомбардировщиков."
-        },
-        "uk": {
-          "name": "Аеродром",
-          "description": "Звідси злітає ваша авіація; зберігає для неї боєприпаси й пальне — літаки повертаються сюди переозброїтися й заправитися. Відкривається дослідженням; головна ціль ворожих бомбардувальників."
         }
       }
     },
@@ -907,6 +926,32 @@
         "uk": {
           "name": "Снарядний цех",
           "description": "Невеликий завод снарядів, зенітних і ракет з однією вантажівкою. Дешева друга лінія важких боєприпасів."
+        }
+      }
+    },
+    {
+      "id": "airfield",
+      "name": "Airfield",
+      "kind": "airfield",
+      "locked": true,
+      "cost": 500,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "hp": 1500,
+      "w": 3,
+      "h": 2,
+      "storage": 300,
+      "rearmRate": 15,
+      "description": "Launches your aircraft and stores ammo and fuel for them: planes return here to rearm and refuel. Unlocked by research; a prime target for enemy bombers.",
+      "loc": {
+        "ru": {
+          "name": "Аэродром",
+          "description": "Отсюда взлетает ваша авиация; хранит для неё боеприпасы и топливо — самолёты возвращаются сюда перевооружиться и заправиться. Открывается исследованием; главная цель вражеских бомбардировщиков."
+        },
+        "uk": {
+          "name": "Аеродром",
+          "description": "Звідси злітає ваша авіація; зберігає для неї боєприпаси й пальне — літаки повертаються сюди переозброїтися й заправитися. Відкривається дослідженням; головна ціль ворожих бомбардувальників."
         }
       }
     }
@@ -944,43 +989,6 @@
       "requires": []
     },
     {
-      "id": "up_radar",
-      "name": "Radar",
-      "scope": "local",
-      "cost": 150,
-      "researchTime": 20,
-      "appliesTo": {
-        "kind": "tower",
-        "ids": []
-      },
-      "effects": [
-        {
-          "type": "stat",
-          "stat": "detectionRange",
-          "op": "add",
-          "value": 2
-        },
-        {
-          "type": "stat",
-          "stat": "detectionAccuracy",
-          "op": "add",
-          "value": 0.3
-        }
-      ],
-      "description": "+2 detection range and +0.3 detection accuracy: reveals stealth units.",
-      "loc": {
-        "ru": {
-          "name": "Радар",
-          "description": "+2 к дальности обнаружения и +0,3 к точности обнаружения: выявляет стелс-юниты."
-        },
-        "uk": {
-          "name": "Радар",
-          "description": "+2 до дальності виявлення і +0,3 до точності виявлення: виявляє стелс-юніти."
-        }
-      },
-      "requires": []
-    },
-    {
       "id": "up_ammo_rack",
       "name": "Ammo Rack",
       "scope": "local",
@@ -1010,101 +1018,6 @@
         }
       },
       "requires": []
-    },
-    {
-      "id": "research_aa_shells",
-      "name": "AA Shells",
-      "scope": "global",
-      "cost": 300,
-      "researchTime": 30,
-      "appliesTo": {
-        "kind": "tower",
-        "ids": [
-          "cannon_tower"
-        ]
-      },
-      "effects": [
-        {
-          "type": "addTargetLayer",
-          "layer": "air"
-        }
-      ],
-      "description": "Cannon towers can also fire at aircraft.",
-      "loc": {
-        "ru": {
-          "name": "Зенитные снаряды",
-          "description": "Пушечные башни могут стрелять и по авиации."
-        },
-        "uk": {
-          "name": "Зенітні снаряди",
-          "description": "Гарматні вежі можуть стріляти й по авіації."
-        }
-      },
-      "requires": []
-    },
-    {
-      "id": "research_airfield",
-      "name": "Airfield",
-      "scope": "global",
-      "cost": 400,
-      "researchTime": 40,
-      "requires": [],
-      "appliesTo": {
-        "kind": "any",
-        "ids": []
-      },
-      "effects": [
-        {
-          "type": "unlock",
-          "defId": "airfield"
-        }
-      ],
-      "description": "Unlocks the Airfield: rearms and refuels aircraft, stores supplies.",
-      "loc": {
-        "ru": {
-          "name": "Аэродром",
-          "description": "Открывает Аэродром: перевооружает и заправляет авиацию, хранит припасы."
-        },
-        "uk": {
-          "name": "Аеродром",
-          "description": "Відкриває Аеродром: переозброює і заправляє авіацію, зберігає припаси."
-        }
-      }
-    },
-    {
-      "id": "research_aviation",
-      "name": "Combat Aviation",
-      "scope": "global",
-      "cost": 900,
-      "researchTime": 60,
-      "requires": [
-        "research_airfield"
-      ],
-      "appliesTo": {
-        "kind": "any",
-        "ids": []
-      },
-      "effects": [
-        {
-          "type": "unlock",
-          "defId": "attack_plane"
-        },
-        {
-          "type": "unlock",
-          "defId": "bomber"
-        }
-      ],
-      "description": "Unlocks attack planes, bombers and stealth drones (launched from an airfield).",
-      "loc": {
-        "ru": {
-          "name": "Боевая авиация",
-          "description": "Открывает штурмовики, бомбардировщики и стелс-дроны (взлетают с аэродрома)."
-        },
-        "uk": {
-          "name": "Бойова авіація",
-          "description": "Відкриває штурмовики, бомбардувальники та стелс-дрони (злітають з аеродрому)."
-        }
-      }
     }
   ],
   "terrainTypes": [
@@ -1209,32 +1122,50 @@
       "isRoad": false,
       "buildable": false,
       "color": "#2d5f8a"
+    },
+    {
+      "id": "ore",
+      "char": "$",
+      "name": "Ore Deposit",
+      "loc": {
+        "ru": {
+          "name": "Месторождение руды"
+        },
+        "uk": {
+          "name": "Родовище руди"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "resource": true,
+      "color": "#c9a227"
     }
   ],
   "map": {
     "width": 40,
     "height": 20,
     "rows": [
-      "........................................",
-      ".................###....................",
-      ".................###....................",
-      ".................###......==============",
-      "......=======.............=.............",
-      "......=...................=.............",
-      "......=...................=.............",
-      "......=...................=.............",
-      "......=...................=.............",
-      "..======================================",
-      "...................................=....",
-      "...................................=....",
-      "...................................=....",
-      ".............fff...................=....",
-      "............fffff......fff..............",
-      "............fffff.....fffff.............",
-      "............fffff.....fffff.............",
-      ".............fff......fffff.............",
-      ".......................fff..............",
-      "........................................"
+      "...........................~~...........",
+      ".................###.......~~...........",
+      ".................###.......~~...........",
+      ".................###......==bb==========",
+      "......=======.............=.~~..........",
+      "......=...................=.~~..........",
+      "......=...................=.~~..........",
+      "......=...................=.~~..........",
+      "......=...................=.~~..........",
+      "..==========================bb==========",
+      "......................=.....~~.....=....",
+      "......................=....~~......=....",
+      "......................=....~~......=....",
+      "......................=====bb==....=....",
+      ".............fff...........~~.=.........",
+      "............fffff.........~~..=.........",
+      "............fffff.........~~..==========",
+      "............fffff.........~~....fff.....",
+      ".............fff..........~~....fff.....",
+      "..........................~~............"
     ],
     "spawns": [
       {
@@ -1254,6 +1185,12 @@
         "side": "enemy",
         "x": 39.5,
         "y": 3.5
+      },
+      {
+        "id": "e_south",
+        "side": "enemy",
+        "x": 39.5,
+        "y": 16.5
       },
       {
         "id": "e_air",
@@ -1288,16 +1225,28 @@
         "y": 10
       },
       {
-        "defId": "airfield",
+        "defId": "cannon_tower",
+        "side": "player",
+        "x": 19,
+        "y": 10
+      },
+      {
+        "defId": "refinery",
         "side": "enemy",
-        "x": 36,
-        "y": 14
+        "x": 37,
+        "y": 1
       },
       {
         "defId": "munitions_plant",
         "side": "enemy",
         "x": 32,
         "y": 11
+      },
+      {
+        "defId": "airfield",
+        "side": "enemy",
+        "x": 36,
+        "y": 14
       },
       {
         "defId": "mg_nest",
@@ -1312,7 +1261,7 @@
         "rect": {
           "x": 0,
           "y": 0,
-          "w": 20,
+          "w": 21,
           "h": 20
         }
       },
@@ -1336,39 +1285,33 @@
           "unitId": "infantry",
           "count": 10,
           "interval": 1
+        },
+        {
+          "unitId": "apc",
+          "count": 1,
+          "interval": 2
         }
       ]
     },
     {
       "at": 60,
-      "spawnId": "e_north",
+      "spawnId": "e_south",
       "groups": [
         {
-          "unitId": "apc",
+          "unitId": "buggy",
           "count": 2,
           "interval": 2
         },
         {
-          "unitId": "infantry",
-          "count": 8,
-          "interval": 1
+          "unitId": "apc",
+          "count": 2,
+          "interval": 2
         }
       ]
     },
     {
       "at": 100,
-      "spawnId": "e_air",
-      "groups": [
-        {
-          "unitId": "attack_plane",
-          "count": 2,
-          "interval": 3
-        }
-      ]
-    },
-    {
-      "at": 140,
-      "spawnId": "e_main",
+      "spawnId": "e_north",
       "groups": [
         {
           "unitId": "tank",
@@ -1377,20 +1320,15 @@
         },
         {
           "unitId": "infantry",
-          "count": 12,
+          "count": 8,
           "interval": 0.8
         }
       ]
     },
     {
-      "at": 185,
+      "at": 145,
       "spawnId": "e_air",
       "groups": [
-        {
-          "unitId": "bomber",
-          "count": 1,
-          "interval": 1
-        },
         {
           "unitId": "attack_plane",
           "count": 2,
@@ -1399,7 +1337,39 @@
       ]
     },
     {
-      "at": 230,
+      "at": 150,
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "apc",
+          "count": 3,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 12,
+          "interval": 0.7
+        }
+      ]
+    },
+    {
+      "at": 200,
+      "spawnId": "e_south",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 2,
+          "interval": 3
+        },
+        {
+          "unitId": "buggy",
+          "count": 3,
+          "interval": 1.5
+        }
+      ]
+    },
+    {
+      "at": 250,
       "spawnId": "e_north",
       "groups": [
         {
@@ -1414,24 +1384,8 @@
         },
         {
           "unitId": "infantry",
-          "count": 10,
-          "interval": 0.8
-        }
-      ]
-    },
-    {
-      "at": 270,
-      "spawnId": "e_air",
-      "groups": [
-        {
-          "unitId": "bomber",
-          "count": 2,
-          "interval": 3
-        },
-        {
-          "unitId": "attack_plane",
-          "count": 2,
-          "interval": 3
+          "count": 14,
+          "interval": 0.6
         }
       ]
     }

@@ -66,6 +66,18 @@ describe('arcade levels', () => {
         expect(missing).toEqual([]);
       });
 
+      it('offers buildings that need deposits only where the player has free deposit tiles', () => {
+        const w = r.world!;
+        if (!w.buildings.some((b) => b.needsResource)) return;
+        const ore = new Set(w.terrainTypes.filter((t) => t.resource).map((t) => t.char));
+        const zones = w.map.buildZones.filter((z) => z.side === 'player').map((z) => z.rect);
+        let n = 0;
+        w.map.rows.forEach((row, y) => [...row].forEach((c, x) => {
+          if (ore.has(c) && zones.some((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h)) n++;
+        }));
+        expect(n).toBeGreaterThanOrEqual(2);
+      });
+
       it('is a short wave level with briefing and translations', () => {
         const w = r.world!;
         expect(w.rules.winOnWavesCleared).toBe(true);

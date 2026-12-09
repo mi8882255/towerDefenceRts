@@ -54,6 +54,59 @@ describe('default world', () => {
     expect(Math.max(...inf.weapons.map((id) => w.weapons.find((x) => x.id === id)!.range))).toBeLessThanOrEqual(3.5);
   });
 
+  // Phase 9c (ARCHITECTURE.md "9c контент — решения").
+  const tower = (id: string) => w.towers.find((t) => t.id === id)!;
+  const inZone = (side: string, x: number, y: number) =>
+    w.map.buildZones.some((z) => z.side === side && x >= z.rect.x && x < z.rect.x + z.rect.w && y >= z.rect.y && y < z.rect.y + z.rect.h);
+
+  it('ore deposits in both halves (and shared ones); an extractor that needs them; the player starts with one', () => {
+    const ore = w.terrainTypes.filter((t) => t.resource).map((t) => t.char);
+    expect(ore.length).toBeGreaterThan(0);
+    const tiles: [number, number][] = [];
+    w.map.rows.forEach((r, y) => [...r].forEach((c, x) => { if (ore.includes(c)) tiles.push([x, y]); }));
+    for (const side of ['player', 'enemy']) expect(tiles.filter(([x, y]) => inZone(side, x, y)).length, side).toBeGreaterThanOrEqual(6);
+    expect(tiles.some(([x, y]) => inZone('player', x, y) && inZone('enemy', x, y))).toBe(true); // contested
+    const ex = w.buildings.filter((b) => b.kind === 'extractor');
+    expect(ex.length).toBeGreaterThan(0);
+    for (const b of ex) { expect(b.needsResource).toBe(true); expect(b.income).toBeGreaterThan(0); }
+    expect(w.map.structures.some((s) => s.side === 'player' && ex.some((b) => b.id === s.defId))).toBe(true);
+  });
+
+  it('a gentle start: more money, free towers, small first waves, no raiders in the first two minutes', () => {
+    expect(w.rules.startMoney.player).toBeGreaterThanOrEqual(700);
+    expect(w.map.structures.filter((s) => s.side === 'player' && w.towers.some((t) => t.id === s.defId)).length).toBeGreaterThanOrEqual(3);
+    const first = [...w.waves].sort((a, b) => a.at - b.at)[0];
+    expect(first.at).toBeGreaterThanOrEqual(20);
+    expect(first.groups.reduce((a, g) => a + g.count, 0)).toBeLessThanOrEqual(6);
+    for (const wv of w.waves) if (wv.at < 120) for (const g of wv.groups) expect(unit(g.unitId).behavior, `wave at ${wv.at}`).not.toBe('raider');
+  });
+
+  it('infantry is much slower than vehicles; tanks burn fuel when firing and run dry in a long fight', () => {
+    for (const id of ['apc', 'tank', 'buggy']) expect(unit('infantry').speed, id).toBeLessThanOrEqual(0.6 * unit(id).speed);
+    expect(unit('tank').fuelPerShot).toBeGreaterThan(0);
+    expect(unit('tank').fuel).toBeLessThanOrEqual(100);
+  });
+
+  it('towers hold several times a mobile unit\'s ammo, start low and stockpile; repair is cheap enough', () => {
+    for (const [t, u] of [['mg_nest', 'buggy'], ['cannon_tower', 'tank'], ['missile_tower', 'attack_plane']]) {
+      expect(tower(t).ammoCapacity, t).toBeGreaterThanOrEqual(3 * unit(u).ammoCapacity);
+    }
+    expect(w.rules.startAmmo.builtStructures).toBeLessThanOrEqual(0.35);
+    expect(w.rules.logistics.topUpStructures).toBe(true);
+    expect(w.rules.repair.enabled).toBe(true);
+    for (const t of w.towers) expect(t.hp * w.rules.repair.costPerHp, t.id).toBeLessThan(0.5 * t.cost);
+  });
+
+  it('ground combat units can dig in on order; camouflage is a lab research for them', () => {
+    for (const id of ['infantry', 'apc', 'tank']) expect(unit(id).abilities, id).toContain('entrench');
+    for (const u of w.units) if (u.behavior === 'supply' || u.movement === 'air') expect(u.abilities, u.id).toEqual([]);
+    const camo = w.upgrades.filter((u) => u.effects.some((f) => f.type === 'grantAbility' && f.ability === 'camouflage'));
+    expect(camo.length).toBe(1);
+    expect(camo[0].scope).toBe('global');
+    expect(camo[0].appliesTo).toEqual({ kind: 'unit', ids: ['infantry', 'apc', 'tank'] });
+    expect(w.buildings.some((b) => b.kind === 'lab')).toBe(true);
+  });
+
   it('fuel is on: a factory makes it, vehicles and aircraft burn it', () => {
     expect(w.rules.fuel.enabled).toBe(true);
     const ft = w.rules.fuel.ammoType!;

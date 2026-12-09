@@ -7,20 +7,23 @@ import type { Entity, EntityKind, SimContext } from '../core/types';
 import { canPlace } from '../core/grid';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
 import {
-  effectiveStealth, entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
+  effectiveStealth, entityAbilities, entityStat, entityWeapons, getDef, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
 import type {
-  AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiStructure,
+  AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiSquad, AiStructure,
   AiTowerInfo, AiUnitInfo, AiView, Dps,
 } from './types';
 
 /** A tower must be this close (tiles, centre to road tile centre) to a road for trucks to resupply it. */
 const ROAD_REACH = 2.5;
-const MAX_TOWER_SPOTS = 8;
-const MAX_BASE_SPOTS = 3;
-const MAX_BUILDING_SPOTS = 3;
+const MAX_TOWER_SPOTS = 5;
+const MAX_BASE_SPOTS = 2;
+const MAX_BUILDING_SPOTS = 2;
 const MAX_STRUCTURES = 24;
 const MAX_GROUPS = 6;
+const MAX_SQUADS = 3;
+const MAX_SQUAD_IDS = 6;
+const MAX_RESOURCE_SPOTS = 2;
 const GROUP_RADIUS = 4;
 
 export const opponentOf = (side: Side): Side => (side === 'player' ? 'enemy' : 'player');
@@ -75,7 +78,11 @@ export function entityDps(ctx: SimContext, e: Entity, layers: Map<string, Set<La
       if (v > 0) dps[ac] = (dps[ac] ?? 0) + v;
     }
   }
-  for (const k of Object.keys(dps)) dps[k] = dps[k] >= 10 ? r0(dps[k]) : r1(dps[k]);
+  // (negligible damage, under 0.5/s, is left out to keep the view small)
+  for (const k of Object.keys(dps)) {
+    if (dps[k] < 0.5) delete dps[k];
+    else dps[k] = dps[k] >= 10 ? r0(dps[k]) : r1(dps[k]);
+  }
   return { dps, range: r1(range) };
 }
 
@@ -89,6 +96,7 @@ function upgradeSummary(sim: AiSimRef, id: string): string {
       case 'addTargetLayer': return `+target ${f.layer}`;
       case 'addAmmoType': return `+ammo ${f.ammoTypeId}`;
       case 'unlock': return `unlock ${f.defId}`;
+      case 'grantAbility': return `+order ${f.ability}`;
     }
   }).join(', ');
   if (up.effects.every((f) => f.type === 'unlock')) return fx;
@@ -178,12 +186,25 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   // ---- my structures
   const structures: AiStructure[] = [];
   const myUnits: Record<string, number> = {};
+  const squadCl: { sx: number; sy: number; n: number; ids: number[]; types: Record<string, number>; dug: number }[] = [];
+  let buildingIncome = 0;
   for (const e of mineAll) {
     if (e.kind === 'unit') {
       const u = defs.units.get(e.defId);
-      if (u && u.behavior !== 'supply' && u.behavior !== 'engineer') countInto(myUnits, e.defId);
+      if (u && u.behavior !== 'supply' && u.behavior !== 'engineer') {
+        countInto(myUnits, e.defId);
+        if (e.layer === 'ground') {
+          let c = squadCl.find((c) => Math.hypot(c.sx / c.n - e.x, c.sy / c.n - e.y) <= GROUP_RADIUS);
+          if (!c) { c = { sx: 0, sy: 0, n: 0, ids: [], types: {}, dug: 0 }; squadCl.push(c); }
+          c.sx += e.x; c.sy += e.y; c.n++;
+          c.ids.push(e.id);
+          countInto(c.types, e.defId);
+          if (e.state === 'entrenched') c.dug++;
+        }
+      }
       continue;
     }
+    if (e.buildRemaining <= 0) buildingIncome += defs.buildings.get(e.defId)?.income ?? 0;
     const def = getDef(ctx, e);
     const maxHp = entityStat(ctx, e, 'hp');
     const s: AiStructure = { id: e.id, def: e.defId, x: r0(e.x - 0.5), y: r0(e.y - 0.5), hp: r0((100 * e.hp) / Math.max(1, maxHp)) };
@@ -204,9 +225,10 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   }
   // when trimming keep buildings (HQ, factories, launch buildings: the AI acts on them), then attacked / damaged towers
   const isBuilding = (s: AiStructure) => Number(defs.buildings.has(s.def));
-  structures.sort((a, b) => isBuilding(b) - isBuilding(a) || Number(!!b.attacked) - Number(!!a.attacked) || a.hp - b.hp || a.id - b.id);
+  structures.sort((a, b) => isBuilding(b) - isBuilding(a) || Number(!!b.attacked) - Number(!!a.attacked) || (a.hp ?? 100) - (b.hp ?? 100) || a.id - b.id);
   structures.length = Math.min(structures.length, MAX_STRUCTURES);
   structures.sort((a, b) => a.id - b.id);
+  for (const s of structures) if (s.hp === 100) delete s.hp; // undamaged: left out (keeps the view small)
 
   // ---- visible opponent units
   const observers = mineAll.filter((e) => e.buildRemaining <= 0).map((e) => ({
@@ -260,6 +282,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const buildings: AiBuildingInfo[] = world.buildings.filter((b) => b.kind !== 'hq' && isUnlocked(ctx, side, b.id)).map((b) => {
     const info: AiBuildingInfo = { id: b.id, cost: b.cost, kind: b.kind, w: b.w, h: b.h };
     if (b.kind === 'factory') info.produces = [...b.produces];
+    if (b.income > 0) info.income = b.income;
+    if (b.needsResource) info.res = true;
     return info;
   });
   const fuelType = world.rules.fuel.enabled ? world.rules.fuel.ammoType : undefined;
@@ -273,10 +297,13 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const units: AiUnitInfo[] = world.units
     .filter((u) => u.behavior !== 'supply' && u.behavior !== 'engineer' && isUnlocked(ctx, side, u.id))
     .map((u) => {
+      const p = probe(side, 'unit', u.id);
       const info: AiUnitInfo = {
         id: u.id, cost: u.cost, hp: u.hp, move: u.movement, role: u.behavior, armor: u.armorClass,
-        dps: entityDps(ctx, probe(side, 'unit', u.id), layers).dps,
+        dps: entityDps(ctx, p, layers).dps,
       };
+      const ab = entityAbilities(ctx, p);
+      if (ab.length) info.ab = [...ab];
       if (fuelType && u.fuel > 0) info.fuel = u.fuel;
       if (u.requiresBuilding) info.needs = u.requiresBuilding;
       return info;
@@ -366,7 +393,14 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     const r = nearestRoadTile(grid, defs, { x: cx, y: cy });
     return r ? Math.hypot(r.x - cx, r.y - cy) : Infinity;
   };
-  const free1 = zoneTiles.filter((t) => canPlace(grid, defs, world, side, t.x, t.y, 1, 1) && roadDist(t.x + 0.5, t.y + 0.5) <= ROAD_REACH);
+  const isRes = (x: number, y: number) => !!defs.terrainTypes[grid.terrain[y * W + x]]?.resource;
+  const coversRes = (x: number, y: number, w: number, h: number) => {
+    for (let ty = y; ty < y + h; ty++) for (let tx = x; tx < x + w; tx++) if (isRes(tx, ty)) return true;
+    return false;
+  };
+  // (deposit tiles are kept free for the buildings that need them)
+  const free1 = zoneTiles.filter((t) => canPlace(grid, defs, world, side, t.x, t.y, 1, 1) && !isRes(t.x, t.y) &&
+    roadDist(t.x + 0.5, t.y + 0.5) <= ROAD_REACH);
   const ranges = towers.map((t) => t.range).filter((r) => r > 0).sort((a, b) => a - b);
   const R = ranges.length ? ranges[Math.floor(ranges.length / 2)] : 5;
   const heat = routeHeat(sim, side, hq);
@@ -389,12 +423,12 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const towerSpots = spread(scored.filter((s) => s.s > 0).sort((a, b) => b.s - a.s || a.d - b.d), MAX_TOWER_SPOTS, 2);
   const baseSpots = hq ? spread([...scored].sort((a, b) => a.d - b.d || b.s - a.s).filter((s) => s.d >= 2.5), MAX_BASE_SPOTS, 2) : [];
 
-  const sizes = new Map<string, { w: number; h: number }>();
-  for (const b of buildings) sizes.set(`${b.w}x${b.h}`, { w: b.w, h: b.h });
-  const building = [...sizes.values()].map(({ w, h }) => {
+  const sizes = new Map<string, { w: number; h: number; id: string }>();
+  for (const b of buildings) if (!b.res) sizes.set(`${b.w}x${b.h}`, { w: b.w, h: b.h, id: b.id });
+  const building = [...sizes.values()].map(({ w, h, id }) => {
     const cands: { x: number; y: number; d: number }[] = [];
     for (const t of zoneTiles) {
-      if (!canPlace(grid, defs, world, side, t.x, t.y, w, h)) continue;
+      if (!canPlace(grid, defs, world, side, t.x, t.y, w, h, id) || coversRes(t.x, t.y, w, h)) continue;
       const cx = t.x + w / 2, cy = t.y + h / 2;
       if (roadDist(cx, cy) > ROAD_REACH + Math.max(w, h) / 2) continue;
       cands.push({ x: t.x, y: t.y, d: distHq(cx, cy) });
@@ -403,18 +437,39 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     const at = spread(cands, MAX_BUILDING_SPOTS, Math.max(w, h) + 1).map((c): [number, number] => [c.x, c.y]);
     return { w, h, at };
   });
+  // over resource deposits (needsResource buildings: canPlace with the def id checks the deposit)
+  const resource = buildings.filter((b) => b.res).map((b) => {
+    const cands: { x: number; y: number; d: number; c: number }[] = [];
+    for (const t of zoneTiles) {
+      if (!canPlace(grid, defs, world, side, t.x, t.y, b.w, b.h, b.id)) continue;
+      let c = 0;
+      for (let ty = t.y; ty < t.y + b.h; ty++) for (let tx = t.x; tx < t.x + b.w; tx++) if (isRes(tx, ty)) c++;
+      cands.push({ x: t.x, y: t.y, d: distHq(t.x + b.w / 2, t.y + b.h / 2), c });
+    }
+    // nearest first; a footprint covering more deposit tiles wins close calls (wastes fewer of them)
+    cands.sort((p, q) => p.d - 3 * p.c - (q.d - 3 * q.c) || p.y - q.y || p.x - q.x);
+    const at = spread(cands, MAX_RESOURCE_SPOTS, Math.max(b.w, b.h)).map((c): [number, number] => [c.x, c.y]);
+    return { def: b.id, at };
+  }).filter((r) => r.at.length);
+
+  squadCl.sort((a, b) => b.n - a.n);
+  const squads: AiSquad[] = squadCl.slice(0, MAX_SQUADS).map((c) => {
+    const s: AiSquad = { x: r0(c.sx / c.n), y: r0(c.sy / c.n), ids: c.ids.slice(0, MAX_SQUAD_IDS), types: c.types };
+    if (c.dug) s.dug = c.dug;
+    return s;
+  });
 
   return {
     side,
     time: r0(state.time),
     money: r0(me.money),
-    income: world.rules.income[side],
+    income: r1(world.rules.income[side] + buildingIncome),
     hq: hq ? { x: r1(hq.x), y: r1(hq.y) } : null,
     enemyHq: enemyHq ? { x: r1(enemyHq.x), y: r1(enemyHq.y) } : null,
     airArmor,
-    mine: { structures, units: myUnits },
+    mine: { structures, units: myUnits, squads },
     enemy: { units: eUnits, byArmor, air, groups, towers: eTowers, antiAir },
-    spots: { tower: towerSpots, base: baseSpots, building },
+    spots: { tower: towerSpots, base: baseSpots, building, resource },
     towers, buildings, units, research,
     researching: me.researching.map((r) => r.upgradeId),
     needsLab, hasLab, localUpgrades, ammoNeed,

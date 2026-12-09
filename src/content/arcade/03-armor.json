@@ -4,17 +4,17 @@
     "name": "3. Armor",
     "author": "tdrts",
     "description": "Cannons, AP and HE shells against armor.",
-    "briefing": "APCs and tanks shrug off machine guns. Cannon Towers fire shells: AP (armor-piercing) cracks tanks, HE (high explosive) shreds infantry and light vehicles. Select the factory to choose what it produces — it makes one ammo type at a time. Tanks dig in at the first structure they meet. Hint: build a Cannon Tower before the first APC arrives, switch the factory to AP shells when tanks show up, and keep MG nests for the infantry.",
+    "briefing": "APCs and tanks shrug off machine guns. Cannon Towers fire shells: AP (armor-piercing) cracks tanks, HE (high explosive) shreds infantry and light vehicles. The factory makes whatever your towers are short of on its own; select it to pin one type if you want. Tanks dig in at the first structure they meet. Hint: build a Cannon Tower before the first APC arrives, add a second one when tanks show up, and keep MG nests for the infantry.",
     "loc": {
       "ru": {
         "name": "3. Броня",
         "description": "Пушки, бронебойные и фугасные снаряды против брони.",
-        "briefing": "БТР и танкам пулемёты почти не страшны. Пушечные башни стреляют снарядами: бронебойные пробивают танки, фугасные выкашивают пехоту и лёгкую технику. Выберите завод, чтобы указать, что он производит, — он делает один тип боеприпасов за раз. Танки окапываются у первого встреченного строения. Подсказка: поставьте пушечную башню до первого БТР, переключите завод на бронебойные, когда появятся танки, а пехоту оставьте пулемётам."
+        "briefing": "БТР и танкам пулемёты почти не страшны. Пушечные башни стреляют снарядами: бронебойные пробивают танки, фугасные выкашивают пехоту и лёгкую технику. Завод сам выпускает то, чего не хватает башням; выберите его, чтобы при желании закрепить один тип. Танки окапываются у первого встреченного строения. Подсказка: поставьте пушечную башню до первого БТР, добавьте вторую, когда появятся танки, а пехоту оставьте пулемётам."
       },
       "uk": {
         "name": "3. Броня",
         "description": "Гармати, бронебійні й фугасні снаряди проти броні.",
-        "briefing": "БТР і танкам кулемети майже не страшні. Гарматні вежі стріляють снарядами: бронебійні пробивають танки, фугасні викошують піхоту й легку техніку. Виберіть завод, щоб указати, що він виробляє, — він робить один тип боєприпасів за раз. Танки окопуються біля першої зустрінутої споруди. Підказка: поставте гарматну вежу до першого БТР, перемкніть завод на бронебійні, коли з'являться танки, а піхоту залиште кулеметам."
+        "briefing": "БТР і танкам кулемети майже не страшні. Гарматні вежі стріляють снарядами: бронебійні пробивають танки, фугасні викошують піхоту й легку техніку. Завод сам випускає те, чого бракує вежам; виберіть його, щоб за бажання закріпити один тип. Танки окопуються біля першої зустрінутої споруди. Підказка: поставте гарматну вежу до першого БТР, додайте другу, коли з'являться танки, а піхоту залиште кулеметам."
       }
     }
   },
@@ -40,6 +40,17 @@
     },
     "squads": {
       "enabled": false
+    },
+    "startAmmo": {
+      "builtStructures": 0.3,
+      "placedStructures": 0.6,
+      "units": 1
+    },
+    "repair": {
+      "enabled": true,
+      "delay": 6,
+      "rate": 0.02,
+      "costPerHp": 0.06
     },
     "startMoney": {
       "player": 450,
@@ -314,8 +325,8 @@
     {
       "id": "mg_nest",
       "name": "MG Nest",
-      "cost": 100,
-      "hp": 650,
+      "cost": 90,
+      "hp": 700,
       "armorClass": "structure",
       "turnRate": 180,
       "detectionRange": 4.5,
@@ -323,7 +334,7 @@
       "weapons": [
         "mg"
       ],
-      "ammoCapacity": 300,
+      "ammoCapacity": 600,
       "buildTime": 3,
       "upgrades": [],
       "color": "#6b8e23",
@@ -342,8 +353,8 @@
     {
       "id": "cannon_tower",
       "name": "Cannon Tower",
-      "cost": 260,
-      "hp": 1200,
+      "cost": 240,
+      "hp": 1300,
       "armorClass": "structure",
       "turnRate": 45,
       "detectionRange": 8,
@@ -351,7 +362,7 @@
       "weapons": [
         "cannon_heavy"
       ],
-      "ammoCapacity": 30,
+      "ammoCapacity": 120,
       "buildTime": 6,
       "upgrades": [],
       "color": "#556b2f",
@@ -383,24 +394,27 @@
       ],
       "infiniteAmmo": true,
       "movement": "road",
-      "speed": 0.8,
+      "speed": 0.5,
       "behavior": "assault",
       "bounty": 8,
       "radius": 0.25,
       "color": "#d2b48c",
       "retreatAmmo": null,
       "retreatHp": null,
-      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down.",
+      "description": "Cheap riflemen that never run out of ammo, but have short range and little health. Good as a screen and against infantry; machine guns and HE shells mow them down. Can dig in on order (entrench / ambush).",
       "loc": {
         "ru": {
           "name": "Пехота",
-          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками."
+          "description": "Дешёвые стрелки с бесконечными патронами, но малой дальностью и малым запасом здоровья. Хороши как прикрытие и против пехоты; пулемёты и фугасы косят их пачками. По приказу окапывается (окоп / засада)."
         },
         "uk": {
           "name": "Піхота",
-          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками."
+          "description": "Дешеві стрільці з нескінченними набоями, але малою дальністю й малим запасом здоров'я. Добрі як прикриття і проти піхоти; кулемети й фугаси косять їх пачками. За наказом окопується (окоп / засідка)."
         }
-      }
+      },
+      "abilities": [
+        "entrench"
+      ]
     },
     {
       "id": "apc",
@@ -416,26 +430,30 @@
       ],
       "ammoCapacity": 80,
       "movement": "road",
-      "speed": 1.4,
+      "speed": 1.3,
       "behavior": "assault",
       "bounty": 25,
       "radius": 0.4,
       "color": "#9aa79a",
-      "fuel": 120,
+      "fuel": 90,
       "fuelUse": 1,
       "retreatAmmo": 0,
       "retreatFuel": 0.2,
-      "description": "Fast armored carrier with an autocannon, good against infantry and light vehicles. Needs shells and fuel; AP shells and tanks beat it.",
+      "description": "Fast armored carrier with an autocannon, good against infantry and light vehicles. Needs shells and fuel; AP shells and tanks beat it. Can dig in on order (entrench / ambush).",
       "loc": {
         "ru": {
           "name": "БТР",
-          "description": "Быстрый бронетранспортёр с автопушкой, хорош против пехоты и лёгкой техники. Нужны снаряды и топливо; уязвим к бронебойным снарядам и танкам."
+          "description": "Быстрый бронетранспортёр с автопушкой, хорош против пехоты и лёгкой техники. Нужны снаряды и топливо; уязвим к бронебойным снарядам и танкам. По приказу окапывается (окоп / засада)."
         },
         "uk": {
           "name": "БТР",
-          "description": "Швидкий бронетранспортер з автогарматою, добрий проти піхоти й легкої техніки. Потрібні снаряди й пальне; вразливий до бронебійних снарядів і танків."
+          "description": "Швидкий бронетранспортер з автогарматою, добрий проти піхоти й легкої техніки. Потрібні снаряди й пальне; вразливий до бронебійних снарядів і танків. За наказом окопується (окоп / засідка)."
         }
-      }
+      },
+      "fuelPerShot": 0.5,
+      "abilities": [
+        "entrench"
+      ]
     },
     {
       "id": "tank",
@@ -457,22 +475,26 @@
       "radius": 0.5,
       "color": "#4f5d4f",
       "entrenchedDamageTaken": 0.75,
-      "fuel": 150,
+      "fuel": 80,
       "fuelUse": 1,
       "retreatAmmo": 0.1,
       "retreatFuel": 0.2,
       "retreatHp": null,
-      "description": "Heavy armor that digs in at the first structure it meets and takes a long time to kill. Needs shells and fuel brought by trucks and drives back to rearm; counter with AP shells, missiles and bombers.",
+      "description": "Heavy armor that digs in at the first structure it meets and takes a long time to kill. Needs shells and fuel brought by trucks and drives back to rearm; counter with AP shells, missiles and bombers. Can dig in on order (entrench / ambush). Burns fuel when firing too: a long fight drains the tank.",
       "loc": {
         "ru": {
           "name": "Танк",
-          "description": "Тяжёлая броня: окапывается у первого встреченного строения, убивать его долго. Нужны снаряды и топливо от грузовиков, за боеприпасами отходит на базу; против него — бронебойные снаряды, ракеты и бомбардировщики."
+          "description": "Тяжёлая броня: окапывается у первого встреченного строения, убивать его долго. Нужны снаряды и топливо от грузовиков, за боеприпасами отходит на базу; против него — бронебойные снаряды, ракеты и бомбардировщики. По приказу окапывается (окоп / засада). Тратит топливо и на стрельбу: долгий бой осушает бак."
         },
         "uk": {
           "name": "Танк",
-          "description": "Важка броня: окопується біля першої зустрінутої споруди, знищувати його довго. Потрібні снаряди й пальне від вантажівок, по боєприпаси відходить на базу; проти нього — бронебійні снаряди, ракети й бомбардувальники."
+          "description": "Важка броня: окопується біля першої зустрінутої споруди, знищувати його довго. Потрібні снаряди й пальне від вантажівок, по боєприпаси відходить на базу; проти нього — бронебійні снаряди, ракети й бомбардувальники. За наказом окопується (окоп / засідка). Витрачає пальне й на стрільбу: довгий бій осушує бак."
         }
-      }
+      },
+      "fuelPerShot": 1,
+      "abilities": [
+        "entrench"
+      ]
     },
     {
       "id": "supply_truck",
@@ -553,15 +575,15 @@
       "truckCount": 2,
       "truckRebuildTime": 12,
       "rearmRate": 20,
-      "description": "Produces one ammo type at a time (rifle rounds, shells, flak, missiles) for money and runs supply trucks. Without it towers fire only what they have; protect it from raiders.",
+      "description": "Turns money into ammo (rifle rounds, shells, flak, missiles) and runs supply trucks. Automatic by default: makes whatever your towers and units are short of; you can pin one type. Without it towers fire only what they have; protect it from raiders.",
       "loc": {
         "ru": {
           "name": "Оружейный завод",
-          "description": "Производит по одному типу боеприпасов за раз (патроны, снаряды, зенитные, ракеты) за деньги и держит грузовики снабжения. Без него башни стреляют только тем, что есть; берегите от рейдеров."
+          "description": "Превращает деньги в боеприпасы (патроны, снаряды, зенитные, ракеты) и держит грузовики снабжения. По умолчанию автоматически делает то, чего не хватает башням и войскам; можно закрепить один тип. Без него башни стреляют только тем, что есть; берегите от рейдеров."
         },
         "uk": {
           "name": "Збройовий завод",
-          "description": "Виробляє по одному типу боєприпасів за раз (набої, снаряди, зенітні, ракети) за гроші й тримає вантажівки постачання. Без нього вежі стріляють лише тим, що є; бережіть від рейдерів."
+          "description": "Перетворює гроші на боєприпаси (набої, снаряди, зенітні, ракети) і тримає вантажівки постачання. Типово автоматично робить те, чого бракує вежам і військам; можна закріпити один тип. Без нього вежі стріляють лише тим, що є; бережіть від рейдерів."
         }
       }
     }
@@ -669,6 +691,24 @@
       "isRoad": false,
       "buildable": false,
       "color": "#2d5f8a"
+    },
+    {
+      "id": "ore",
+      "char": "$",
+      "name": "Ore Deposit",
+      "loc": {
+        "ru": {
+          "name": "Месторождение руды"
+        },
+        "uk": {
+          "name": "Родовище руди"
+        }
+      },
+      "groundCost": 1,
+      "isRoad": false,
+      "buildable": true,
+      "resource": true,
+      "color": "#c9a227"
     }
   ],
   "map": {

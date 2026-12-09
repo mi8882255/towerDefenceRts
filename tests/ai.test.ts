@@ -210,7 +210,7 @@ describe('launch buildings and fuel (AI)', () => {
     expect(rich.spawns.length).toBeGreaterThan(0);
   });
 
-  it('keeps the refinery making fuel (never off while units burn fuel), builds one if missing', () => {
+  it('keeps factories automatic (the refinery making fuel), builds a refinery if missing', () => {
     const sim = new Simulation(defaultWorld());
     const refinery = enemyOf(sim, 'refinery')[0];
     const v = buildAiView(sim, 'enemy');
@@ -222,9 +222,13 @@ describe('launch buildings and fuel (AI)', () => {
     rs.stock = 100; rs.producing = 'fuel';
     full.ammoNeed = {};
     expect(prodFor(ai.decide(full), refinery.id)).toEqual([]);
-    // switched off: back on
+    // automatic (null) makes fuel too: left alone
     rs.producing = null;
-    expect(prodFor(ai.decide(full), refinery.id)).toEqual([{ type: 'setProduction', side: 'enemy', entityId: refinery.id, ammoTypeId: 'fuel' }]);
+    expect(prodFor(ai.decide(full), refinery.id)).toEqual([]);
+    // a mixed factory pinned to one type goes back to automatic
+    const fac = full.mine.structures.find((s) => s.def === 'ammo_factory')!;
+    fac.producing = 'he_shells';
+    expect(prodFor(ai.decide(full), fac.id)).toEqual([{ type: 'setProduction', side: 'enemy', entityId: fac.id, ammoTypeId: null }]);
     // no refinery: builds one (the most specialised factory making fuel)
     const none = structuredClone(v);
     none.mine.structures = none.mine.structures.filter((s) => s.id !== refinery.id);
@@ -239,7 +243,9 @@ describe('launch buildings and fuel (AI)', () => {
     const refinery = enemyOf(sim, 'refinery')[0];
     const { rejected } = await play(sim, 300);
     expect(rejected).toEqual([]);
-    expect(sim.state.entities[refinery.id]?.producing).toBe('fuel');
+    expect([null, undefined, 'fuel']).toContain(sim.state.entities[refinery.id]?.producing); // automatic or fuel
+    const tanks = Object.values(sim.state.entities).filter((e) => e.side === 'enemy' && e.fuel !== undefined);
+    expect(tanks.filter((e) => e.fuel! > 0).length).toBeGreaterThanOrEqual(tanks.length / 2);
   });
 
   it('LLM validation launches units needing a building from an own finished one', () => {
@@ -261,6 +267,96 @@ describe('launch buildings and fuel (AI)', () => {
     r = validateAiCommands(raw, sim, 'enemy');
     expect(r.commands).toEqual([]);
     expect(r.dropped).toEqual(['spawnUnit: tank needs a finished barracks', 'spawnUnit: apc needs a finished barracks', 'spawnUnit: infantry needs a finished barracks']);
+  });
+});
+
+describe('deposits, extractors and unit orders (AI, phase 9c)', () => {
+  const isRes = (sim: Simulation, x: number, y: number) => !!sim.defs.terrainTypes[sim.grid.terrain[y * sim.grid.width + x]].resource;
+
+  it('the view offers extractor spots over deposits, keeps other spots off them, counts building income', () => {
+    const sim = new Simulation(defaultWorld());
+    for (const side of ['enemy', 'player'] as const) {
+      const v = buildAiView(sim, side);
+      const ex = v.buildings.find((b) => b.res)!;
+      expect(ex).toMatchObject({ kind: 'extractor', res: true });
+      expect(ex.income).toBeGreaterThan(0);
+      const spots = v.spots.resource.find((r) => r.def === ex.id)!;
+      expect(spots.at.length).toBeGreaterThan(0);
+      for (const [x, y] of spots.at) expect(canPlace(sim.grid, sim.defs, sim.world, side, x, y, ex.w, ex.h, ex.id)).toBe(true);
+      for (const t of [...v.spots.tower, ...v.spots.base]) expect(isRes(sim, t.x, t.y)).toBe(false);
+      for (const b of v.spots.building) for (const [x, y] of b.at) {
+        for (let ty = y; ty < y + b.h; ty++) for (let tx = x; tx < x + b.w; tx++) expect(isRes(sim, tx, ty)).toBe(false);
+      }
+      // passive income + standing income buildings (the player starts with an extractor)
+      const own = Object.values(sim.state.entities).filter((e) => e.side === side && e.kind === 'building')
+        .reduce((a, e) => a + (sim.defs.buildings.get(e.defId)?.income ?? 0), 0);
+      expect(v.income).toBeCloseTo(sim.world.rules.income[side] + own, 5);
+    }
+    expect(buildAiView(sim, 'player').income).toBeGreaterThan(sim.world.rules.income.player);
+  });
+
+  it('lists my ground units in squads (ids for orders) with their abilities', () => {
+    const sim = new Simulation(defaultWorld());
+    const barracks = Object.values(sim.state.entities).find((e) => e.side === 'enemy' && e.defId === 'barracks')!;
+    sim.state.sides.enemy.money = 1000;
+    for (let i = 0; i < 3; i++) sim.enqueue({ type: 'spawnUnit', side: 'enemy', unitId: i ? 'infantry' : 'tank', fromId: barracks.id });
+    sim.run(2);
+    const v = buildAiView(sim, 'enemy');
+    const ids = v.mine.squads.flatMap((q) => q.ids);
+    expect(ids).toHaveLength(3);
+    for (const id of ids) expect(sim.state.entities[id]).toMatchObject({ side: 'enemy', kind: 'unit' });
+    expect(v.units.find((u) => u.id === 'tank')!.ab).toContain('entrench');
+    expect(v.units.find((u) => u.id === 'buggy')!.ab).toBeUndefined();
+  });
+
+  it('the scripted AI builds extractors on its free deposits early, nothing rejected', async () => {
+    const sim = new Simulation(defaultWorld());
+    const runner = new AiRunner({ sim, mode: 'scripted', controller: new ScriptedAi({ random: () => 1 }), thinkInterval: 5 });
+    const rejected: string[] = [];
+    for (let i = 0; i < 90 * sim.world.rules.tickRate; i++) {
+      const ev = sim.step();
+      for (const e of ev) if (e.type === 'commandRejected' && e.command.side === 'enemy') rejected.push(`${e.command.type}: ${e.reason}`);
+      runner.onStep(ev);
+      while (runner.thinking) await Promise.resolve();
+    }
+    expect(rejected).toEqual([]);
+    const ex = Object.values(sim.state.entities).filter((e) => e.side === 'enemy' && sim.defs.buildings.get(e.defId)?.kind === 'extractor');
+    expect(ex.length).toBeGreaterThan(0);
+    for (const e of ex) {
+      let covers = false;
+      for (let y = e.tile!.y; y < e.tile!.y + e.tile!.h; y++) for (let x = e.tile!.x; x < e.tile!.x + e.tile!.w; x++) covers ||= isRes(sim, x, y);
+      expect(covers).toBe(true);
+    }
+  });
+
+  it('LLM validation: orderUnits keeps my combat units and well-formed orders only', () => {
+    const sim = new Simulation(defaultWorld());
+    const barracks = Object.values(sim.state.entities).find((e) => e.side === 'enemy' && e.defId === 'barracks')!;
+    sim.state.sides.enemy.money = 1000;
+    for (let i = 0; i < 2; i++) sim.enqueue({ type: 'spawnUnit', side: 'enemy', unitId: 'tank', fromId: barracks.id });
+    sim.run(1);
+    const tanks = Object.values(sim.state.entities).filter((e) => e.side === 'enemy' && e.defId === 'tank').map((e) => e.id);
+    const truck = Object.values(sim.state.entities).find((e) => e.side === 'enemy' && e.defId === 'supply_truck')!.id;
+    const playerHq = Object.values(sim.state.entities).find((e) => e.side === 'player' && e.defId === 'hq')!.id;
+    const raw = [
+      { type: 'orderUnits', ids: [...tanks, truck, playerHq, tanks[0]], order: { type: 'matchSpeed' } }, // only the tanks, once
+      { type: 'orderUnits', ids: tanks, order: { type: 'ambush', x: 44, y: 17, trigger: { armorClasses: ['armored'], minCount: 2 } } },
+      { type: 'orderUnits', ids: tanks, order: { type: 'speed', limit: 0.5 } },
+      { type: 'orderUnits', ids: [truck], order: { type: 'resume' } },                       // no combat units
+      { type: 'orderUnits', ids: tanks, order: { type: 'entrench', x: 999, y: 3 } },         // off the map
+      { type: 'orderUnits', ids: tanks, order: { type: 'ambush', x: 44, y: 17, trigger: { armorClasses: ['dragons'] } } },
+      { type: 'orderUnits', ids: tanks, order: { type: 'guard', targetId: playerHq } },       // not my structure
+      { type: 'orderUnits', ids: tanks, order: { type: 'fly' } },
+    ];
+    const { commands, dropped } = validateAiCommands(raw, sim, 'enemy', 10);
+    expect(commands).toEqual([
+      { type: 'orderUnits', side: 'enemy', ids: tanks, order: { type: 'matchSpeed' } },
+      { type: 'orderUnits', side: 'enemy', ids: tanks, order: { type: 'ambush', x: 44, y: 17, trigger: { armorClasses: ['armored'], minCount: 2 } } },
+      { type: 'orderUnits', side: 'enemy', ids: tanks, order: { type: 'speed', limit: 0.5 } },
+    ]);
+    expect(dropped).toHaveLength(5);
+    for (const c of commands) sim.enqueue(c);
+    expect(sim.step().filter((e) => e.type === 'commandRejected')).toEqual([]);
   });
 });
 
