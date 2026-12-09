@@ -53,11 +53,11 @@
       "costPerHp": 0.06
     },
     "startMoney": {
-      "player": 300,
+      "player": 540,
       "enemy": 0
     },
     "income": {
-      "player": 3,
+      "player": 5.4,
       "enemy": 0
     }
   },
@@ -245,7 +245,7 @@
       "movement": "road",
       "speed": 0.5,
       "behavior": "assault",
-      "bounty": 8,
+      "bounty": 12,
       "radius": 0.25,
       "color": "#d2b48c",
       "retreatAmmo": null,
@@ -262,7 +262,8 @@
         }
       },
       "abilities": [
-        "entrench"
+        "entrench",
+        "repair"
       ]
     },
     {
@@ -281,7 +282,7 @@
       "movement": "ground",
       "speed": 2.2,
       "behavior": "raider",
-      "bounty": 18,
+      "bounty": 27,
       "radius": 0.3,
       "color": "#c2a24a",
       "evasion": 0.25,
@@ -314,7 +315,7 @@
       "speed": 1.6,
       "behavior": "supply",
       "cargo": 100,
-      "bounty": 20,
+      "bounty": 30,
       "radius": 0.4,
       "color": "#b0a060",
       "description": "Unarmed truck that carries ammo, fuel and materials from factories and depots to towers and units. Travels by road only and avoids known danger; raiders hunt it.",

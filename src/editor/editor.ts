@@ -7,6 +7,7 @@ import type { World, WorldInput } from '../core/schema';
 import { EditorStore } from './store';
 import { t } from '../i18n';
 import { langSwitcher } from '../ui/lang-switch';
+import { loadMapgenOptions, mapgenForm, mapgenPreview, saveMapgenOptions } from '../ui/mapgen-form';
 import { mountMapEditor } from './map-editor';
 import { mountDefsEditor } from './defs-editor';
 import { errorPath } from './json-schema';
@@ -196,6 +197,45 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     toast(t('ed.toast.newWorld'), 'good');
   }
 
+  /** Phase 11b: replace map / rules / waves / ai with a generated symmetric map; the defs of this world are kept. Undoable. */
+  function openGenerate(): void {
+    const v = store.validate();
+    modal(t('ed.gen.title'), (body, close) => {
+      if (!v.ok || !v.world) { body.append(h('div', 'menu-error', t('ed.gen.invalidBase')), errorList(v.errors, 6)); return; }
+      const base = v.world;
+      let opts = loadMapgenOptions();
+      let generated: World | null = null;
+      const preview = mapgenPreview();
+      const actions = h('div', 'row end');
+      const showActions = () => {
+        actions.replaceChildren(btn(t('ed.gen.replace'), askConfirm, 'primary'));
+        (actions.firstChild as HTMLButtonElement).disabled = !generated;
+      };
+      const askConfirm = () => {
+        actions.replaceChildren(
+          h('span', 'grow', t('ed.gen.confirm')),
+          btn(t('ed.gen.yes'), () => {
+            if (!generated) return;
+            const next = JSON.parse(JSON.stringify(generated)) as WorldInput;
+            store.update('generate', (w) => {
+              for (const k of Object.keys(w)) delete (w as Record<string, unknown>)[k];
+              Object.assign(w, next);
+            });
+            close();
+            toast(t('ed.toast.generated', { name: String(next.meta?.name ?? '') }), 'good');
+          }, 'primary'),
+          btn(t('ed.gen.no'), showActions, 'ghost'),
+        );
+      };
+      const refresh = () => { saveMapgenOptions(opts); generated = preview.update(base, opts); showActions(); };
+      const form = mapgenForm(opts, (n) => { opts = n; refresh(); });
+      const row = h('div', 'mg-row');
+      row.append(form, preview.el);
+      body.append(h('div', 'muted small-text', t('ed.gen.note')), row, actions);
+      refresh();
+    });
+  }
+
   // ---------------------------------------------------------------- validation panel
   const valid = h('div', 'ed-valid panel');
   const validHead = h('div', 'ed-valid-head');
@@ -259,6 +299,7 @@ export function mountEditor(root: HTMLElement, initialWorld: WorldInput, opts: E
     btn(t('ed.top.save'), openSave, 'ghost', t('ed.top.saveHint')),
     btn(t('ed.top.import'), openImport, 'ghost', t('ed.top.importHint')),
     btn(t('ed.top.export'), openExport, 'ghost', t('ed.top.exportHint')),
+    btn(t('ed.top.generate'), openGenerate, 'ghost', t('ed.top.generateHint')),
     h('span', 'ed-sep'),
     undoBtn,
     redoBtn,

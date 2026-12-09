@@ -588,7 +588,8 @@
         }
       },
       "abilities": [
-        "entrench"
+        "entrench",
+        "repair"
       ]
     },
     {

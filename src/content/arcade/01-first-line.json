@@ -53,11 +53,11 @@
       "costPerHp": 0.06
     },
     "startMoney": {
-      "player": 220,
+      "player": 400,
       "enemy": 0
     },
     "income": {
-      "player": 2.5,
+      "player": 4.5,
       "enemy": 0
     }
   },
@@ -246,7 +246,7 @@
       "movement": "road",
       "speed": 0.5,
       "behavior": "assault",
-      "bounty": 8,
+      "bounty": 12,
       "radius": 0.25,
       "color": "#d2b48c",
       "retreatAmmo": null,
@@ -263,7 +263,8 @@
         }
       },
       "abilities": [
-        "entrench"
+        "entrench",
+        "repair"
       ]
     }
   ],

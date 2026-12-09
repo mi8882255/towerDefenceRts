@@ -83,6 +83,18 @@ if (flags.has('--infinite')) world.rules.infiniteAmmo = true;
 const ROLE = world.rules.roles.player;
 const INFINITE = world.rules.infiniteAmmo;
 const sim = new Simulation(world, seed);
+// money spent per side (accepted build / spawnUnit / upgrade / research commands at list price; repairs not counted)
+const spent = { player: 0, enemy: 0 };
+const cmdCost = (c: import('../src/core/types').Command): number => {
+  switch (c.type) {
+    case 'build': return (sim.defs.towers.get(c.defId) ?? sim.defs.buildings.get(c.defId))?.cost ?? 0;
+    case 'spawnUnit': return sim.defs.units.get(c.unitId)?.cost ?? 0;
+    case 'upgradeEntity': case 'research': return sim.world.upgrades.find((u) => u.id === c.upgradeId)?.cost ?? 0;
+    default: return 0;
+  }
+};
+const origEnqueue = sim.enqueue.bind(sim);
+sim.enqueue = (c) => { spent[c.side] += cmdCost(c); origEnqueue(c); };
 const statCtx = () => makeStatContext(sim.world, sim.defs, sim.grid, sim.state);
 
 // ---------------------------------------------------------------- stats
@@ -164,7 +176,7 @@ function record(ev: GameEvent[]): void {
         break;
       }
       case 'departed': inc(stats.sustain, `${e.side[0]}:departed:${e.defId}`); break;
-      case 'commandRejected': if (e.reason === 'role') stats.roleRejected[e.command.side]++; stats.rejected++; inc(stats.rejectedBy, `${e.command.side}: ${e.command.type} ${e.reason}`); if (log) console.log(`  ${sim.state.time.toFixed(1)} rejected ${JSON.stringify(e.command)}: ${e.reason}`); break;
+      case 'commandRejected': spent[e.command.side] -= cmdCost(e.command); if (e.reason === 'role') stats.roleRejected[e.command.side]++; stats.rejected++; inc(stats.rejectedBy, `${e.command.side}: ${e.command.type} ${e.reason}`); if (log) console.log(`  ${sim.state.time.toFixed(1)} rejected ${JSON.stringify(e.command)}: ${e.reason}`); break;
       default: break;
     }
   }
@@ -925,7 +937,7 @@ if (sim.state.tick % printEvery !== 0) timeline();
 const list = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join(' ') || '-';
 console.log('');
 console.log(`outcome: ${sim.state.outcome}  at t=${sim.state.time.toFixed(1)}s`);
-console.log(`money: player ${sim.state.sides.player.money.toFixed(0)}  enemy ${sim.state.sides.enemy.money.toFixed(0)}`);
+console.log(`money: player ${sim.state.sides.player.money.toFixed(0)}  enemy ${sim.state.sides.enemy.money.toFixed(0)}   spent: player ${spent.player.toFixed(0)}  enemy ${spent.enemy.toFixed(0)}`);
 console.log(`towers alive: player ${count((e) => e.side === 'player' && e.kind === 'tower')}  enemy ${count((e) => e.side === 'enemy' && e.kind === 'tower')}` +
   `   lost: player ${stats.towersLost.player}  enemy ${stats.towersLost.enemy}   bot built: ${stats.towersBuilt} (rejected cmds: ${stats.rejected})`);
 console.log(`deliveries: player ${stats.deliveries.player} (${stats.roundsDelivered.player} rds, depot pushes ${stats.depotPushes.player})` +
@@ -958,4 +970,6 @@ const hq = Object.values(sim.state.entities).find((e) => e.side === ME && sim.de
 if (hq) console.log(`player HQ hp: ${hq.hp.toFixed(0)}`);
 const left = new Map<string, number>();
 for (const e of Object.values(sim.state.entities)) if (e.side !== ME && e.kind === 'unit' && sim.defs.units.get(e.defId)?.behavior !== 'supply') inc(left, e.defId + (e.state === 'entrenched' ? '*' : ''));
-console.log(`RESULT ${sim.state.outcome} ${sim.state.time.toFixed(0)} role=${ROLE}${INFINITE ? '/inf' : ''} roleRej=${stats.roleRejected.player}/${stats.roleRejected.enemy} deliv=${stats.deliveries.player} ooa=${stats.outOfAmmo.player} trucksLost=${stats.trucksLost.player} | enemy deliv=${stats.deliveries.enemy} (towers ${stats.towerDeliveries.enemy}) ooa=${stats.outOfAmmo.enemy} trucksLost=${stats.trucksLost.enemy} | towers built ${stats.towersBuilt} lost ${stats.towersLost.player} allied ${stats.allied} | enemy left: ${list(left)}`);
+const hqHp = (side: Side) => Object.values(sim.state.entities).filter((e) => e.side === side && sim.defs.buildings.get(e.defId)?.kind === 'hq').reduce((a, e) => a + e.hp, 0);
+const nStruct = (side: Side) => count((e) => e.side === side && e.kind !== 'unit');
+console.log(`RESULT ${sim.state.outcome} ${sim.state.time.toFixed(0)} hq=${hqHp('player').toFixed(0)}/${hqHp('enemy').toFixed(0)} str=${nStruct('player')}/${nStruct('enemy')} spent=${spent.player.toFixed(0)}/${spent.enemy.toFixed(0)} role=${ROLE}${INFINITE ? '/inf' : ''} roleRej=${stats.roleRejected.player}/${stats.roleRejected.enemy} deliv=${stats.deliveries.player} ooa=${stats.outOfAmmo.player} trucksLost=${stats.trucksLost.player} | enemy deliv=${stats.deliveries.enemy} (towers ${stats.towerDeliveries.enemy}) ooa=${stats.outOfAmmo.enemy} trucksLost=${stats.trucksLost.enemy} | towers built ${stats.towersBuilt} lost ${stats.towersLost.player} allied ${stats.allied} | enemy left: ${list(left)}`);

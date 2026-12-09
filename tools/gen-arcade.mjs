@@ -492,4 +492,17 @@ export function writeLevels(dir, levels) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) writeLevels(OUT, LEVELS);
+/**
+ * Phase 11c: players found arcade money catastrophically short. Arcade-only boost (the simple-mode levels keep their numbers):
+ * the player's start money and passive income x1.8, bounties of all units x1.5, extractor income x1.5. The enemy's money is untouched.
+ */
+export const ARCADE_MONEY = { start: 1.8, income: 1.8, bounty: 1.5, extractor: 1.5 };
+function boostMoney(L) {
+  const m = ARCADE_MONEY, r10 = (v) => Math.round(v / 10) * 10, r1 = (v) => Math.round(v * 10) / 10;
+  L.rules.startMoney.player = r10(L.rules.startMoney.player * m.start);
+  L.rules.income.player = r1(L.rules.income.player * m.income);
+  for (const u of L.defs.units) if (u.bounty) u.bounty = Math.ceil(u.bounty * m.bounty);
+  for (const b of L.defs.buildings) if (b.income) b.income = r1(b.income * m.extractor);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) { LEVELS.forEach(boostMoney); writeLevels(OUT, LEVELS); }

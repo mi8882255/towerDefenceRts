@@ -325,3 +325,16 @@ input.speed-slider { min-width: 0; accent-color: var(--accent); }
 .simple-menu { overflow-y: auto; }
 .simple-menu .arcade-list { flex: none; overflow: visible; }
 .simple-menu h3 { margin: 6px 0 0; }
+
+/* random map generator (phase 11b) */
+
+.mg-row { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+.mg-form { width: auto; min-width: 280px; }
+.mg-form input[type='number'] { width: 90px; }
+.mg-preview-box { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.mg-preview { image-rendering: pixelated; border: 1px solid var(--panel-border); border-radius: 4px; max-width: 100%; background: #0c0f13; }
+.mg-menu { min-width: 760px; overflow-y: auto; }
+.mg-menu .arcade-list { flex: none; overflow: visible; }
+.mg-seed { display: flex; gap: 6px; align-items: center; }
+.mg-seed button { padding: 2px 8px; }
+.mg-menu h3 { margin: 6px 0 0; align-self: flex-start; }

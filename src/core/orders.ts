@@ -23,7 +23,7 @@
  * Guards (updateGuard, from movement.updateUnits): stand within GUARD_POST tiles of the structure's
  * edge; chase enemy units seen by the structure or by themselves, at most leash = max(GUARD_POST,
  * structure detectionRange − own max weapon range) from the edge (combat lets guards shoot what the
- * structure sees, guardSees); no target → back to the post. Next to a damaged structure each guard
+ * structure sees, guardSees); no target → back to the post. Next to a damaged structure each guard with the 'repair' ability
  * repairs repairRate × maxHp per s for rules.repair.costPerHp money per hp. Structure gone → guardOf
  * dropped, back to the unit's behavior.
  */
@@ -371,7 +371,7 @@ function guardMove(ctx: SimContext, e: Entity, to: Vec2, goalId: EntityId, s: En
 
 function guardRepair(ctx: SimContext, e: Entity, s: Entity): void {
   const rate = ctx.world.rules.guards.repairRate;
-  if (rate <= 0 || s.buildRemaining > 0 || distTo(e.x, e.y, s) > GUARD_POST + EPS) return;
+  if (rate <= 0 || s.buildRemaining > 0 || !entityAbilities(ctx, e).includes('repair') || distTo(e.x, e.y, s) > GUARD_POST + EPS) return;
   const max = entityStat(ctx, s, 'hp');
   let hp = Math.min(max - s.hp, rate * max * ctx.dt);
   if (hp <= EPS) return;

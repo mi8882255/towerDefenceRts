@@ -305,7 +305,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
   return card;
 }
 
-const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage'];
+const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage', 'repair'];
 
 /** Abilities a unit def has innately or can get from global research (grantAbility with matching appliesTo). */
 function unitAbilities(c: HelpContext, defId: string, researched: string[], lang: Lang): NonNullable<HelpCard['unit']>['abilities'] {

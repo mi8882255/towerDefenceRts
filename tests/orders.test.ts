@@ -18,7 +18,7 @@ function addDefs(w: WorldInput): void {
     { id: 'tank', name: 'Tank', cost: 50, hp: 200, armorClass: 'heavy', detectionRange: 4, weapons: ['cannon'],
       infiniteAmmo: true, movement: 'ground', speed: 1, abilities: ['entrench'] },
     { id: 'inf', name: 'Infantry', cost: 10, hp: 50, armorClass: 'light', detectionRange: 4, weapons: ['rifle'],
-      infiniteAmmo: true, movement: 'ground', speed: 2, abilities: ['entrench', 'camouflage'] },
+      infiniteAmmo: true, movement: 'ground', speed: 2, abilities: ['entrench', 'camouflage', 'repair'] },
     { id: 'scout', name: 'Scout', cost: 10, hp: 50, armorClass: 'light', detectionRange: 4, weapons: ['rifle'],
       infiniteAmmo: true, movement: 'ground', speed: 2 },
     { id: 'jet', name: 'Jet', cost: 10, hp: 50, armorClass: 'light', detectionRange: 4, weapons: ['rifle'],
@@ -373,6 +373,22 @@ describe('guards', () => {
     sim.state.sides.player.money = 0;
     sim.run(1);
     expect(r.hp).toBeCloseTo(140, 6);
+  });
+
+  it('guards without the repair ability do not repair; research can grant it', () => {
+    const sim = new Simulation(world((w) => {
+      w.rules!.repair = { enabled: false, costPerHp: 0.5 };
+      w.rules!.guards = { repairRate: 0.05 };
+      w.rules!.startMoney = { player: 1000, enemy: 0 };
+    }));
+    const ctx = ctxOf(sim);
+    const r = placeStructure(ctx, 'player', 'radar', 5, 8, true);
+    const g = spawnUnit(ctx, 'player', 'scout', { x: 5.5, y: 9.5 });
+    order(sim, [g.id], { type: 'guard', targetId: r.id });
+    r.hp = 100;
+    sim.run(1);
+    expect(r.hp).toBe(100);
+    expect(sim.state.sides.player.money).toBe(1000);
   });
 
   it('structure destroyed → guards go back to their behavior', () => {

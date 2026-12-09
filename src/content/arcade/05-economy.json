@@ -53,11 +53,11 @@
       "costPerHp": 0.06
     },
     "startMoney": {
-      "player": 350,
+      "player": 630,
       "enemy": 0
     },
     "income": {
-      "player": 1,
+      "player": 1.8,
       "enemy": 0
     }
   },
@@ -371,7 +371,7 @@
       "movement": "road",
       "speed": 0.5,
       "behavior": "assault",
-      "bounty": 8,
+      "bounty": 12,
       "radius": 0.25,
       "color": "#d2b48c",
       "retreatAmmo": null,
@@ -388,7 +388,8 @@
         }
       },
       "abilities": [
-        "entrench"
+        "entrench",
+        "repair"
       ]
     },
     {
@@ -407,7 +408,7 @@
       "movement": "road",
       "speed": 1.3,
       "behavior": "assault",
-      "bounty": 25,
+      "bounty": 38,
       "radius": 0.4,
       "color": "#9aa79a",
       "fuel": 90,
@@ -446,7 +447,7 @@
       "movement": "ground",
       "speed": 2.2,
       "behavior": "raider",
-      "bounty": 18,
+      "bounty": 27,
       "radius": 0.3,
       "color": "#c2a24a",
       "evasion": 0.25,
@@ -479,7 +480,7 @@
       "speed": 1.6,
       "behavior": "supply",
       "cargo": 100,
-      "bounty": 20,
+      "bounty": 30,
       "radius": 0.4,
       "color": "#b0a060",
       "description": "Unarmed truck that carries ammo, fuel and materials from factories and depots to towers and units. Travels by road only and avoids known danger; raiders hunt it.",
@@ -562,7 +563,7 @@
       "name": "Ore Extractor",
       "kind": "extractor",
       "needsResource": true,
-      "income": 1,
+      "income": 1.5,
       "w": 2,
       "h": 2,
       "hp": 500,

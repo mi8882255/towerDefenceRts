@@ -1,0 +1,36 @@
+// Generates src/content/duel/01-crossroads.json: a symmetric duel map from the demo's definitions
+// (src/content/default-world.json) with fixed generator options. Not edited by hand.
+// Usage: npx tsx tools/gen-duel.ts   (re-run after the demo defs change)
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { validateWorld } from '../src/core/validate';
+import { generateWorld } from '../src/mapgen';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const base = validateWorld(JSON.parse(readFileSync(resolve(here, '../src/content/default-world.json'), 'utf8')));
+if (!base.world) throw new Error(base.errors.join('\n'));
+
+const world = generateWorld(base.world, {
+  seed: 1109, width: 64, height: 37, symmetry: 'mirror', lanes: 3, rivers: true, bridges: 1,
+  obstacles: 0.45, deposits: 3, startMoney: 800, income: 3, waves: 'mirrored',
+});
+world.meta = {
+  name: 'Duel: Crossroads',
+  author: 'mapgen',
+  description: 'A symmetric duel: three roads and a river between identical bases. Same money, same income, the same waves for both.',
+  briefing: 'Two identical bases face each other across a river; three roads, crossed by bridges, join them. Both sides get the same ' +
+    'money, income, buildings and waves. Keep your trucks rolling, hold the roads, claim the golden deposits and destroy the enemy HQ first.',
+  loc: {
+    ru: { name: 'Дуэль: Перекрёсток', description: 'Симметричная дуэль: три дороги и река между одинаковыми базами. Одинаковые деньги, доход и волны.',
+      briefing: 'Две одинаковые базы стоят друг против друга за рекой; их соединяют три дороги с мостами. У обеих сторон одинаковые деньги, ' +
+        'доход, здания и волны. Не давайте остановиться грузовикам, держите дороги, займите золотые месторождения и первыми уничтожьте вражеский штаб.' },
+    uk: { name: 'Дуель: Перехрестя', description: 'Симетрична дуель: три дороги й річка між однаковими базами. Однакові гроші, дохід і хвилі.',
+      briefing: 'Дві однакові бази стоять одна проти одної за річкою; їх з\'єднують три дороги з мостами. Обидві сторони мають однакові гроші, ' +
+        'дохід, будівлі та хвилі. Не давайте зупинитися вантажівкам, тримайте дороги, займіть золоті родовища й першими знищте ворожий штаб.' },
+  },
+};
+const out = resolve(here, '../src/content/duel/01-crossroads.json');
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, JSON.stringify(world, null, 2) + '\n');
+console.log(world.map.rows.join('\n'));

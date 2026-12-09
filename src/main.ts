@@ -14,6 +14,7 @@ import { langSwitcher } from './ui/lang-switch';
 import { openEncyclopedia } from './ui/help-view';
 import { buildDefIndex } from './core/defs';
 import { arcadeLevels, isLevelOpen, loadProgress, markCompleted } from './ui/arcade';
+import { randomMapScreen } from './ui/randommap';
 import { markSimpleCompleted, nextInSeries, simpleLevels, simpleScreen } from './ui/simple';
 
 const app = document.getElementById('app')!;
@@ -169,6 +170,7 @@ function showMenu(message?: { text: string; details?: string[] }): void {
     button(t('menu.playDemo'), () => startGame(getDefaultWorld().world, launchOf(choice)), 'primary'),
     button(levels.length ? t('menu.arcadeN', { n: levels.length }) : t('menu.arcade'), showArcade),
     button(t('menu.simple'), showSimple),
+    button(t('menu.randomMap'), showRandomMap),
     button(t('menu.network'), () => openNetDialog({
       world: getDefaultWorld().world,
       worldLabel: t('menu.demoWorldLabel'),
@@ -281,6 +283,31 @@ function startSimpleLevel(id: string): void {
     next: next?.world
       ? { label: t('arcade.next'), start: () => startSimpleLevel(next.id) }
       : { label: t('arcade.backToList'), start: () => showSimple() },
+  });
+}
+
+// ---------------------------------------------------------------- random map / duel (phase 11b, ui/randommap.ts)
+
+function showRandomMap(): void {
+  clear();
+  rerender = showRandomMap;
+  app.append(randomMapScreen({
+    onBack: () => showMenu(),
+    play: startGeneratedGame,
+    openEditor: (world) => openEditor(world),
+  }));
+}
+
+/** Human (Blue) vs the world's own computer opponent; the menu's fog / victory options apply. */
+function startGeneratedGame(world: World): void {
+  const choice = loadChoice();
+  clear();
+  const screen = el('div', 'screen');
+  app.append(screen);
+  game = new Game(screen, world, {
+    onExit: (m) => (m ? showMenu({ text: m }) : showRandomMap()),
+    launch: { player: 'human', enemy: 'ai', waves: choice.waves, fog: choice.fog, victory: choice.victory },
+    worldAi: true,
   });
 }
 

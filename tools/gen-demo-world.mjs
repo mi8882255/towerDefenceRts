@@ -9,30 +9,52 @@ const g = Array.from({ length: H }, () => Array(W).fill('.'));
 const set = (x, y, c) => { if (x >= 0 && y >= 0 && x < W && y < H) g[y][x] = c; };
 const blob = (cx, cy, r, c) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r + 1) set(x, y, c); };
 
+// Phase 11c: the map is exactly mirror-symmetric (x -> W-1-x): tiles, roads, deposits, spawns, structures and build zones.
+// Everything is drawn for the player half (x < 32) and mirrored for the enemy.
+const MX = (x) => W - 1 - x;
+const mirror = (list) => list.map(([x, y, ...r]) => [MX(x), y, ...r]);
 // forests and rocks
-[[12, 4, 2], [20, 30, 3], [46, 8, 2], [50, 27, 3], [24, 13, 1], [41, 20, 2]].forEach(([x, y, r]) => blob(x, y, r, 'f'));
-[[16, 21, 1], [26, 3, 2], [52, 13, 1], [38, 31, 2], [10, 31, 1]].forEach(([x, y, r]) => blob(x, y, r, '#'));
-// river, wiggling around x=34
-for (let y = 0; y < H; y++) { const x0 = 34 + Math.round(Math.sin(y / 5) * 1.2); set(x0, y, '~'); set(x0 + 1, y, '~'); }
+const FORESTS = [[12, 4, 2], [20, 30, 3], [24, 13, 1], [22, 22, 1]];
+const ROCKS = [[16, 21, 1], [26, 3, 2], [10, 31, 1]];
+[...FORESTS, ...mirror(FORESTS)].forEach(([x, y, r]) => blob(x, y, r, 'f'));
+[...ROCKS, ...mirror(ROCKS)].forEach(([x, y, r]) => blob(x, y, r, '#'));
+// river down the middle (x = 31, 32), straight so that it mirrors onto itself
+for (let y = 0; y < H; y++) { set(31, y, '~'); set(32, y, '~'); }
 // roads as polylines (axis-aligned segments); river tiles become bridges
 const road = (pts) => { for (let i = 1; i < pts.length; i++) { let [x, y] = pts[i - 1]; const [tx, ty] = pts[i];
   while (true) { set(x, y, g[y][x] === '~' || g[y][x] === 'b' ? 'b' : '='); if (x === tx && y === ty) break; x += Math.sign(tx - x); y += Math.sign(ty - y); } } };
-road([[6, 17], [57, 17]]);                                // main road
-road([[63, 5], [40, 5], [40, 10], [28, 10], [28, 17]]);   // north approach
-road([[63, 30], [44, 30], [44, 24], [30, 24], [30, 17]]); // south approach
-road([[6, 17], [6, 8], [20, 8]]);                         // player rear supply roads
-road([[6, 17], [6, 26], [20, 26]]);
-road([[57, 17], [57, 10], [62, 10]]);                     // enemy rear road
-// ore deposits ('$', resource terrain): two safe ones behind each line, one exposed near each front,
-// and two in the middle strip by the river that both sides may build on (see the shared build zones)
-const DEPOSITS = [
-  [[10, 12], [11, 12]], [[11, 22], [12, 22]],   // player rear (the first one has a free extractor)
-  [[24, 20], [25, 20]],                         // player front, by the south junction
-  [[61, 24], [62, 24]], [[50, 3], [51, 3]],     // enemy rear
-  [[39, 14], [40, 14]],                         // enemy front
-  [[31, 1], [32, 1]], [[31, 32], [32, 32]],     // contested, north and south of the crossing
+const ROADS = [
+  [[6, 17], [57, 17]],                                      // main road
+  [[63, 5], [40, 5], [40, 10], [28, 10], [28, 17]],         // north approach (enemy's; the player's is its mirror image)
+  [[63, 30], [44, 30], [44, 24], [30, 24], [30, 17]],       // south approach
+  [[57, 17], [57, 8], [43, 8]],                             // rear supply roads
+  [[57, 17], [57, 26], [43, 26]],
 ];
-for (const d of DEPOSITS) for (const [x, y] of d) { if (g[y][x] !== '.') throw new Error(`deposit on '${g[y][x]}' at ${x},${y}`); set(x, y, '$'); }
+for (const pts of ROADS) { road(pts); road(pts.map(([x, y]) => [MX(x), y])); }
+// ore deposits ('$', resource terrain), per side: two safe ones behind the line, one exposed by the south junction, and on each
+// bank of the river at the north and south edges the shared ones (see the shared build zones)
+const DEPOSITS = [
+  [[10, 12], [11, 12]], [[11, 22], [12, 22]],   // rear (the first one has a free extractor)
+  [[24, 20], [25, 20]],                         // front, by the south junction
+  [[29, 1], [30, 1]], [[29, 32], [30, 32]],     // contested, north and south of the crossing
+];
+for (const d of DEPOSITS) for (const [x, y] of [...d, ...d.map(([x, y]) => [MX(x), y])]) { if (g[y][x] !== '.') throw new Error(`deposit on '${g[y][x]}' at ${x},${y}`); set(x, y, '$'); }
+
+// structures: the player's, mirrored for the enemy (top-left corner x' = W - x - w; buildings and towers are 2x2 unless the def says otherwise)
+const sizeOf = (id) => { const d = [...defs.towers, ...defs.buildings].find((e) => e.id === id); return d.w ?? 2; };
+const PLAYER_STRUCTURES = [
+  ['hq', 3, 14], ['ammo_factory', 4, 9], ['munitions_plant', 10, 19], ['refinery', 4, 6], ['airfield', 5, 27],
+  ['barracks', 8, 18], ['extractor', 10, 11], ['flak_tower', 8, 15],
+  ['mg_nest', 27, 15], ['cannon_tower', 25, 18], ['mg_nest', 27, 11],
+];
+const structures = [];
+for (const [defId, x, y] of PLAYER_STRUCTURES) structures.push({ defId, side: 'player', x, y });
+for (const [defId, x, y] of PLAYER_STRUCTURES) structures.push({ defId, side: 'enemy', x: W - x - sizeOf(defId), y });
+const SPAWNS = [['north', 0, 5], ['south', 0, 30], ['main', 6, 17], ['air', 0, 18]];
+const spawns = [
+  ...SPAWNS.map(([n, x, y]) => ({ id: 'p_' + n, side: 'player', x, y })),
+  ...SPAWNS.map(([n, x, y]) => ({ id: 'e_' + n, side: 'enemy', x: MX(x), y })),
+];
 
 const world = {
   formatVersion: 1,
@@ -43,7 +65,7 @@ const world = {
       'before you send your own armor from the barracks. Golden ore deposits pay: an Ore Extractor on one earns money every second ' +
       '(one already works behind your HQ). Damaged structures repair themselves for money. Your troops can dig in on order; ' +
       'a lab opens camouflage for ambushes, missiles, the airfield and combat aviation. ' +
-      'Survive every wave, or destroy the enemy HQ.',
+      'The two armies start equal and the map is mirrored: every wave that hits you also hits the enemy from your side. Survive, and destroy the enemy HQ.',
     loc: {
       ru: { name: 'Демо: Переправа', description: 'Удержите рубеж реки. Грузовики с патронами должны ехать.',
         briefing: 'Враг наступает через реку по трём дорогам, потом с воздуха. Башни стреляют только тем, что им привезли грузовики: ' +
@@ -51,17 +73,17 @@ const world = {
           'прежде чем отправлять свою бронетехнику из казарм. Золотистые месторождения приносят доход: рудник на месторождении даёт деньги ' +
           'каждую секунду (один уже работает за штабом). Повреждённые строения чинятся сами за деньги. Войска по приказу окапываются; ' +
           'лаборатория открывает маскировку для засад, ракеты, аэродром и боевую авиацию. ' +
-          'Переживите все волны или уничтожьте вражеский штаб.' },
+          'Армии начинают на равных, карта зеркальна: каждая волна против вас идёт и на врага — с вашей стороны. Выживите и уничтожьте вражеский штаб.' },
       uk: { name: 'Демо: Переправа', description: 'Утримайте рубіж річки. Вантажівки з набоями мають їхати.',
         briefing: 'Ворог наступає через річку трьома дорогами, потім з повітря. Вежі стріляють лише тим, що їм привезли вантажівки: ' +
           'хай завод випускає те, чого вежам бракує, і бережіть вантажівки. Танкам потрібні снаряди й пальне — збудуйте НПЗ, ' +
           'перш ніж відправляти власну бронетехніку з казарм. Золотаві родовища приносять дохід: рудня на родовищі дає гроші ' +
           'щосекунди (одна вже працює за штабом). Пошкоджені споруди лагодяться самі за гроші. Війська за наказом окопуються; ' +
           'лабораторія відкриває маскування для засідок, ракети, аеродром і бойову авіацію. ' +
-          'Переживіть усі хвилі або знищіть ворожий штаб.' },
+          'Армії починають нарівні, мапа дзеркальна: кожна хвиля проти вас іде й на ворога — з вашого боку. Вціліть і знищте ворожий штаб.' },
     },
   },
-  rules: { tickRate: 20, startMoney: { player: 750, enemy: 300 }, income: { player: 3.5, enemy: 2 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: false,
+  rules: { tickRate: 20, startMoney: { player: 750, enemy: 750 }, income: { player: 3.5, enemy: 3.5 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: false,
     // stationary defences start with a little ammo and stockpile it (topUpStructures); units start full
     startAmmo: { builtStructures: 0.3, placedStructures: 0.6, units: 1 },
     logistics: { maxServiceDistance: 40, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true, topUpStructures: true },
@@ -82,38 +104,13 @@ const world = {
   ],
   map: {
     width: W, height: H, rows: g.map((r) => r.join('')),
-    spawns: [
-      { id: 'p_main', side: 'player', x: 6, y: 17 },
-      { id: 'e_north', side: 'enemy', x: 63, y: 5 },
-      { id: 'e_south', side: 'enemy', x: 63, y: 30 },
-      { id: 'e_main', side: 'enemy', x: 57, y: 17 },
-      { id: 'e_air', side: 'enemy', x: 63, y: 18 },
-    ],
-    structures: [
-      { defId: 'hq', side: 'player', x: 3, y: 14 },
-      { defId: 'ammo_factory', side: 'player', x: 4, y: 9 },
-      { defId: 'mg_nest', side: 'player', x: 27, y: 15 },
-      { defId: 'cannon_tower', side: 'player', x: 25, y: 18 },
-      { defId: 'mg_nest', side: 'player', x: 27, y: 11 },
-      { defId: 'barracks', side: 'player', x: 8, y: 18 },
-      { defId: 'extractor', side: 'player', x: 10, y: 11 },
-      { defId: 'hq', side: 'enemy', x: 59, y: 18 },
-      { defId: 'ammo_factory', side: 'enemy', x: 59, y: 12 },
-      { defId: 'munitions_plant', side: 'enemy', x: 52, y: 19 },
-      { defId: 'mg_nest', side: 'enemy', x: 42, y: 15 },
-      { defId: 'cannon_tower', side: 'enemy', x: 45, y: 18 },
-      { defId: 'flak_tower', side: 'enemy', x: 54, y: 15 },
-      // enemy rear: fuel for its armor, an airfield its aircraft return to (rearm / refuel), barracks for the AI
-      { defId: 'refinery', side: 'enemy', x: 58, y: 6 },
-      { defId: 'airfield', side: 'enemy', x: 56, y: 27 },
-      { defId: 'barracks', side: 'enemy', x: 54, y: 18 },
-    ],
+    spawns, structures,
     buildZones: [
-      { side: 'player', rect: { x: 0, y: 0, w: 32, h: H } },
-      { side: 'enemy', rect: { x: 37, y: 0, w: 27, h: H } },
-      // the contested deposits by the crossing: both sides may build there
-      { side: 'player', rect: { x: 32, y: 0, w: 2, h: 3 } }, { side: 'enemy', rect: { x: 30, y: 0, w: 4, h: 3 } },
-      { side: 'player', rect: { x: 32, y: 31, w: 2, h: 4 } }, { side: 'enemy', rect: { x: 30, y: 31, w: 4, h: 4 } },
+      { side: 'player', rect: { x: 0, y: 0, w: 29, h: H } },
+      { side: 'enemy', rect: { x: 35, y: 0, w: 29, h: H } },
+      // the contested deposits by the crossing (both banks): both sides may build there
+      { side: 'player', rect: { x: 28, y: 0, w: 8, h: 4 } }, { side: 'enemy', rect: { x: 28, y: 0, w: 8, h: 4 } },
+      { side: 'player', rect: { x: 28, y: 30, w: 8, h: 5 } }, { side: 'enemy', rect: { x: 28, y: 30, w: 8, h: 5 } },
     ],
   },
   // gentle start: small infantry waves first, no raiders before 2:30, armor from 3:00
@@ -133,5 +130,7 @@ const world = {
     { at: 440, spawnId: 'e_main', groups: [{ unitId: 'tank', count: 4, interval: 2 }, { unitId: 'infantry', count: 20, interval: 0.5 }, { unitId: 'apc', count: 4, interval: 2 }] },
   ],
 };
+// every wave also has a player-side copy that attacks the enemy (the sides are equal)
+world.waves = world.waves.flatMap((w) => [w, { ...w, side: 'player', spawnId: w.spawnId.replace('e_', 'p_') }]);
 fs.writeFileSync(root + 'src/content/default-world.json', JSON.stringify(world, null, 2) + '\n');
 console.log(world.map.rows.join('\n'));

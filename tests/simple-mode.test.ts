@@ -98,7 +98,7 @@ describe('rules.infiniteAmmo', () => {
   });
 
   it('demo world: no ammo / fuel anywhere, factories idle, no ammo deliveries, no ammo/fuel retreats', () => {
-    const world = demo((j) => { j.rules.infiniteAmmo = true; });
+    const world = demo((j) => { j.rules.infiniteAmmo = true; j.rules.repair.enabled = false; }); // (repairs cost money)
     expect(world.rules.fuel.enabled).toBe(true); // the rule is set in the world but ignored
     const sim = new Simulation(world, 3);
     const money0 = sim.state.sides.player.money;

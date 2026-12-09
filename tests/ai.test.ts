@@ -33,7 +33,7 @@ describe('buildAiView', () => {
     const sim = new Simulation(defaultWorld());
     const v = buildAiView(sim, 'enemy');
     const size = JSON.stringify(v).length;
-    expect(size).toBeLessThan(4096);
+    expect(size).toBeLessThan(4608); // phase 11c: both sides own the same larger base
     expect(size).toBeGreaterThan(1000);
     expect(v.side).toBe('enemy');
     expect(v.money).toBe(sim.world.rules.startMoney.enemy);
@@ -65,7 +65,7 @@ describe('buildAiView', () => {
     for (let i = 0; i < 6; i++) sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'infantry', spawnId: 'p_main' });
     sim.run(40);
     const v = buildAiView(sim, 'enemy');
-    expect(JSON.stringify(v).length).toBeLessThan(4096);
+    expect(JSON.stringify(v).length).toBeLessThan(4608); // phase 11c: both sides own the same larger base
     expect(v.enemy.units.infantry).toBeGreaterThan(0);
     expect(v.enemy.groups.reduce((a, g) => a + g.n, 0)).toBe(Object.values(v.enemy.units).reduce((a, b) => a + b, 0));
   });
@@ -170,7 +170,7 @@ describe('launch buildings and fuel (AI)', () => {
     expect(v.launch.barracks).toEqual([]);
     expect(v.fuel).toMatchObject({ units: 1, low: 1, dry: 0 });
     expect(v.ammoNeed.fuel).toBeGreaterThan(0.5);
-    expect(JSON.stringify(v).length).toBeLessThan(4096);
+    expect(JSON.stringify(v).length).toBeLessThan(4608); // phase 11c: both sides own the same larger base
     // fuel off: no fuel info, no tanks
     const off = buildAiView(new Simulation(defaultWorld((w) => { w.rules.fuel.enabled = false; })), 'enemy');
     expect(off.fuel).toBeUndefined();

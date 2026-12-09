@@ -116,4 +116,22 @@ describe('default world', () => {
     expect(unit('tank').retreatAmmo).toBeGreaterThan(0);
     expect(w.rules.squads.enabled).toBe(false);
   });
+
+  // Phase 11c: the sides are equal.
+  it('mirror-symmetric: equal money / income, mirrored tiles, structures and spawns; every wave has a player-side copy', () => {
+    expect(w.rules.startMoney.player).toBe(w.rules.startMoney.enemy);
+    expect(w.rules.income.player).toBe(w.rules.income.enemy);
+    const rows = w.map.rows;
+    for (const r of rows) expect(r).toBe([...r].reverse().join(''));
+    const size = (id: string) => w.buildings.find((d) => d.id === id)?.w ?? 1;
+    const key = (side: string) => w.map.structures.filter((s) => s.side === side)
+      .map((s) => `${s.defId}@${side === 'player' ? s.x : w.map.width - s.x - size(s.defId)},${s.y}`).sort();
+    expect(key('enemy')).toEqual(key('player'));
+    const sp = (side: string) => w.map.spawns.filter((s) => s.side === side).map((s) => `${side === 'player' ? s.x : w.map.width - 1 - s.x},${s.y}`).sort();
+    expect(sp('enemy')).toEqual(sp('player'));
+    const sig = (side: string) => w.waves.filter((v) => v.side === side).map((v) => `${v.at}:${v.spawnId.slice(2)}:${JSON.stringify(v.groups)}`).sort();
+    expect(sig('player')).toEqual(sig('enemy'));
+    expect(sig('enemy').length).toBeGreaterThan(0);
+    expect(w.rules.winOnWavesCleared).toBe(false);
+  });
 });

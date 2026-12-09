@@ -44,7 +44,7 @@ export const ORDERS_DICT: DictSet = {
 
     'ev.ambushSprung': 'Ambush!', 'ev.repairNoMoney': 'Repairs paused: not enough money.',
 
-    'help.abilities': 'Abilities', 'help.ability.entrench': 'dig in on order', 'help.ability.camouflage': 'camouflage while dug in',
+    'help.abilities': 'Abilities', 'help.ability.entrench': 'dig in on order', 'help.ability.camouflage': 'camouflage while dug in', 'help.ability.repair': 'repairs a guarded structure',
     'help.abilityInnate': 'innate', 'help.abilityResearch': 'research: {list}', 'help.fuelPerShot': 'Fuel per shot',
     'help.income': 'Income', 'help.needsResource': 'Placement', 'help.needsResourceVal': 'only on a resource deposit',
     'help.guards': 'Guards', 'help.guardsVal': 'up to {n}, requested from the structure', 'help.canGuard': 'Can guard structures',
@@ -92,7 +92,7 @@ export const ORDERS_DICT: DictSet = {
 
     'ev.ambushSprung': 'Засада!', 'ev.repairNoMoney': 'Ремонт на паузе: не хватает денег.',
 
-    'help.abilities': 'Способности', 'help.ability.entrench': 'окапывается по приказу', 'help.ability.camouflage': 'маскировка в окопе',
+    'help.abilities': 'Способности', 'help.ability.entrench': 'окапывается по приказу', 'help.ability.camouflage': 'маскировка в окопе', 'help.ability.repair': 'чинит охраняемое здание',
     'help.abilityInnate': 'изначально', 'help.abilityResearch': 'исследование: {list}', 'help.fuelPerShot': 'Топливо на выстрел',
     'help.income': 'Доход', 'help.needsResource': 'Размещение', 'help.needsResourceVal': 'только на месторождении',
     'help.guards': 'Охрана', 'help.guardsVal': 'до {n}, запрашивается у постройки', 'help.canGuard': 'Может охранять постройки',
@@ -140,7 +140,7 @@ export const ORDERS_DICT: DictSet = {
 
     'ev.ambushSprung': 'Засідка!', 'ev.repairNoMoney': 'Ремонт на паузі: бракує грошей.',
 
-    'help.abilities': 'Здатності', 'help.ability.entrench': 'окопується за наказом', 'help.ability.camouflage': 'маскування в окопі',
+    'help.abilities': 'Здатності', 'help.ability.entrench': 'окопується за наказом', 'help.ability.camouflage': 'маскування в окопі', 'help.ability.repair': 'ремонтує охоронювану споруду',
     'help.abilityInnate': 'від початку', 'help.abilityResearch': 'дослідження: {list}', 'help.fuelPerShot': 'Пальне на постріл',
     'help.income': 'Дохід', 'help.needsResource': 'Розміщення', 'help.needsResourceVal': 'лише на родовищі',
     'help.guards': 'Охорона', 'help.guardsVal': 'до {n}, запитується у споруди', 'help.canGuard': 'Може охороняти споруди',
