@@ -372,6 +372,7 @@ export const LogisticsRulesSchema = z.object({
   dangerMemory: z.number().nonnegative().default(45).describe('Seconds a side remembers the place where one of its supply units was destroyed or badly damaged (dangerHpFraction); trucks avoid routes through it. 0 = off'),
   dangerHpFraction: Prob.default(0.5).describe('0..1: a hit marks a danger spot when it leaves the supply unit at or below this fraction of its max hp (1 = any damage, 0 = only when destroyed)'),
   dangerRadius: z.number().nonnegative().default(3).describe('Radius of a remembered danger spot, tiles'),
+  topUpStructures: z.boolean().default(true).describe('Idle trucks keep filling own towers / buildings with weapons up to full ammo capacity (lowest priority, after every real request), so stationary defenses stockpile over time'),
   avoidVisibleThreats: z.boolean().default(true).describe('Trucks also avoid routes within weapon range of enemy towers / entrenched units currently seen by any own entity'),
 });
 export type LogisticsRules = z.infer<typeof LogisticsRulesSchema>;
@@ -430,6 +431,11 @@ export const RulesSchema = z.object({
   resupplyThreshold: Prob.default(0.5).describe('0..1: a tower / unit requests resupply when ammo <= threshold × capacity (and it has room left)'),
   /** win when all waves are spent and no enemy units remain (in addition to destroying enemy HQ) */
   winOnWavesCleared: z.boolean().default(true).describe('Also win when all waves are spent and no enemy units remain (besides destroying the enemy HQ)'),
+  startAmmo: z.object({
+    builtStructures: Prob.default(0.5).describe('Fraction of ammo capacity a newly built tower / building gets'),
+    placedStructures: Prob.default(1).describe('Fraction of ammo capacity of structures pre-placed on the map'),
+    units: Prob.default(1).describe('Fraction of ammo capacity a new unit gets'),
+  }).default({ builtStructures: 0.5, placedStructures: 1, units: 1 }).describe('Starting ammo'),
   construction: ConstructionRulesSchema.default(ConstructionRulesSchema.parse({})).describe('Construction / repair rules'),
   logistics: LogisticsRulesSchema.default(LogisticsRulesSchema.parse({})).describe('Supply truck service range and danger avoidance'),
   fuel: FuelRulesSchema.default(FuelRulesSchema.parse({})).describe('Fuel for units'),
