@@ -420,6 +420,11 @@ export const GuardRulesSchema = z.object({
 });
 export type GuardRules = z.infer<typeof GuardRulesSchema>;
 
+export const RoleSchema = z.enum(['full', 'structures', 'units']);
+export type Role = z.infer<typeof RoleSchema>;
+export const FogSchema = z.enum(['off', 'territory', 'vision']);
+export type Fog = z.infer<typeof FogSchema>;
+
 export const RulesSchema = z.object({
   tickRate: z.number().int().min(5).max(120).default(20).describe('Simulation ticks per second'),
   startMoney: z.object({ player: z.number(), enemy: z.number() }).default({ player: 500, enemy: 0 }).describe('Money each side starts with'),
@@ -444,6 +449,13 @@ export const RulesSchema = z.object({
   repair: RepairRulesSchema.default(RepairRulesSchema.parse({})).describe('Self-repair of structures for money'),
   orders: OrdersRulesSchema.default(OrdersRulesSchema.parse({})).describe('Unit orders: speed limit, entrench, ambush'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
+  // ---- phase 10
+  infiniteAmmo: z.boolean().default(false).describe('Simple mode: every weapon never runs dry (ammo logistics and the fuel rule are ignored)'),
+  roles: z.object({
+    player: RoleSchema.default('full'),
+    enemy: RoleSchema.default('full'),
+  }).default({ player: 'full', enemy: 'full' }).describe('What each side may do: full; structures = build / sell / upgrade / research, never send units; units = send units / give orders / research, never build'),
+  fog: FogSchema.default('off').describe('Fog of war for human players: off; territory = own build zones fully visible, elsewhere only what own entities see; vision = only what own entities see (+1 tile)'),
 });
 export type RulesDef = z.infer<typeof RulesSchema>;
 
