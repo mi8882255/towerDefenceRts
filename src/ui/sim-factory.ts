@@ -19,8 +19,8 @@ export interface SimLike {
   step(): GameEvent[];
 }
 
-export function createSim(world: World): SimLike {
-  return new Simulation(world);
+export function createSim(world: World, seed = 1): SimLike {
+  return new Simulation(world, seed);
 }
 
 // Optional import: the demo world may not exist yet. import.meta.glob yields {} when absent.

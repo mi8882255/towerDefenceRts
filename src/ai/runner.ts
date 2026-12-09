@@ -11,7 +11,14 @@ import type { AiMode } from './settings';
 import type { AiController, AiSimRef } from './types';
 
 export type ChatKind = 'ai' | 'system' | 'error';
-export interface ChatMessage { kind: ChatKind; text: string; /** game time, s */ time: number }
+export interface ChatMessage {
+  kind: ChatKind;
+  text: string;
+  /** game time, s */
+  time: number;
+  /** speaker shown before 'ai' messages (default: the panel's speaker) */
+  who?: string;
+}
 
 export interface AiRunnerSim extends AiSimRef {
   enqueue(cmd: Command): void;
@@ -25,6 +32,10 @@ export interface AiRunnerOptions {
   /** seconds of game time between thinks */
   thinkInterval: number;
   onMessage?: (m: ChatMessage) => void;
+  /** name used in chat / system messages (default 'Enemy') */
+  label?: string;
+  /** speaker of 'ai' messages (default: unset, the chat panel's own speaker) */
+  speaker?: string;
   /** first think after this many seconds (default min(3, interval)) */
   firstThinkAfter?: number;
 }
@@ -47,6 +58,7 @@ export interface AiRunnerStats {
 
 export class AiRunner {
   readonly side: Side;
+  readonly label: string;
   readonly stats: AiRunnerStats;
   private nextAt: number;
   private busy = false;
@@ -56,6 +68,7 @@ export class AiRunner {
 
   constructor(private opts: AiRunnerOptions) {
     this.side = opts.side ?? 'enemy';
+    this.label = opts.label ?? 'Enemy';
     this.stats = {
       mode: opts.mode, thinks: 0, skipped: 0, commands: 0, rejected: 0, dropped: 0, fallbacks: 0,
       lastLatencyMs: 0, lastError: '', lastRejectReasons: [],
@@ -63,7 +76,7 @@ export class AiRunner {
     this.nextAt = opts.sim.state.time + (opts.firstThinkAfter ?? Math.min(3, opts.thinkInterval));
     const income = opts.sim.world.rules.income[this.side];
     if (!(income > 0)) {
-      this.msg('system', `Enemy AI has no income in this world (rules.income.${this.side} = ${income}): it can only spend its starting money and bounties.`);
+      this.msg('system', `${this.label} AI has no income in this world (rules.income.${this.side} = ${income}): it can only spend its starting money and bounties.`);
     }
   }
 
@@ -76,7 +89,9 @@ export class AiRunner {
   }
 
   private msg(kind: ChatKind, text: string): void {
-    this.opts.onMessage?.({ kind, text, time: this.opts.sim.state.time });
+    const m: ChatMessage = { kind, text, time: this.opts.sim.state.time };
+    if (kind === 'ai' && this.opts.speaker) m.who = this.opts.speaker;
+    this.opts.onMessage?.(m);
   }
 
   /** Call after each simulation step with that step's events. */
@@ -156,16 +171,16 @@ export class AiRunner {
       else if (c.type === 'research') research.push(defs.upgrades.get(c.upgradeId)?.name ?? c.upgradeId);
     }
     this.pending.clear();
-    if (built.length) this.msg('system', `Enemy started building ${built.join(', ')}.`);
+    if (built.length) this.msg('system', `${this.label} started building ${built.join(', ')}.`);
     const nSent = Object.values(sent).reduce((a, b) => a + b, 0);
-    if (nSent) this.msg('system', `Enemy sent ${nSent} unit(s): ${Object.entries(sent).map(([n, k]) => (k > 1 ? `${k}× ${n}` : n)).join(', ')}.`);
-    if (research.length) this.msg('system', `Enemy started research: ${research.join(', ')}.`);
+    if (nSent) this.msg('system', `${this.label} sent ${nSent} unit(s): ${Object.entries(sent).map(([n, k]) => (k > 1 ? `${k}× ${n}` : n)).join(', ')}.`);
+    if (research.length) this.msg('system', `${this.label} started research: ${research.join(', ')}.`);
     if (rejected.size) {
       this.stats.rejected += rejected.size;
       const reasons: Record<string, number> = {};
       for (const r of rejected.values()) reasons[r] = (reasons[r] ?? 0) + 1;
       this.stats.lastRejectReasons = Object.keys(reasons);
-      this.msg('system', `AI: ${rejected.size} command(s) rejected (${Object.entries(reasons).map(([r, k]) => (k > 1 ? `${r} ×${k}` : r)).join(', ')}).`);
+      this.msg('system', `${this.label} AI: ${rejected.size} command(s) rejected (${Object.entries(reasons).map(([r, k]) => (k > 1 ? `${r} ×${k}` : r)).join(', ')}).`);
     }
   }
 }

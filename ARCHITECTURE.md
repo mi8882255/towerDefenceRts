@@ -43,7 +43,8 @@ src/
     movement.ts     движение юнитов и поведения (assault/entrench/raider)
     logistics.ts    производство патронов, грузовики, доставка
     danger.ts       опасные места для грузовиков: память (GameState.danger) + видимые угрозы
-    economy.ts      доход, исследования, команды build/sell/upgrade/spawn
+    economy.ts      доход, исследования, команды build/sell/upgrade/spawn/setRally/releaseSquad
+    sustain.ts      топливо (крушения), отступление, перевооружение на базе, уход с карты (фаза 8a)
     waves.ts        спавн волн
     sim.ts          class Simulation — оркестратор
   content/
@@ -138,7 +139,7 @@ export class Simulation {
   readonly world: World; readonly defs: DefIndex; readonly grid: Grid;
   state: GameState;
   enqueue(cmd: Command): void;
-  step(): GameEvent[];                 // один тик: commands → economy → waves → logistics → units → combat → projectiles → cleanup → outcome
+  step(): GameEvent[];                 // один тик: commands → economy → construction → waves → logistics → sustain → units → combat → projectiles → cleanup → outcome
   run(seconds: number): GameEvent[];   // для тестов
 }
 ```
@@ -351,6 +352,44 @@ class EditorStore {
   если холдящих уже `maxHolding` — сразу в бой. `releaseSquad` — все холдящие в бой. При выключенном правиле команды отклоняются.
 - Порядок тика: команды → экономика → стройка → волны → логистика → **sustain** (топливо, триггеры, перевооружение) → юниты → бой → …
 
+### 8a — решения (реализовано в `sustain.ts`, `movement.ts`, `logistics.ts`, `economy.ts`, `sim.ts`, `validate.ts`)
+- **API**: `updateSustain(ctx)` (sustain.ts), вызывается после `updateLogistics`. `movement.computePath` экспортирован,
+  `logistics.isStore`/`needLists` экспортированы. Всё состояние — в `Entity` (`fuel`, `retreatReason`, `rearmAtId`, `rearmIdle`,
+  `path…`) и `SideState.rally`; save/load точный (тест).
+- **Топливо**: заводится только боевым юнитам — `supply`/`engineer` топливо не тратят (поле не заводится), иначе логистика
+  может встать насмерть. Расход — в `moveAlongPath` (через неё идёт всё движение): ход за тик ограничен `fuel / fuelUse`,
+  списывается `пройдено × fuelUse`. `outOfFuel` — в момент перехода в 0 (раз на опустошение; после дозаправки — снова).
+  Авиа с пустым баком разбивается в начале sustain следующего тика (кроме `rearming` — она на земле).
+- **Топливо в логистике**: потребность `into: 'fuel'` (tier 0, как патроны, `claimed` — один грузовик), доставка в `entity.fuel`
+  (не в `ammo`), обрезается по `def.fuel`. Порядок патроны/топливо — меньшая доля первой. Уходящие с карты
+  (`retreating` и `rearmAtId === null`) — не потребители.
+- **Триггеры**: порядок проверки ammo → fuel → hp (в событие идёт первый). `retreatAmmo = 0` — ни одно оружие не может выстрелить
+  (`weaponHasAmmo`, учитывает `ammoPerShot`); юниты без оружия, `infiniteAmmo` или с ёмкостью 0 по патронам не отступают.
+  Авиа «на дорогу домой»: прямая до центра базы (нет авиабазы — до ближайшего своего спавна) × `fuelUse` × 1.25.
+- **Сдался с патронами** (`maxWait`): `state='moving'`, но `retreatReason` остаётся и **глушит этот триггер**, пока его условие
+  не пройдёт (иначе при `retreatAmmo > 0` юнит бы тут же развернулся обратно). При `rearmed` причина стирается.
+- **База**: ближайшая по прямой до центра, равенство — меньший id. Потеряна (продана/уничтожена) в пути или при перевооружении →
+  следующая ближайшая, нет → уход с карты. Отступающих двигает sustain (movement.ts пропускает `retreating`/`rearming`),
+  стреляют они как обычно (combat).
+- **Прибытие**: наземные — ≤ `SUPPLY_RADIUS` от футпринта **или** конец пути (road — ближайшая дорожная точка, даже если дальше 3);
+  авиа — центр базы. Уход — ≤ 0.5 тайла от спавна или конец пути; у стороны нет спавнов → исчезает сразу (`departed`).
+- **Перевооружение**: склад отдают только factory/depot/airfield-со-складом (у HQ и прочих — только ремонт и грузовики).
+  Бюджет `rearmRate × dt` общий на патроны и топливо, сначала то, чего меньше в долях; патроны делятся поровну между оружиями,
+  внутри — по предпочтению типов. Количества дробные (накопитель не нужен). Ремонт базой тоже считается «получением» для `rearmIdle`.
+- **Возврат**: патроны (если учитываются, см. триггеры) и топливо ≥ `resumeFraction`, hp > `retreatHp × max` → `moving`, путь сброшен.
+- **Авиабаза-склад**: `isStore` = depot или airfield со `storage > 0` — получает пуш излишков и разгружается как депо.
+  Источником загрузки грузовиков и точкой отсчёта `maxServiceDistance` остаются только депо (и свой завод).
+- **Запуск** (`requiresBuilding`): отказы `requires <имя постройки>` (нет своей достроенной) и `invalid launch building`
+  (`fromId` не своя/не та/недостроена). Точка — центр постройки, road-юниты — ближайшая к центру дорожная клетка.
+  Юнит без `requiresBuilding` без `spawnId` → `unknown spawn`.
+- **Точки сбора**: `holding` не останавливается для боя — идёт к точке и стоит (стреляет из всего, что достаёт); авиа кружит над
+  точкой (и тратит топливо). `setRally` вне карты → `point is outside the map`; новая точка сбрасывает пути холдящих (идут к ней);
+  `setRally null` — холдящие стоят где стоят до `releaseSquad`. `maxHolding` — по числу юнитов стороны в `holding`.
+  Отступление действует и на холдящих; после `rearmed` они идут в бой, не на точку.
+- **Валидация**: `rules.fuel.ammoType` — существующий ammoType; при `fuel.enabled` обязателен и производится хотя бы одним
+  заводом. `units[].requiresBuilding` — id постройки (id башни/юнита → «is not a building»).
+- Старые тесты окапывания сухих юнитов (фаза 7) явно выключают `rules.retreat` — с ним сухой юнит отступает.
+
 ### 8b. Режимы игры и сеть (`src/net/`, `server/`, UI)
 - Режим — свойство запуска, не мира: `{ player: 'human'|'ai'|'remote', enemy: … }` + `waves: 'world'|'off'` (off = мир с `waves: []`).
   Человек/компьютер (как сейчас), компьютер/компьютер (оба `AiRunner`, UI в режиме зрителя, переключатель скорости),
@@ -362,6 +401,37 @@ class EditorStore {
   обмен `stateHash` (`core/hash.ts`) → при расхождении предупреждение «desync».
   Relay подключается к Vite dev/preview (`/relay`), так что `npm run dev -- --host` сразу даёт сетевую игру; плюс `npm run serve` —
   статика `dist/` + relay на `0.0.0.0:8080`. Electron — клиент, адрес сервера вводится.
+
+### 8b — решения (реализовано в `src/net/`, `server/`, `core/hash.ts`, `ui/game.ts`, `ui/hud.ts`, `ui/net-dialog.ts`, `main.ts`)
+- **Запуск**: `LaunchOptions {player, enemy: 'human'|'ai'|'remote', waves: 'world'|'off'}` (`net/protocol.ts`), передаётся в `Game`.
+  Меню: режим «Human vs Computer» (+ выбор стороны Blue/Red) / «Computer vs Computer (watch)», галочка волн (localStorage `td.launch.v1`),
+  кнопка «Network game…». `waves: 'off'` → мир с `waves: []` (`launchWorld`). Редактор по-прежнему запускает HvC.
+- **ИИ любой стороны**: `createSideAi(sim, side, settings, onMessage, {mode,label,speaker})`, `createEnemyAi` — обёртка. Режим — как раньше
+  (настройки/мир); если он `none`, то для стороны `player` и для зрителя подставляется `scripted` (иначе сторона бы стояла).
+  `AiRunner` получил `label` (тексты «Blue sent…»), `ChatMessage.who` — имя говорящего.
+- **UI стороно-независим**: `Game.localSide` (null = зритель), все команды UI/ИИ идут через `Game.issue()` → `sim.enqueue` или буфер lockstep;
+  HUD (`HudOptions {localSide, net, settings}`) без `PLAYER`; зритель: нет меню постройки, видны деньги обеих сторон, инспекция любых
+  сущностей без кнопок; исход: `state.outcome` с точки зрения player → для enemy перевёрнут, для зрителя «Blue/Red wins».
+  Камера: fit карты; если карта не влезает при zoom 1 — zoom 1 и центр на своём HQ (клавиша H — то же). Рендер подсвечивает зоны `localSide`.
+- **Протокол** (JSON-текст по WebSocket, путь `/relay`, версия 1): клиент → `host {v, setup:{world, seed, waves}}` → `room {code}`;
+  `join {v, code}` → обоим `start {side, setup, code}` (хост = player, гость = enemy); далее relay пересылает пиру как есть
+  `input {tick, cmds}`, `hash {tick, hash}`, `chat {text}`; уход/обрыв → пиру `peerLeft`, комната закрывается. Код комнаты — 4 символа без 0/O/1/I.
+  Мир оба клиента берут из `setup.world` через JSON + `parseWorld` (хост тоже — симметрично), seed — случайный у хоста.
+- **Lockstep** (`net/lockstep.ts`, транспорт-независим): перед шагом T клиент отправляет свой пакет на T+`INPUT_DELAY` (=5 тиков, 250 мс),
+  даже пустой; тики < старт+delay пустые неявно. Шаг T — только когда есть пакеты обеих сторон; порядок `enqueue`: player, затем enemy.
+  Чужие команды отфильтровываются (локальные — только своей стороны, от пира — только его стороны), ≤64 команд на тик.
+  Каждые `HASH_INTERVAL`=100 тиков `stateHash` → `hash`; несовпадение → `desync` (красный статус в топбаре + сообщение в чате, игра идёт дальше).
+- **`stateHash`** (`core/hash.ts`): FNV-1a 32 бит по каноническому обходу (ключи отсортированы, `undefined` пропускается, числа — байты float64).
+- **Цикл в сети**: скорость фиксирована 1×, пауза/рестарт выключены; накопитель времени до 1 с (догонять после лагов), шаг только при `ready()`;
+  при ожидании > 300 мс — «Waiting for opponent… N s». Фоновая вкладка: rAF тормозится, поэтому lockstep дополнительно крутит `setInterval(50 мс)`.
+  Обрыв соединения / уход соперника во время игры → в меню с сообщением; после конца игры — только строка в чате. Чат между игроками — поле ввода в панели чата.
+- **Сервер**: `src/net/relay-core.ts` — чистая логика комнат (без рантайм-импортов, Node запускает его напрямую через type stripping);
+  `server/relay.mjs` — `attachRelay(httpServer)` на `ws` (noServer, только путь `/relay`, HMR Vite не трогает, ping 30 с) и `relayPlugin()`
+  для Vite (`configureServer`/`configurePreviewServer`); `server/serve.mjs` (`npm run serve`) — статика `dist/` + relay на `0.0.0.0:$PORT` (8080).
+- **Адрес**: по умолчанию `ws(s)://<origin>/relay`; в Electron (file://) поле пустое — вводится `host:port` (нормализуется в `ws://host:port/relay`),
+  последний адрес помнится (`td.net.server`).
+- **Ограничения**: нет переподключения и наблюдателей в сети; при desync игра не восстанавливается; ИИ в сетевой игре не поддержан меню
+  (но `issue()` это позволяет); задержка ввода фиксирована.
 
 ### 8c. Контент
 - Демо-мир: авиация `locked` + `requiresBuilding: airfield`, открывается исследованием (нужна лаборатория), цена ≫ пехоты; ПВО — только

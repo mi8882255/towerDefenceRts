@@ -51,6 +51,8 @@ export interface RenderOptions {
   /** highlight build zones more strongly (build mode) */
   buildMode: boolean;
   hoverId: number | null;
+  /** side whose build zones are highlighted (default 'player'); null = spectator (all zones faint) */
+  localSide?: Side | null;
 }
 
 export interface RenderSource {
@@ -115,7 +117,7 @@ export class Renderer {
     ctx.fillRect(0, 0, cam.viewW, cam.viewH);
 
     this.drawTerrain(src, cam);
-    this.drawBuildZones(world, cam, opt.buildMode);
+    this.drawBuildZones(world, cam, opt.buildMode, opt.localSide === undefined ? 'player' : opt.localSide);
     this.drawSpawns(world, cam);
 
     const ents: Entity[] = [];
@@ -237,16 +239,19 @@ export class Renderer {
     this.terrainCache = c;
   }
 
-  private drawBuildZones(world: World, cam: Camera, strong: boolean): void {
+  private drawBuildZones(world: World, cam: Camera, strong: boolean, localSide: Side | null): void {
     const ctx = this.ctx;
     for (const z of world.map.buildZones) {
-      if (!strong && z.side !== 'player') continue;
+      const own = z.side === localSide;
+      if (!strong && !own && localSide !== null) continue;
       const p = cam.worldToScreen(z.rect.x, z.rect.y);
       const w = z.rect.w * cam.scale, h = z.rect.h * cam.scale;
-      ctx.fillStyle = z.side === 'player' ? `rgba(79,155,255,${strong ? 0.12 : 0.05})` : 'rgba(255,90,79,0.07)';
+      const rgb = z.side === 'player' ? '79,155,255' : '255,90,79';
+      const line = z.side === 'player' ? '120,180,255' : '255,120,100';
+      ctx.fillStyle = own ? `rgba(${rgb},${strong ? 0.12 : 0.05})` : `rgba(${rgb},0.07)`;
       ctx.fillRect(p.x, p.y, w, h);
       ctx.setLineDash([6, 4]);
-      ctx.strokeStyle = z.side === 'player' ? `rgba(120,180,255,${strong ? 0.7 : 0.3})` : 'rgba(255,120,100,0.35)';
+      ctx.strokeStyle = own ? `rgba(${line},${strong ? 0.7 : 0.3})` : `rgba(${line},0.35)`;
       ctx.lineWidth = 1;
       ctx.strokeRect(p.x + 0.5, p.y + 0.5, w - 1, h - 1);
       ctx.setLineDash([]);

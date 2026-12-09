@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "serve": "node server/serve.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "probe": "tsx tools/sim-probe.ts",
@@ -24,6 +25,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "build": {

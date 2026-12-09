@@ -3,7 +3,7 @@
  * Panels are rebuilt only when their content key changes, so buttons stay stable under the cursor.
  */
 import type { BuildingDef, Side, TowerDef, UnitDef, UpgradeDef, World } from '../core/schema';
-import type { DefIndex, GameEvent, SideState } from '../core/types';
+import type { Command, DefIndex, GameEvent, SideState } from '../core/types';
 import { defOf, totalAmmo } from '../render/renderer';
 import type { SimLike } from './sim-factory';
 import { ChatPanel } from './chat';
@@ -17,9 +17,20 @@ export interface HudCallbacks {
   exit(): void;
   restart(): void;
   openSettings(): void;
+  /** sends a command of the local side (to the sim, or to the network buffer) */
+  issue(cmd: Command): void;
 }
 
-const PLAYER: Side = 'player';
+export interface HudOptions {
+  /** side controlled from this UI; null = spectator (inspect both sides, no build menu) */
+  localSide: Side | null;
+  /** network game: no speed control / restart */
+  net?: boolean;
+  /** show the Settings button (AI settings) */
+  settings?: boolean;
+}
+
+export const SIDE_NAME: Record<Side, string> = { player: 'Blue', enemy: 'Red' };
 
 // ------------------------------------------------------------------ helpers (pure, exported for reuse)
 
@@ -102,12 +113,17 @@ export class Hud {
   private keys = { build: '', research: '', units: '', sel: '', outcome: '' };
   private spawnChoice = '';
   private lastOutOfAmmoToast = -999;
+  /** local side (null = spectator) */
+  private side: Side | null;
+  private netEl: HTMLElement;
 
-  constructor(parent: HTMLElement, private sim: SimLike, private cb: HudCallbacks) {
+  constructor(parent: HTMLElement, private sim: SimLike, private cb: HudCallbacks, private opts: HudOptions = { localSide: 'player' }) {
+    this.side = opts.localSide;
     this.root = h('div', { class: 'hud' });
     this.moneyEl = h('span', { class: 'money' });
     this.timeEl = h('span', { class: 'time' });
-    const speeds = h('div', { class: 'speeds' });
+    this.netEl = h('span', { class: 'net-status hidden' });
+    const speeds = h('div', { class: `speeds${opts.net ? ' hidden' : ''}` });
     for (const [label, sp] of [['❚❚', 0], ['1×', 1], ['2×', 2], ['4×', 4]] as const) {
       const b = btn(label, () => cb.setSpeed(sp), { title: sp === 0 ? 'Pause (Space)' : `Speed ${sp}×` });
       this.speedBtns.set(sp, b);
@@ -115,21 +131,24 @@ export class Hud {
     }
     this.top = h('div', { class: 'topbar panel' },
       h('span', { class: 'world-name', text: sim.world.meta.name }),
-      this.moneyEl, this.timeEl, speeds,
+      this.side ? h('span', { class: `side-tag ${this.side}`, text: SIDE_NAME[this.side], title: `You play the ${this.side} side` }) : h('span', { class: 'side-tag spectator', text: 'Spectator' }),
+      this.moneyEl, this.timeEl, speeds, this.netEl,
       h('div', { class: 'spacer' }),
-      btn('Settings', () => cb.openSettings(), { class: 'ghost', title: 'Enemy AI and LLM settings' }),
-      btn('Restart', () => cb.restart(), { class: 'ghost' }),
+      opts.settings !== false && btn('Settings', () => cb.openSettings(), { class: 'ghost', title: 'AI and LLM settings' }),
+      !opts.net && btn('Restart', () => cb.restart(), { class: 'ghost' }),
       btn('Menu', () => cb.exit(), { class: 'ghost' }),
     );
 
     this.buildEl = h('div', { class: 'section' });
     this.researchEl = h('div', { class: 'section' });
     this.unitsEl = h('div', { class: 'section' });
-    const side = h('div', { class: 'sidebar panel' }, this.buildEl, this.unitsEl, this.researchEl);
+    const side = h('div', { class: `sidebar panel${this.side ? '' : ' hidden'}` }, this.buildEl, this.unitsEl, this.researchEl);
     this.selEl = h('div', { class: 'selection panel hidden' });
     this.banner = h('div', { class: 'banner hidden' });
     this.toasts = h('div', { class: 'toasts' });
-    const help = h('div', { class: 'help', text: 'LMB select/build · RMB/MMB drag pan · wheel zoom · WASD pan · Esc cancel · Space pause · 1-9 build' });
+    const help = h('div', { class: 'help', text: this.side
+      ? `LMB select/build · RMB/MMB drag pan · wheel zoom · WASD pan · Esc cancel${opts.net ? '' : ' · Space pause'} · 1-9 build · F fit · H home`
+      : 'Spectator · LMB inspect · RMB/MMB drag pan · wheel zoom · WASD pan · Space pause · F fit' });
     const bottomLeft = h('div', { class: 'bottom-left' }, this.selEl);
     this.chat = new ChatPanel(bottomLeft);
     this.chat.setVisible(false);
@@ -151,14 +170,24 @@ export class Hud {
     setTimeout(() => t.remove(), 2800);
   }
 
+  /** Network status in the top bar ('' hides it). */
+  setNetStatus(text: string, kind: 'ok' | 'wait' | 'bad' = 'ok', title = ''): void {
+    if (this.netEl.textContent !== text) this.netEl.textContent = text;
+    const cls = `net-status ${kind}${text ? '' : ' hidden'}`;
+    if (this.netEl.className !== cls) this.netEl.className = cls;
+    if (this.netEl.title !== title) this.netEl.title = title;
+  }
+
   onEvents(events: GameEvent[]): void {
+    const me = this.side;
+    if (!me) return;
     for (const ev of events) {
-      if (ev.type === 'commandRejected' && ev.command.side === PLAYER) this.toast(`Rejected: ${ev.reason}`, 'warn');
-      else if (ev.type === 'researched' && ev.side === PLAYER)
+      if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(`Rejected: ${ev.reason}`, 'warn');
+      else if (ev.type === 'researched' && ev.side === me)
         this.toast(`Research complete: ${this.sim.defs.upgrades.get(ev.upgradeId)?.name ?? ev.upgradeId}`, 'good');
       else if (ev.type === 'outOfAmmo') {
         const e = this.sim.state.entities[ev.entityId];
-        if (e?.side === PLAYER && this.sim.state.time - this.lastOutOfAmmoToast > 4) {
+        if (e?.side === me && this.sim.state.time - this.lastOutOfAmmoToast > 4) {
           this.lastOutOfAmmoToast = this.sim.state.time;
           this.toast(`${defOf(this.sim.defs, e)?.name ?? 'Tower'} is out of ammo!`, 'warn');
         }
@@ -169,15 +198,19 @@ export class Hud {
   /** call every frame; cheap unless something changed */
   update(selectedId: number | null): void {
     const { state } = this.sim;
-    const me = state.sides[PLAYER];
-    this.moneyEl.textContent = money(me.money);
+    const side = this.side;
+    const m = side ? money(state.sides[side].money) : `${money(state.sides.player.money)} : ${money(state.sides.enemy.money)}`;
+    if (this.moneyEl.textContent !== m) this.moneyEl.textContent = m;
     this.timeEl.textContent = fmtTime(state.time);
     const speed = this.cb.getSpeed();
     for (const [sp, b] of this.speedBtns) b.classList.toggle('active', sp === speed);
 
-    this.renderBuild(me);
-    this.renderUnits(me);
-    this.renderResearch(me);
+    if (side) {
+      const me = state.sides[side];
+      this.renderBuild(me);
+      this.renderUnits(me, side);
+      this.renderResearch(me, side);
+    }
     this.renderSelection(selectedId);
     this.renderOutcome();
   }
@@ -212,10 +245,10 @@ export class Hud {
 
   // ---------------------------------------------------------------- allied units
 
-  private renderUnits(me: SideState): void {
+  private renderUnits(me: SideState, side: Side): void {
     const { world, defs } = this.sim;
     const units = world.units.filter((u) => u.behavior !== 'supply' && isDefUnlocked(defs, me, u));
-    const spawns = world.map.spawns.filter((s) => s.side === PLAYER);
+    const spawns = world.map.spawns.filter((s) => s.side === side);
     if (!spawns.some((s) => s.id === this.spawnChoice)) this.spawnChoice = spawns[0]?.id ?? '';
     const key = this.spawnChoice + '|' + units.map((u) => `${u.id}:${me.money >= u.cost ? 1 : 0}`).join(',') + '|' + spawns.length;
     if (key === this.keys.units) return;
@@ -236,7 +269,7 @@ export class Hud {
       h('div', { class: 'row' },
         h('span', { class: 'swatch round', style: `background:${u.color}` }),
         h('span', { class: 'grow', text: u.name, title: `${u.movement} · ${u.behavior} · HP ${u.hp} · speed ${u.speed}` }),
-        btn(`${u.cost}$`, () => this.sim.enqueue({ type: 'spawnUnit', side: PLAYER, unitId: u.id, spawnId: this.spawnChoice }), {
+        btn(`${u.cost}$`, () => this.cb.issue({ type: 'spawnUnit', side, unitId: u.id, spawnId: this.spawnChoice }), {
           disabled: me.money < u.cost, class: 'small',
         }),
       ),
@@ -246,7 +279,7 @@ export class Hud {
 
   // ---------------------------------------------------------------- research
 
-  private renderResearch(me: SideState): void {
+  private renderResearch(me: SideState, side: Side): void {
     const { world, defs } = this.sim;
     const globals = world.upgrades.filter((u) => u.scope === 'global');
     const status = (u: UpgradeDef) => {
@@ -274,7 +307,7 @@ export class Hud {
         row.append(head, bar(u.researchTime > 0 ? 1 - r.remaining / u.researchTime : 1, '#6fb3ff'));
         return row;
       } else {
-        head.append(btn(`${u.cost}$`, () => this.sim.enqueue({ type: 'research', side: PLAYER, upgradeId: u.id }), {
+        head.append(btn(`${u.cost}$`, () => this.cb.issue({ type: 'research', side, upgradeId: u.id }), {
           disabled: st !== 'ok', class: 'small',
         }));
       }
@@ -303,7 +336,8 @@ export class Hud {
     }
     const def = defOf(defs, e);
     if (!def) return;
-    const me = state.sides[PLAYER];
+    const side = this.side;
+    const me = state.sides[side ?? e.side];
     const ammoKey = Object.entries(e.ammo).map(([k, v]) => `${k}${Math.floor(v)}`).join('');
     const key = [
       e.id, Math.ceil(e.hp), ammoKey, e.buildRemaining > 0 ? Math.ceil(e.buildRemaining * 4) : 0, e.state, e.producing,
@@ -314,7 +348,7 @@ export class Hud {
     this.keys.sel = key;
     this.selEl.classList.remove('hidden');
 
-    const own = e.side === PLAYER;
+    const own = side !== null && e.side === side;
     const maxHp = Math.max(def.hp, e.hp);
     const children: Node[] = [];
     children.push(h('div', { class: 'row' },
@@ -381,7 +415,7 @@ export class Hud {
         sel.append(o);
       }
       sel.value = e.producing ?? '';
-      sel.addEventListener('change', () => this.sim.enqueue({ type: 'setProduction', side: PLAYER, entityId: e.id, ammoTypeId: sel.value || null }));
+      sel.addEventListener('change', () => this.cb.issue({ type: 'setProduction', side: e.side, entityId: e.id, ammoTypeId: sel.value || null }));
       children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'Produce' }), sel));
       children.push(h('div', { class: 'muted small-text', text: `${b.productionRate} rd/s · trucks ${e.trucks?.length ?? 0}/${b.truckCount}` }));
     }
@@ -395,7 +429,7 @@ export class Hud {
         if (!u) continue;
         const has = e.upgrades.includes(uid);
         const reqOk = u.requires.every((q) => me.researched.includes(q) || e.upgrades.includes(q));
-        ul.append(btn(has ? `✓ ${u.name}` : `${u.name} · ${u.cost}$`, () => this.sim.enqueue({ type: 'upgradeEntity', side: PLAYER, entityId: e.id, upgradeId: uid }), {
+        ul.append(btn(has ? `✓ ${u.name}` : `${u.name} · ${u.cost}$`, () => this.cb.issue({ type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }), {
           class: `small${has ? ' owned' : ''}`,
           disabled: has || !reqOk || me.money < u.cost || e.buildRemaining > 0,
           title: u.description + (reqOk ? '' : `\nRequires: ${u.requires.join(', ')}`),
@@ -407,7 +441,7 @@ export class Hud {
     if (own && e.kind !== 'unit' && !(e.kind === 'building' && (def as BuildingDef).kind === 'hq')) {
       const refund = Math.floor(def.cost * this.sim.world.rules.sellRefund);
       children.push(h('div', { class: 'row end' }, btn(`Sell (+${refund}$)`, () => {
-        this.sim.enqueue({ type: 'sell', side: PLAYER, entityId: e.id });
+        this.cb.issue({ type: 'sell', side: e.side, entityId: e.id });
         this.cb.select(null);
       }, { class: 'small danger' })));
     }
@@ -422,10 +456,17 @@ export class Hud {
       this.banner.classList.add('hidden');
       return;
     }
-    this.banner.className = `banner ${o}`;
+    // state.outcome is from the player side's point of view
+    const winner: Side = o === 'won' ? 'player' : 'enemy';
+    const side = this.side;
+    const cls = side ? (winner === side ? 'won' : 'lost') : 'won';
+    const title = side ? (winner === side ? 'Victory' : 'Defeat') : `${SIDE_NAME[winner]} wins`;
+    this.banner.className = `banner ${cls}`;
     this.banner.replaceChildren(
-      h('div', { class: 'banner-title', text: o === 'won' ? 'Victory' : 'Defeat' }),
-      h('div', { class: 'row center' }, btn('Restart', () => this.cb.restart()), btn('Main menu', () => this.cb.exit(), { class: 'ghost' })),
+      h('div', { class: 'banner-title', text: title }),
+      h('div', { class: 'row center' },
+        !this.opts.net && btn('Restart', () => this.cb.restart()),
+        btn('Main menu', () => this.cb.exit(), { class: 'ghost' })),
     );
   }
 }

@@ -69,6 +69,27 @@ export class ChatPanel {
     if (this.badge.title !== debug) this.badge.title = debug;
   }
 
+  /** Adds a text input (network games): Enter sends the line via `onSend`. */
+  enableInput(onSend: (text: string) => void): void {
+    if (this.root.querySelector('.chat-input')) return;
+    const input = el('input', 'chat-input');
+    input.type = 'text';
+    input.maxLength = 300;
+    input.placeholder = 'Message… (Enter)';
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        const t = input.value.trim();
+        if (t) onSend(t);
+        input.value = '';
+      } else if (e.key === 'Escape') {
+        input.blur();
+      }
+    });
+    input.addEventListener('keyup', (e) => e.stopPropagation());
+    this.root.append(input);
+  }
+
   setVisible(v: boolean): void {
     this.root.classList.toggle('hidden', !v);
   }
@@ -76,7 +97,7 @@ export class ChatPanel {
   add(m: ChatMessage): void {
     const row = el('div', `chat-msg ${m.kind}`);
     row.append(el('span', 'chat-time', fmt(m.time)));
-    if (m.kind === 'ai') row.append(el('span', 'chat-who', `${this.speaker}:`));
+    if (m.kind === 'ai') row.append(el('span', 'chat-who', `${m.who ?? this.speaker}:`));
     row.append(el('span', 'chat-text', m.text));
     const atBottom = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 24;
     this.list.append(row);

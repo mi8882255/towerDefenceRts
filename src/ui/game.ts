@@ -1,18 +1,24 @@
 /**
  * Game screen: fixed-timestep loop (sim at world.rules.tickRate, render with interpolation),
  * camera/mouse/keyboard input -> Commands, HUD wiring.
+ * Side-agnostic (phase 8b): `localSide` is the side this UI commands (null = spectator); AI runs
+ * any side marked 'ai' in the launch options; network games step through a Lockstep.
  */
-import type { World } from '../core/schema';
-import type { Entity } from '../core/types';
+import type { Side, World } from '../core/schema';
+import type { Command, Entity, GameEvent } from '../core/types';
 import { canPlace } from '../core/grid';
 import { Camera } from '../render/camera';
 import { Effects } from '../render/effects';
 import { Renderer, footprint, snapshot, type BuildGhost, type PrevSnapshot } from '../render/renderer';
-import { Hud, buildableDefs, structureSize } from './hud';
+import { Hud, SIDE_NAME, buildableDefs, structureSize } from './hud';
 import { createSim, type SimLike } from './sim-factory';
-import { createEnemyAi, type AiRunner } from '../ai';
-import { loadAiSettings } from '../ai/settings';
+import { createSideAi, type AiRunner } from '../ai';
+import type { AiRunnerSim } from '../ai/runner';
+import { effectiveAiMode, loadAiSettings } from '../ai/settings';
 import { openSettingsDialog } from './settings-dialog';
+import type { LaunchOptions } from '../net/protocol';
+import type { RelayClient } from '../net/client';
+import { Lockstep } from '../net/lockstep';
 
 const MAX_STEPS_PER_FRAME = 40;
 const KEY_PAN_SPEED = 900; // px/s
@@ -20,8 +26,34 @@ const DRAG_THRESHOLD = 4; // px
 /** screen area covered by HUD panels (see style.css), kept free when fitting the map */
 const HUD_INSET = { left: 12, top: 54, right: 260, bottom: 30 };
 
+/** stalls shorter than this aren't shown */
+const STALL_SHOW_MS = 300;
+/** net games: at most this much real time is caught up after a stall / hidden tab, s */
+const NET_MAX_LAG = 1;
+
+export interface NetGameOptions {
+  client: RelayClient;
+  /** this client's side (host = player, guest = enemy) */
+  side: Side;
+  seed: number;
+  code: string;
+}
+
 export interface GameOptions {
-  onExit: () => void;
+  /** leave the game; `message` is shown in the menu (disconnects etc.) */
+  onExit: (message?: string) => void;
+  /** who controls each side + waves; default: human player vs the world's enemy AI, world waves */
+  launch?: LaunchOptions;
+  /** network game (the launch's 'remote' side is the peer) */
+  net?: NetGameOptions;
+  seed?: number;
+}
+
+export const DEFAULT_LAUNCH: LaunchOptions = { player: 'human', enemy: 'ai', waves: 'world' };
+
+/** World as launched: waves 'off' removes all waves. */
+export function launchWorld(world: World, waves: LaunchOptions['waves']): World {
+  return waves === 'off' ? { ...world, waves: [] } : world;
 }
 
 export class Game {
@@ -47,13 +79,26 @@ export class Game {
   private dpr = 1;
   private ro: ResizeObserver;
   private disposers: (() => void)[] = [];
-  /** enemy AI (null when off); runs outside the deterministic core */
-  private ai: AiRunner | null = null;
+  /** AI runners (one per 'ai' side); run outside the deterministic core */
+  private ais: AiRunner[] = [];
   private aiStatusAt = 0;
   private closeSettings: (() => void) | null = null;
+  private launch: LaunchOptions;
+  private world: World;
+  /** side commanded from this UI, null = spectator */
+  readonly localSide: Side | null;
+  private lockstep: Lockstep | null = null;
+  private lastStep = 0;
+  private stallSince = 0;
+  private pump: ReturnType<typeof setInterval> | null = null;
+  private exited = false;
 
-  constructor(private container: HTMLElement, private world: World, private opts: GameOptions) {
-    this.sim = createSim(world);
+  constructor(private container: HTMLElement, world: World, private opts: GameOptions) {
+    this.launch = opts.launch ?? DEFAULT_LAUNCH;
+    this.world = launchWorld(world, this.launch.waves);
+    this.localSide = opts.net ? opts.net.side
+      : this.launch.player === 'human' ? 'player' : this.launch.enemy === 'human' ? 'enemy' : null;
+    this.sim = createSim(this.world, opts.net?.seed ?? opts.seed ?? 1);
     container.classList.add('game-screen');
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'game-canvas';
@@ -62,21 +107,29 @@ export class Game {
     this.renderer = new Renderer(this.ctx);
     this.effects = new Effects(this.sim.defs);
     this.hud = this.makeHud();
+    if (opts.net) this.startNet(opts.net);
     this.startAi();
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(container);
     this.resize();
-    this.cam.fit(this.sim.grid.width, this.sim.grid.height, HUD_INSET);
+    this.focusHome();
     this.bindInput();
-    this.lastFrame = performance.now();
+    this.lastFrame = this.lastStep = performance.now();
     this.raf = requestAnimationFrame(this.frame);
   }
 
   destroy(): void {
     cancelAnimationFrame(this.raf);
-    this.ai?.dispose();
-    this.ai = null;
+    if (this.pump) clearInterval(this.pump);
+    this.pump = null;
+    if (this.opts.net) {
+      this.opts.net.client.onClose = null;
+      this.opts.net.client.close();
+    }
+    this.lockstep = null;
+    for (const ai of this.ais) ai.dispose();
+    this.ais = [];
     this.closeSettings?.();
     this.ro.disconnect();
     for (const d of this.disposers) d();
@@ -85,39 +138,152 @@ export class Game {
     this.container.classList.remove('game-screen');
   }
 
+  private exit(message?: string): void {
+    if (this.exited) return;
+    this.exited = true;
+    this.opts.onExit(message);
+  }
+
+  /** Fits the map; on maps larger than the screen, zooms to 1× around the local side's HQ. */
+  private focusHome(): void {
+    const { width, height } = this.sim.grid;
+    this.cam.fit(width, height, HUD_INSET);
+    const side = this.localSide;
+    if (!side || this.cam.zoom >= 1) return;
+    const hq = Object.values(this.sim.state.entities).find((e) =>
+      e.side === side && e.kind === 'building' && this.sim.defs.buildings.get(e.defId)?.kind === 'hq');
+    if (!hq) return;
+    this.cam.zoom = 1;
+    this.cam.centerOn(hq.x, hq.y);
+    this.cam.clamp(width, height);
+  }
+
+  /** Every local command goes through here: straight into the sim, or into the network buffer. */
+  private issue = (cmd: Command): void => {
+    if (this.lockstep) this.lockstep.queue(cmd);
+    else this.sim.enqueue(cmd);
+  };
+
   private makeHud(): Hud {
+    const anyAi = this.launch.player === 'ai' || this.launch.enemy === 'ai';
     return new Hud(this.container, this.sim, {
       getBuild: () => this.buildDef,
       setBuild: (id) => this.setBuild(id),
       select: (id) => { this.selectedId = id; },
       getSpeed: () => this.speed,
       setSpeed: (s) => this.setSpeed(s),
-      exit: () => this.opts.onExit(),
+      exit: () => this.exit(),
       restart: () => this.restart(),
       openSettings: () => this.openSettings(),
-    });
+      issue: this.issue,
+    }, { localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net });
   }
 
-  // ---------------------------------------------------------------- enemy AI
+  // ---------------------------------------------------------------- network
 
-  /** (Re)creates the enemy AI from the world + app settings and wires it to the chat panel. */
+  private startNet(net: NetGameOptions): void {
+    const chat = this.hud.chat;
+    const peer = SIDE_NAME[net.side === 'player' ? 'enemy' : 'player'];
+    const ls = new Lockstep({
+      sim: this.sim,
+      localSide: net.side,
+      send: (m) => net.client.send(m),
+      onDesync: (tick, a, b) => {
+        chat.add({ kind: 'error', text: `DESYNC at tick ${tick} (hash ${a.toString(16)} vs ${b.toString(16)}): the games have diverged.`, time: this.sim.state.time });
+        this.hud.toast('Desync detected!', 'warn');
+      },
+      onChat: (text) => chat.add({ kind: 'ai', who: `${peer} (opponent)`, text, time: this.sim.state.time }),
+      onPeerLeft: () => {
+        if (this.sim.state.outcome === 'playing') this.exit('Your opponent left the game.');
+        else chat.add({ kind: 'system', text: 'Opponent left.', time: this.sim.state.time });
+      },
+      onError: (m) => chat.add({ kind: 'error', text: `Server: ${m}`, time: this.sim.state.time }),
+    });
+    this.lockstep = ls;
+    net.client.onClose = () => {
+      if (this.sim.state.outcome === 'playing') this.exit('Connection to the server was lost.');
+      else chat.add({ kind: 'system', text: 'Disconnected from the server.', time: this.sim.state.time });
+    };
+    net.client.setHandler((m) => { this.lockstep?.receive(m); });
+    chat.setVisible(true);
+    chat.enableInput((text) => {
+      ls.sendChat(text);
+      chat.add({ kind: 'ai', who: 'You', text, time: this.sim.state.time });
+    });
+    chat.add({ kind: 'system', text: `Network game, room ${net.code}. You play ${SIDE_NAME[net.side]} (${net.side}).`, time: 0 });
+    // background tabs throttle requestAnimationFrame: keep the lockstep going from a timer too
+    this.pump = setInterval(() => {
+      const now = performance.now();
+      if (now - this.lastStep > 100) this.advance(now);
+    }, 50);
+  }
+
+  private updateNetStatus(now: number): void {
+    const ls = this.lockstep;
+    if (!ls) return;
+    if (ls.desync) {
+      this.hud.setNetStatus(`DESYNC @${ls.desync.tick}`, 'bad', 'State hashes differ: the two games have diverged.');
+    } else if (this.stallSince && now - this.stallSince > STALL_SHOW_MS && this.sim.state.outcome === 'playing') {
+      this.hud.setNetStatus(`Waiting for opponent… ${((now - this.stallSince) / 1000).toFixed(1)}s`, 'wait');
+    } else {
+      this.hud.setNetStatus(`Online · ${this.opts.net?.code ?? ''}`, 'ok', `Lockstep, input delay ${ls.inputDelay} ticks · hash checks OK: ${ls.hashChecks}`);
+    }
+  }
+
+  // ---------------------------------------------------------------- AI
+
+  /** Sim adapter for AI runners: reads the live sim, commands go through issue(). */
+  private aiSim(): AiRunnerSim {
+    const g = this;
+    return {
+      get world() { return g.sim.world; },
+      get defs() { return g.sim.defs; },
+      get grid() { return g.sim.grid; },
+      get state() { return g.sim.state; },
+      enqueue: (c) => g.issue(c),
+    };
+  }
+
+  /** (Re)creates the AI of every 'ai' side from the world + app settings and wires it to the chat panel. */
   private startAi(note?: string): void {
-    this.ai?.dispose();
+    for (const ai of this.ais) ai.dispose();
+    this.ais = [];
     const settings = loadAiSettings();
     const chat = this.hud.chat;
-    this.ai = createEnemyAi(this.sim, settings, (m) => chat.add(m));
-    chat.setVisible(!!this.ai);
-    if (this.ai) {
-      const s = this.ai.stats;
+    const spectator = this.localSide === null;
+    for (const side of ['player', 'enemy'] as const) {
+      if (this.launch[side] !== 'ai') continue;
+      let mode = effectiveAiMode(this.sim.world, settings);
+      // world.ai.enemy 'none' means "waves only" for the classic enemy; any other AI side must play
+      if (mode === 'none' && (side === 'player' || spectator)) mode = 'scripted';
+      const label = spectator || side === 'player' ? SIDE_NAME[side] : 'Enemy';
+      const ai = createSideAi(this.aiSim(), side, settings, (m) => chat.add(m), {
+        mode, label, speaker: spectator ? `${SIDE_NAME[side]} commander` : undefined,
+      });
+      if (ai) this.ais.push(ai);
+    }
+    chat.setVisible(this.ais.length > 0 || !!this.opts.net);
+    for (const ai of this.ais) {
+      const s = ai.stats;
       const what = s.mode === 'llm' ? `LLM (${settings.model || 'auto model'} @ ${settings.endpoint})` : s.mode;
-      chat.add({ kind: 'system', text: `${note ? note + ' ' : ''}Enemy AI: ${what}.`, time: this.sim.state.time });
+      chat.add({ kind: 'system', text: `${note ? note + ' ' : ''}${ai.label} AI: ${what}.`, time: this.sim.state.time });
     }
     this.updateAiStatus();
   }
 
   private updateAiStatus(): void {
-    const ai = this.ai;
-    if (!ai) return;
+    if (!this.ais.length) return;
+    const labels: string[] = [];
+    const debugs: string[] = [];
+    for (const ai of this.ais) {
+      const { label, debug } = this.aiStatus(ai);
+      labels.push(this.ais.length > 1 ? `${ai.label[0]}: ${label}` : label);
+      debugs.push(this.ais.length > 1 ? `[${ai.label}]\n${debug}` : debug);
+    }
+    this.hud.chat.setStatus(labels.join(' | '), debugs.join('\n\n'));
+  }
+
+  private aiStatus(ai: AiRunner): { label: string; debug: string } {
     const s = ai.stats;
     const debug = [
       `mode: ${s.mode}${ai.thinking ? ' (thinking…)' : ''}`,
@@ -129,7 +295,7 @@ export class Game {
       s.lastError ? `last error: ${s.lastError}` : '',
     ].filter(Boolean).join('\n');
     const label = `${s.mode === 'llm' ? 'LLM' : 'scripted'}${ai.thinking ? ' …' : ''}${s.rejected + s.dropped ? ` · ✗${s.rejected + s.dropped}` : ''}`;
-    this.hud.chat.setStatus(label, debug);
+    return { label, debug };
   }
 
   private openSettings(): void {
@@ -147,7 +313,8 @@ export class Game {
   }
 
   restart(): void {
-    this.sim = createSim(this.world);
+    if (this.opts.net) return;
+    this.sim = createSim(this.world, this.opts.seed ?? 1);
     this.effects = new Effects(this.sim.defs);
     this.renderer.invalidateTerrain();
     this.hud.destroy();
@@ -161,6 +328,7 @@ export class Game {
   }
 
   private setSpeed(s: number): void {
+    if (this.opts.net) s = 1; // lockstep runs at real time
     if (s > 0) this.lastSpeed = s;
     this.speed = s;
   }
@@ -179,23 +347,9 @@ export class Game {
     const nowSec = now / 1000;
 
     this.panByKeys(realDt);
-
+    this.advance(now);
+    if (this.exited) return;
     const tickDt = 1 / this.sim.world.rules.tickRate;
-    if (this.speed > 0 && this.sim.state.outcome === 'playing') {
-      this.acc += realDt * this.speed;
-      let steps = 0;
-      while (this.acc >= tickDt && steps < MAX_STEPS_PER_FRAME) {
-        this.prev = snapshot(this.sim.state);
-        const events = this.sim.step();
-        this.effects.update(nowSec);
-        this.effects.push(events, this.sim.state);
-        this.hud.onEvents(events);
-        this.ai?.onStep(events);
-        this.acc -= tickDt;
-        steps++;
-      }
-      if (steps === MAX_STEPS_PER_FRAME) this.acc = 0; // can't keep up: drop time rather than spiral
-    }
     const alpha = Math.min(1, this.acc / tickDt);
 
     if (this.selectedId != null && !this.sim.state.entities[this.selectedId]) this.selectedId = null;
@@ -211,15 +365,61 @@ export class Game {
       now: nowSec,
       buildMode: this.buildDef != null,
       hoverId: this.hoverId,
+      localSide: this.localSide,
     });
     this.effects.draw(this.ctx, this.cam);
     this.hud.update(this.selectedId);
-    if (this.ai && now - this.aiStatusAt > 400) {
+    if (now - this.aiStatusAt > 200) {
       this.aiStatusAt = now;
-      this.updateAiStatus();
+      if (this.ais.length) this.updateAiStatus();
+      this.updateNetStatus(now);
     }
     this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
+
+  /** Runs the simulation up to wall-clock `now` (ms): fixed ticks at `speed`, or lockstep ticks in network games. */
+  private advance(now: number): void {
+    const realDt = Math.min(this.lockstep ? NET_MAX_LAG : 0.25, (now - this.lastStep) / 1000);
+    this.lastStep = now;
+    const nowSec = now / 1000;
+    const tickDt = 1 / this.sim.world.rules.tickRate;
+    if (this.sim.state.outcome !== 'playing') return;
+    const ls = this.lockstep;
+    if (ls) {
+      this.acc = Math.min(this.acc + realDt, NET_MAX_LAG);
+      let steps = 0;
+      while (this.acc >= tickDt && steps < MAX_STEPS_PER_FRAME) {
+        if (!ls.ready()) break;
+        this.prev = snapshot(this.sim.state);
+        this.afterStep(ls.step() ?? [], nowSec);
+        this.acc -= tickDt;
+        steps++;
+        if (this.exited) return;
+      }
+      const stalled = this.acc >= tickDt && steps < MAX_STEPS_PER_FRAME && this.sim.state.outcome === 'playing';
+      if (!stalled) this.stallSince = 0;
+      else if (!this.stallSince) this.stallSince = now;
+      if (stalled && steps === 0) this.acc = Math.min(this.acc, tickDt * 1.5); // don't render-extrapolate while waiting
+      return;
+    }
+    if (this.speed <= 0) return;
+    this.acc += realDt * this.speed;
+    let steps = 0;
+    while (this.acc >= tickDt && steps < MAX_STEPS_PER_FRAME) {
+      this.prev = snapshot(this.sim.state);
+      this.afterStep(this.sim.step(), nowSec);
+      this.acc -= tickDt;
+      steps++;
+    }
+    if (steps === MAX_STEPS_PER_FRAME) this.acc = 0; // can't keep up: drop time rather than spiral
+  }
+
+  private afterStep(events: GameEvent[], nowSec: number): void {
+    this.effects.update(nowSec);
+    this.effects.push(events, this.sim.state);
+    this.hud.onEvents(events);
+    for (const ai of this.ais) ai.onStep(events);
+  }
 
   private resize(): void {
     const r = this.container.getBoundingClientRect();
@@ -240,8 +440,10 @@ export class Game {
     const x = Math.floor(m.x - w / 2 + 0.5);
     const y = Math.floor(m.y - h / 2 + 0.5);
     const def = this.sim.defs.towers.get(this.buildDef) ?? this.sim.defs.buildings.get(this.buildDef);
-    const affordable = !!def && this.sim.state.sides.player.money >= def.cost;
-    const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, 'player', x, y, w, h);
+    const side = this.localSide;
+    if (!side) return null;
+    const affordable = !!def && this.sim.state.sides[side].money >= def.cost;
+    const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h);
     return { defId: this.buildDef, x, y, w, h, valid };
   }
 
@@ -334,19 +536,22 @@ export class Game {
         else this.selectedId = null;
       } else if (e.code === 'Space') {
         e.preventDefault();
-        this.setSpeed(this.speed === 0 ? this.lastSpeed : 0);
+        if (!this.opts.net) this.setSpeed(this.speed === 0 ? this.lastSpeed : 0);
       } else if (/^Digit[1-9]$/.test(e.code)) {
-        const list = buildableDefs(this.sim.world, this.sim.defs, this.sim.state.sides.player);
+        if (!this.localSide) return;
+        const list = buildableDefs(this.sim.world, this.sim.defs, this.sim.state.sides[this.localSide]);
         const d = list[Number(e.code.slice(5)) - 1];
         if (d) this.setBuild(this.buildDef === d.id ? null : d.id);
       } else if (e.code === 'Delete' || e.code === 'Backspace') {
         const s = this.selectedId != null ? this.sim.state.entities[this.selectedId] : undefined;
-        if (s && s.side === 'player' && s.kind !== 'unit') {
-          this.sim.enqueue({ type: 'sell', side: 'player', entityId: s.id });
+        if (s && this.localSide && s.side === this.localSide && s.kind !== 'unit') {
+          this.issue({ type: 'sell', side: this.localSide, entityId: s.id });
           this.selectedId = null;
         }
       } else if (e.code === 'KeyF') {
         this.cam.fit(this.sim.grid.width, this.sim.grid.height, HUD_INSET);
+      } else if (e.code === 'KeyH') {
+        this.focusHome();
       }
     });
     this.on(window, 'keyup', (e) => { this.keys.delete(e.code); });
@@ -361,8 +566,8 @@ export class Game {
   private leftClick(sx: number, sy: number, shift: boolean): void {
     if (this.buildDef) {
       const g = this.ghost();
-      if (g && g.valid) {
-        this.sim.enqueue({ type: 'build', side: 'player', defId: g.defId, x: g.x, y: g.y });
+      if (g && g.valid && this.localSide) {
+        this.issue({ type: 'build', side: this.localSide, defId: g.defId, x: g.x, y: g.y });
         if (!shift) this.buildDef = null;
       }
       return;

@@ -2,7 +2,9 @@
 /** Entry point: main menu -> game screen / world editor (play tests return to the editor). */
 import './ui/style.css';
 import type { World, WorldInput } from './core/schema';
-import { Game } from './ui/game';
+import { Game, type NetGameOptions } from './ui/game';
+import type { LaunchOptions, WavesOption } from './net/protocol';
+import { openNetDialog } from './ui/net-dialog';
 import { getDefaultWorld, parseWorld } from './ui/sim-factory';
 import { mountEditor, type EditorHandle } from './editor/editor';
 import { AUTOSAVE_SLOT, loadSlot, template } from './editor/io';
@@ -33,19 +35,89 @@ function button(text: string, onClick: () => void, cls = ''): HTMLButtonElement 
   return b;
 }
 
+// ---------------------------------------------------------------- launch options (menu, localStorage)
+
+type MenuMode = 'hvc' | 'cvc';
+interface MenuChoice { mode: MenuMode; side: 'player' | 'enemy'; waves: WavesOption }
+const CHOICE_KEY = 'td.launch.v1';
+
+function loadChoice(): MenuChoice {
+  const d: MenuChoice = { mode: 'hvc', side: 'player', waves: 'world' };
+  try {
+    const o = JSON.parse(localStorage.getItem(CHOICE_KEY) ?? '{}') as Partial<MenuChoice>;
+    return {
+      mode: o.mode === 'cvc' ? 'cvc' : d.mode,
+      side: o.side === 'enemy' ? 'enemy' : d.side,
+      waves: o.waves === 'off' ? 'off' : d.waves,
+    };
+  } catch {
+    return d;
+  }
+}
+
+function saveChoice(c: MenuChoice): void {
+  try { localStorage.setItem(CHOICE_KEY, JSON.stringify(c)); } catch { /* no storage */ }
+}
+
+function launchOf(c: MenuChoice): LaunchOptions {
+  if (c.mode === 'cvc') return { player: 'ai', enemy: 'ai', waves: c.waves };
+  return c.side === 'enemy' ? { player: 'ai', enemy: 'human', waves: c.waves } : { player: 'human', enemy: 'ai', waves: c.waves };
+}
+
+function select<T extends string>(options: [T, string][], value: T, onChange: (v: T) => void): HTMLSelectElement {
+  const s = el('select');
+  for (const [v, text] of options) {
+    const o = el('option', '', text);
+    o.value = v;
+    s.append(o);
+  }
+  s.value = value;
+  s.addEventListener('change', () => onChange(s.value as T));
+  return s;
+}
+
+function menuOptions(choice: MenuChoice): HTMLElement {
+  const box = el('div', 'menu-options');
+  const sideSel = select<'player' | 'enemy'>([['player', 'Blue (player)'], ['enemy', 'Red (enemy)']], choice.side, (v) => { choice.side = v; saveChoice(choice); });
+  const sideLbl = el('span', 'muted', 'Play as');
+  const sync = () => { sideSel.disabled = choice.mode === 'cvc'; };
+  const modeSel = select<MenuMode>([['hvc', 'Human vs Computer'], ['cvc', 'Computer vs Computer (watch)']], choice.mode, (v) => {
+    choice.mode = v;
+    saveChoice(choice);
+    sync();
+  });
+  const waves = el('input');
+  waves.type = 'checkbox';
+  waves.checked = choice.waves !== 'off';
+  waves.addEventListener('change', () => { choice.waves = waves.checked ? 'world' : 'off'; saveChoice(choice); });
+  const wavesLbl = el('label', 'check');
+  wavesLbl.append(waves, el('span', '', 'Waves from the world'));
+  sync();
+  box.append(el('span', 'muted', 'Mode'), modeSel, sideLbl, sideSel, el('span', 'muted', 'Waves'), wavesLbl);
+  return box;
+}
+
 function showMenu(message?: { text: string; details?: string[] }): void {
   clear();
   const { source, errors } = getDefaultWorld();
+  const choice = loadChoice();
   const menu = el('div', 'menu');
   menu.append(
     el('h1', '', 'Tower Defense RTS'),
     el('div', 'muted', 'Hold the line. Keep the ammo flowing.'),
+    menuOptions(choice),
   );
   const buttons = el('div', 'menu-buttons');
   buttons.append(
-    button('Play demo', () => startGame(getDefaultWorld().world), 'primary'),
+    button('Play demo', () => startGame(getDefaultWorld().world, launchOf(choice)), 'primary'),
+    button('Network game…', () => openNetDialog({
+      world: getDefaultWorld().world,
+      worldLabel: 'demo world',
+      waves: choice.waves,
+      onStart: startNetGame,
+    })),
     button('Editor', showEditorChooser),
-    button('Import world JSON…', importWorld),
+    button('Import world JSON…', () => importWorld(launchOf(choice))),
     button('Settings', () => openSettingsDialog()),
   );
   menu.append(buttons);
@@ -111,7 +183,7 @@ function playFromEditor(world: World): void {
   });
 }
 
-function importWorld(): void {
+function importWorld(launch: LaunchOptions): void {
   const input = el('input');
   input.type = 'file';
   input.accept = '.json,application/json';
@@ -126,17 +198,31 @@ function importWorld(): void {
       return;
     }
     const r = parseWorld(json);
-    if (r.world) startGame(r.world);
+    if (r.world) startGame(r.world, launch);
     else showMenu({ text: `${f.name}: world validation failed`, details: r.errors });
   });
   input.click();
 }
 
-function startGame(world: World): void {
+function exitToMenu(message?: string): void {
+  showMenu(message ? { text: message } : undefined);
+}
+
+function startGame(world: World, launch: LaunchOptions): void {
   clear();
   const screen = el('div', 'screen');
   app.append(screen);
-  game = new Game(screen, world, { onExit: () => showMenu() });
+  game = new Game(screen, world, { onExit: exitToMenu, launch });
+}
+
+function startNetGame(world: World, net: NetGameOptions, waves: WavesOption): void {
+  clear();
+  const screen = el('div', 'screen');
+  app.append(screen);
+  const launch: LaunchOptions = net.side === 'player'
+    ? { player: 'human', enemy: 'remote', waves }
+    : { player: 'remote', enemy: 'human', waves };
+  game = new Game(screen, world, { onExit: exitToMenu, launch, net });
 }
 
 showMenu();
