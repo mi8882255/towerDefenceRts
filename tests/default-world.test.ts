@@ -22,6 +22,13 @@ describe('default world', () => {
     for (const lang of ['ru', 'uk']) expect(w.meta.loc[lang]?.briefing, `meta.loc.${lang}`).toBeTruthy();
   });
 
+  it('armor classes / ammo / weapons / terrain have ru / uk names; upgrades also ru / uk descriptions', () => {
+    for (const d of [...w.armorClasses, ...w.ammoTypes, ...w.weapons, ...w.terrainTypes, ...w.upgrades]) {
+      for (const lang of ['ru', 'uk']) expect(d.loc[lang]?.name, `${d.id} loc.${lang}.name`).toBeTruthy();
+    }
+    for (const u of w.upgrades) for (const lang of ['ru', 'uk']) expect(u.loc[lang]?.description, `${u.id} loc.${lang}.description`).toBeTruthy();
+  });
+
   it('aircraft: locked, launched from an airfield, unlocked by research, far pricier than infantry', () => {
     const planes = w.units.filter((u) => u.movement === 'air' && u.behavior !== 'supply');
     expect(planes.length).toBeGreaterThan(0);

@@ -54,23 +54,63 @@
   "armorClasses": [
     {
       "id": "infantry",
-      "name": "Infantry"
+      "name": "Infantry",
+      "loc": {
+        "ru": {
+          "name": "Пехота"
+        },
+        "uk": {
+          "name": "Піхота"
+        }
+      }
     },
     {
       "id": "light",
-      "name": "Light Vehicle"
+      "name": "Light Vehicle",
+      "loc": {
+        "ru": {
+          "name": "Лёгкая техника"
+        },
+        "uk": {
+          "name": "Легка техніка"
+        }
+      }
     },
     {
       "id": "armored",
-      "name": "Armored"
+      "name": "Armored",
+      "loc": {
+        "ru": {
+          "name": "Бронетехника"
+        },
+        "uk": {
+          "name": "Бронетехніка"
+        }
+      }
     },
     {
       "id": "structure",
-      "name": "Structure"
+      "name": "Structure",
+      "loc": {
+        "ru": {
+          "name": "Сооружение"
+        },
+        "uk": {
+          "name": "Споруда"
+        }
+      }
     },
     {
       "id": "air",
-      "name": "Air"
+      "name": "Air",
+      "loc": {
+        "ru": {
+          "name": "Авиация"
+        },
+        "uk": {
+          "name": "Авіація"
+        }
+      }
     }
   ],
   "ammoTypes": [
@@ -87,7 +127,15 @@
       },
       "splashRadius": 0,
       "cost": 0.1,
-      "color": "#f2d16b"
+      "color": "#f2d16b",
+      "loc": {
+        "ru": {
+          "name": "Винтовочные патроны"
+        },
+        "uk": {
+          "name": "Гвинтівкові набої"
+        }
+      }
     },
     {
       "id": "ap_shells",
@@ -102,7 +150,15 @@
       },
       "splashRadius": 0,
       "cost": 0.6,
-      "color": "#c0c8d4"
+      "color": "#c0c8d4",
+      "loc": {
+        "ru": {
+          "name": "Бронебойные снаряды"
+        },
+        "uk": {
+          "name": "Бронебійні снаряди"
+        }
+      }
     },
     {
       "id": "he_shells",
@@ -117,7 +173,15 @@
       },
       "splashRadius": 1.2,
       "cost": 0.5,
-      "color": "#ff8a3d"
+      "color": "#ff8a3d",
+      "loc": {
+        "ru": {
+          "name": "Фугасные снаряды"
+        },
+        "uk": {
+          "name": "Фугасні снаряди"
+        }
+      }
     },
     {
       "id": "aa_flak",
@@ -132,7 +196,15 @@
       },
       "splashRadius": 0.8,
       "cost": 0.4,
-      "color": "#7ee0ff"
+      "color": "#7ee0ff",
+      "loc": {
+        "ru": {
+          "name": "Зенитные снаряды"
+        },
+        "uk": {
+          "name": "Зенітні снаряди"
+        }
+      }
     },
     {
       "id": "missiles",
@@ -147,7 +219,15 @@
       },
       "splashRadius": 0.3,
       "cost": 1.5,
-      "color": "#ff4d6d"
+      "color": "#ff4d6d",
+      "loc": {
+        "ru": {
+          "name": "Ракеты"
+        },
+        "uk": {
+          "name": "Ракети"
+        }
+      }
     },
     {
       "id": "fuel",
@@ -156,7 +236,15 @@
       "vsArmor": {},
       "splashRadius": 0,
       "cost": 0.1,
-      "color": "#d9a400"
+      "color": "#d9a400",
+      "loc": {
+        "ru": {
+          "name": "Топливо"
+        },
+        "uk": {
+          "name": "Пальне"
+        }
+      }
     }
   ],
   "weapons": [
@@ -174,7 +262,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Пулемёт"
+        },
+        "uk": {
+          "name": "Кулемет"
+        }
+      }
     },
     {
       "id": "autocannon",
@@ -192,7 +288,15 @@
         "ground"
       ],
       "fireArc": 180,
-      "damageMul": 0.4
+      "damageMul": 0.4,
+      "loc": {
+        "ru": {
+          "name": "Автопушка"
+        },
+        "uk": {
+          "name": "Автоматична гармата"
+        }
+      }
     },
     {
       "id": "cannon_heavy",
@@ -210,7 +314,15 @@
         "ground"
       ],
       "fireArc": 180,
-      "damageMul": 1.6
+      "damageMul": 1.6,
+      "loc": {
+        "ru": {
+          "name": "Тяжёлое орудие"
+        },
+        "uk": {
+          "name": "Важка гармата"
+        }
+      }
     },
     {
       "id": "flak_gun",
@@ -226,7 +338,15 @@
       "targets": [
         "air"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Зенитное орудие"
+        },
+        "uk": {
+          "name": "Зенітна гармата"
+        }
+      }
     },
     {
       "id": "sam_launcher",
@@ -243,7 +363,15 @@
         "air",
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Зенитная ракетная установка"
+        },
+        "uk": {
+          "name": "Зенітна ракетна установка"
+        }
+      }
     },
     {
       "id": "rifle",
@@ -259,7 +387,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Винтовка"
+        },
+        "uk": {
+          "name": "Гвинтівка"
+        }
+      }
     },
     {
       "id": "tank_gun",
@@ -276,7 +412,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Танковая пушка"
+        },
+        "uk": {
+          "name": "Танкова гармата"
+        }
+      }
     },
     {
       "id": "rocket_pod",
@@ -293,7 +437,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Блок НАР"
+        },
+        "uk": {
+          "name": "Блок НАР"
+        }
+      }
     },
     {
       "id": "bomb",
@@ -310,7 +462,15 @@
         "ground"
       ],
       "fireArc": 180,
-      "damageMul": 2.5
+      "damageMul": 2.5,
+      "loc": {
+        "ru": {
+          "name": "Бомба"
+        },
+        "uk": {
+          "name": "Бомба"
+        }
+      }
     }
   ],
   "towers": [
@@ -1011,7 +1171,17 @@
           "value": 1.6
         }
       ],
-      "description": "Turret turns 60% faster."
+      "description": "Turret turns 60% faster.",
+      "loc": {
+        "ru": {
+          "name": "Привод башни",
+          "description": "Башня поворачивается на 60% быстрее."
+        },
+        "uk": {
+          "name": "Привід башти",
+          "description": "Башта повертається на 60% швидше."
+        }
+      }
     },
     {
       "id": "up_radar",
@@ -1037,7 +1207,17 @@
           "value": 0.3
         }
       ],
-      "description": "+2 detection range and +0.3 detection accuracy: reveals stealth units."
+      "description": "+2 detection range and +0.3 detection accuracy: reveals stealth units.",
+      "loc": {
+        "ru": {
+          "name": "Радар",
+          "description": "+2 к дальности обнаружения и +0,3 к точности обнаружения: выявляет стелс-юниты."
+        },
+        "uk": {
+          "name": "Радар",
+          "description": "+2 до дальності виявлення і +0,3 до точності виявлення: виявляє стелс-юніти."
+        }
+      }
     },
     {
       "id": "up_ammo_rack",
@@ -1057,7 +1237,17 @@
           "value": 1.5
         }
       ],
-      "description": "+50% ammo capacity: longer between resupplies."
+      "description": "+50% ammo capacity: longer between resupplies.",
+      "loc": {
+        "ru": {
+          "name": "Боеукладка",
+          "description": "+50% к боезапасу: реже нужно пополнение."
+        },
+        "uk": {
+          "name": "Боєукладка",
+          "description": "+50% до боєзапасу: рідше потрібне поповнення."
+        }
+      }
     },
     {
       "id": "up_coax_mg",
@@ -1075,7 +1265,17 @@
           "weaponId": "mg"
         }
       ],
-      "description": "Adds a machine gun to fend off infantry."
+      "description": "Adds a machine gun to fend off infantry.",
+      "loc": {
+        "ru": {
+          "name": "Спаренный пулемёт",
+          "description": "Добавляет пулемёт для защиты от пехоты."
+        },
+        "uk": {
+          "name": "Спарений кулемет",
+          "description": "Додає кулемет для захисту від піхоти."
+        }
+      }
     },
     {
       "id": "research_aa_shells",
@@ -1095,7 +1295,17 @@
           "layer": "air"
         }
       ],
-      "description": "Cannon towers can also fire at aircraft."
+      "description": "Cannon towers can also fire at aircraft.",
+      "loc": {
+        "ru": {
+          "name": "Зенитные снаряды",
+          "description": "Пушечные башни могут стрелять и по авиации."
+        },
+        "uk": {
+          "name": "Зенітні снаряди",
+          "description": "Гарматні вежі можуть стріляти й по авіації."
+        }
+      }
     },
     {
       "id": "research_missiles",
@@ -1113,7 +1323,17 @@
           "defId": "missile_tower"
         }
       ],
-      "description": "Unlocks the Missile Tower (long-range, hits air and ground)."
+      "description": "Unlocks the Missile Tower (long-range, hits air and ground).",
+      "loc": {
+        "ru": {
+          "name": "Ракетные технологии",
+          "description": "Открывает Ракетную башню (дальнобойная, бьёт по воздушным и наземным целям)."
+        },
+        "uk": {
+          "name": "Ракетні технології",
+          "description": "Відкриває Ракетну вежу (далекобійна, вражає повітряні й наземні цілі)."
+        }
+      }
     },
     {
       "id": "research_airfield",
@@ -1132,7 +1352,17 @@
           "defId": "airfield"
         }
       ],
-      "description": "Unlocks the Airfield: rearms and refuels aircraft, stores supplies."
+      "description": "Unlocks the Airfield: rearms and refuels aircraft, stores supplies.",
+      "loc": {
+        "ru": {
+          "name": "Аэродром",
+          "description": "Открывает Аэродром: перевооружает и заправляет авиацию, хранит припасы."
+        },
+        "uk": {
+          "name": "Аеродром",
+          "description": "Відкриває Аеродром: переозброює і заправляє авіацію, зберігає припаси."
+        }
+      }
     },
     {
       "id": "research_aviation",
@@ -1161,7 +1391,17 @@
           "defId": "stealth_drone"
         }
       ],
-      "description": "Unlocks attack planes, bombers and stealth drones (launched from an airfield)."
+      "description": "Unlocks attack planes, bombers and stealth drones (launched from an airfield).",
+      "loc": {
+        "ru": {
+          "name": "Боевая авиация",
+          "description": "Открывает штурмовики, бомбардировщики и стелс-дроны (взлетают с аэродрома)."
+        },
+        "uk": {
+          "name": "Бойова авіація",
+          "description": "Відкриває штурмовики, бомбардувальники та стелс-дрони (злітають з аеродрому)."
+        }
+      }
     },
     {
       "id": "research_heli_logistics",
@@ -1182,7 +1422,17 @@
           "defId": "supply_heli"
         }
       ],
-      "description": "Unlocks the Supply Helicopter, which can resupply towers far from roads."
+      "description": "Unlocks the Supply Helicopter, which can resupply towers far from roads.",
+      "loc": {
+        "ru": {
+          "name": "Вертолётное снабжение",
+          "description": "Открывает Вертолёт снабжения, который может пополнять башни вдали от дорог."
+        },
+        "uk": {
+          "name": "Гелікоптерне постачання",
+          "description": "Відкриває Гелікоптер постачання, який може поповнювати вежі далеко від доріг."
+        }
+      }
     },
     {
       "id": "research_better_optics",
@@ -1202,7 +1452,17 @@
           "value": 1.15
         }
       ],
-      "description": "+15% accuracy for all towers."
+      "description": "+15% accuracy for all towers.",
+      "loc": {
+        "ru": {
+          "name": "Улучшенная оптика",
+          "description": "+15% к точности всех башен."
+        },
+        "uk": {
+          "name": "Покращена оптика",
+          "description": "+15% до влучності всіх веж."
+        }
+      }
     },
     {
       "id": "research_fast_factory",
@@ -1224,7 +1484,17 @@
           "value": 1.5
         }
       ],
-      "description": "Ammo factories produce 50% faster."
+      "description": "Ammo factories produce 50% faster.",
+      "loc": {
+        "ru": {
+          "name": "Ускоренное производство",
+          "description": "Оружейные заводы производят на 50% быстрее."
+        },
+        "uk": {
+          "name": "Прискорене виробництво",
+          "description": "Збройові заводи виробляють на 50% швидше."
+        }
+      }
     }
   ],
   "terrainTypes": [
@@ -1232,6 +1502,14 @@
       "id": "grass",
       "char": ".",
       "name": "Grass",
+      "loc": {
+        "ru": {
+          "name": "Трава"
+        },
+        "uk": {
+          "name": "Трава"
+        }
+      },
       "groundCost": 1,
       "isRoad": false,
       "buildable": true,
@@ -1241,6 +1519,14 @@
       "id": "road",
       "char": "=",
       "name": "Road",
+      "loc": {
+        "ru": {
+          "name": "Дорога"
+        },
+        "uk": {
+          "name": "Дорога"
+        }
+      },
       "groundCost": 0.7,
       "isRoad": true,
       "buildable": false,
@@ -1250,6 +1536,14 @@
       "id": "bridge",
       "char": "b",
       "name": "Bridge",
+      "loc": {
+        "ru": {
+          "name": "Мост"
+        },
+        "uk": {
+          "name": "Міст"
+        }
+      },
       "groundCost": 1,
       "isRoad": true,
       "buildable": false,
@@ -1259,6 +1553,14 @@
       "id": "forest",
       "char": "f",
       "name": "Forest",
+      "loc": {
+        "ru": {
+          "name": "Лес"
+        },
+        "uk": {
+          "name": "Ліс"
+        }
+      },
       "groundCost": 2.5,
       "isRoad": false,
       "buildable": true,
@@ -1268,6 +1570,14 @@
       "id": "rock",
       "char": "#",
       "name": "Rock",
+      "loc": {
+        "ru": {
+          "name": "Скалы"
+        },
+        "uk": {
+          "name": "Скелі"
+        }
+      },
       "groundCost": null,
       "isRoad": false,
       "buildable": false,
@@ -1277,6 +1587,14 @@
       "id": "water",
       "char": "~",
       "name": "Water",
+      "loc": {
+        "ru": {
+          "name": "Вода"
+        },
+        "uk": {
+          "name": "Вода"
+        }
+      },
       "groundCost": null,
       "isRoad": false,
       "buildable": false,

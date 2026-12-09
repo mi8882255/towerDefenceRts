@@ -53,23 +53,63 @@
   "armorClasses": [
     {
       "id": "infantry",
-      "name": "Infantry"
+      "name": "Infantry",
+      "loc": {
+        "ru": {
+          "name": "Пехота"
+        },
+        "uk": {
+          "name": "Піхота"
+        }
+      }
     },
     {
       "id": "light",
-      "name": "Light Vehicle"
+      "name": "Light Vehicle",
+      "loc": {
+        "ru": {
+          "name": "Лёгкая техника"
+        },
+        "uk": {
+          "name": "Легка техніка"
+        }
+      }
     },
     {
       "id": "armored",
-      "name": "Armored"
+      "name": "Armored",
+      "loc": {
+        "ru": {
+          "name": "Бронетехника"
+        },
+        "uk": {
+          "name": "Бронетехніка"
+        }
+      }
     },
     {
       "id": "structure",
-      "name": "Structure"
+      "name": "Structure",
+      "loc": {
+        "ru": {
+          "name": "Сооружение"
+        },
+        "uk": {
+          "name": "Споруда"
+        }
+      }
     },
     {
       "id": "air",
-      "name": "Air"
+      "name": "Air",
+      "loc": {
+        "ru": {
+          "name": "Авиация"
+        },
+        "uk": {
+          "name": "Авіація"
+        }
+      }
     }
   ],
   "ammoTypes": [
@@ -86,7 +126,15 @@
       },
       "splashRadius": 0,
       "cost": 0.1,
-      "color": "#f2d16b"
+      "color": "#f2d16b",
+      "loc": {
+        "ru": {
+          "name": "Винтовочные патроны"
+        },
+        "uk": {
+          "name": "Гвинтівкові набої"
+        }
+      }
     }
   ],
   "weapons": [
@@ -104,7 +152,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Пулемёт"
+        },
+        "uk": {
+          "name": "Кулемет"
+        }
+      }
     },
     {
       "id": "rifle",
@@ -120,7 +176,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Винтовка"
+        },
+        "uk": {
+          "name": "Гвинтівка"
+        }
+      }
     }
   ],
   "towers": [
@@ -319,6 +383,14 @@
       "id": "grass",
       "char": ".",
       "name": "Grass",
+      "loc": {
+        "ru": {
+          "name": "Трава"
+        },
+        "uk": {
+          "name": "Трава"
+        }
+      },
       "groundCost": 1,
       "isRoad": false,
       "buildable": true,
@@ -328,6 +400,14 @@
       "id": "road",
       "char": "=",
       "name": "Road",
+      "loc": {
+        "ru": {
+          "name": "Дорога"
+        },
+        "uk": {
+          "name": "Дорога"
+        }
+      },
       "groundCost": 0.7,
       "isRoad": true,
       "buildable": false,
@@ -337,6 +417,14 @@
       "id": "bridge",
       "char": "b",
       "name": "Bridge",
+      "loc": {
+        "ru": {
+          "name": "Мост"
+        },
+        "uk": {
+          "name": "Міст"
+        }
+      },
       "groundCost": 1,
       "isRoad": true,
       "buildable": false,
@@ -346,6 +434,14 @@
       "id": "forest",
       "char": "f",
       "name": "Forest",
+      "loc": {
+        "ru": {
+          "name": "Лес"
+        },
+        "uk": {
+          "name": "Ліс"
+        }
+      },
       "groundCost": 2.5,
       "isRoad": false,
       "buildable": true,
@@ -355,6 +451,14 @@
       "id": "rock",
       "char": "#",
       "name": "Rock",
+      "loc": {
+        "ru": {
+          "name": "Скалы"
+        },
+        "uk": {
+          "name": "Скелі"
+        }
+      },
       "groundCost": null,
       "isRoad": false,
       "buildable": false,
@@ -364,6 +468,14 @@
       "id": "water",
       "char": "~",
       "name": "Water",
+      "loc": {
+        "ru": {
+          "name": "Вода"
+        },
+        "uk": {
+          "name": "Вода"
+        }
+      },
       "groundCost": null,
       "isRoad": false,
       "buildable": false,

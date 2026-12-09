@@ -52,12 +52,12 @@ const world = {
     squads: { enabled: false } },
   ...defs,
   terrainTypes: [
-    { id: 'grass', char: '.', name: 'Grass', groundCost: 1, isRoad: false, buildable: true, color: '#3f6b35' },
-    { id: 'road', char: '=', name: 'Road', groundCost: 0.7, isRoad: true, buildable: false, color: '#8a7a5c' },
-    { id: 'bridge', char: 'b', name: 'Bridge', groundCost: 1, isRoad: true, buildable: false, color: '#6e5a3a' },
-    { id: 'forest', char: 'f', name: 'Forest', groundCost: 2.5, isRoad: false, buildable: true, color: '#2a4d27' },
-    { id: 'rock', char: '#', name: 'Rock', groundCost: null, isRoad: false, buildable: false, color: '#6b6b6b' },
-    { id: 'water', char: '~', name: 'Water', groundCost: null, isRoad: false, buildable: false, color: '#2d5f8a' },
+    { id: 'grass', char: '.', name: 'Grass', loc: { ru: { name: 'Трава' }, uk: { name: 'Трава' } }, groundCost: 1, isRoad: false, buildable: true, color: '#3f6b35' },
+    { id: 'road', char: '=', name: 'Road', loc: { ru: { name: 'Дорога' }, uk: { name: 'Дорога' } }, groundCost: 0.7, isRoad: true, buildable: false, color: '#8a7a5c' },
+    { id: 'bridge', char: 'b', name: 'Bridge', loc: { ru: { name: 'Мост' }, uk: { name: 'Міст' } }, groundCost: 1, isRoad: true, buildable: false, color: '#6e5a3a' },
+    { id: 'forest', char: 'f', name: 'Forest', loc: { ru: { name: 'Лес' }, uk: { name: 'Ліс' } }, groundCost: 2.5, isRoad: false, buildable: true, color: '#2a4d27' },
+    { id: 'rock', char: '#', name: 'Rock', loc: { ru: { name: 'Скалы' }, uk: { name: 'Скелі' } }, groundCost: null, isRoad: false, buildable: false, color: '#6b6b6b' },
+    { id: 'water', char: '~', name: 'Water', loc: { ru: { name: 'Вода' }, uk: { name: 'Вода' } }, groundCost: null, isRoad: false, buildable: false, color: '#2d5f8a' },
   ],
   map: {
     width: W, height: H, rows: g.map((r) => r.join('')),

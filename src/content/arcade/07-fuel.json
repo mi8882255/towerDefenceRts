@@ -54,23 +54,63 @@
   "armorClasses": [
     {
       "id": "infantry",
-      "name": "Infantry"
+      "name": "Infantry",
+      "loc": {
+        "ru": {
+          "name": "Пехота"
+        },
+        "uk": {
+          "name": "Піхота"
+        }
+      }
     },
     {
       "id": "light",
-      "name": "Light Vehicle"
+      "name": "Light Vehicle",
+      "loc": {
+        "ru": {
+          "name": "Лёгкая техника"
+        },
+        "uk": {
+          "name": "Легка техніка"
+        }
+      }
     },
     {
       "id": "armored",
-      "name": "Armored"
+      "name": "Armored",
+      "loc": {
+        "ru": {
+          "name": "Бронетехника"
+        },
+        "uk": {
+          "name": "Бронетехніка"
+        }
+      }
     },
     {
       "id": "structure",
-      "name": "Structure"
+      "name": "Structure",
+      "loc": {
+        "ru": {
+          "name": "Сооружение"
+        },
+        "uk": {
+          "name": "Споруда"
+        }
+      }
     },
     {
       "id": "air",
-      "name": "Air"
+      "name": "Air",
+      "loc": {
+        "ru": {
+          "name": "Авиация"
+        },
+        "uk": {
+          "name": "Авіація"
+        }
+      }
     }
   ],
   "ammoTypes": [
@@ -87,7 +127,15 @@
       },
       "splashRadius": 0,
       "cost": 0.1,
-      "color": "#f2d16b"
+      "color": "#f2d16b",
+      "loc": {
+        "ru": {
+          "name": "Винтовочные патроны"
+        },
+        "uk": {
+          "name": "Гвинтівкові набої"
+        }
+      }
     },
     {
       "id": "ap_shells",
@@ -102,7 +150,15 @@
       },
       "splashRadius": 0,
       "cost": 0.6,
-      "color": "#c0c8d4"
+      "color": "#c0c8d4",
+      "loc": {
+        "ru": {
+          "name": "Бронебойные снаряды"
+        },
+        "uk": {
+          "name": "Бронебійні снаряди"
+        }
+      }
     },
     {
       "id": "he_shells",
@@ -117,7 +173,15 @@
       },
       "splashRadius": 1.2,
       "cost": 0.5,
-      "color": "#ff8a3d"
+      "color": "#ff8a3d",
+      "loc": {
+        "ru": {
+          "name": "Фугасные снаряды"
+        },
+        "uk": {
+          "name": "Фугасні снаряди"
+        }
+      }
     },
     {
       "id": "aa_flak",
@@ -132,7 +196,15 @@
       },
       "splashRadius": 0.8,
       "cost": 0.4,
-      "color": "#7ee0ff"
+      "color": "#7ee0ff",
+      "loc": {
+        "ru": {
+          "name": "Зенитные снаряды"
+        },
+        "uk": {
+          "name": "Зенітні снаряди"
+        }
+      }
     },
     {
       "id": "missiles",
@@ -147,7 +219,15 @@
       },
       "splashRadius": 0.3,
       "cost": 1.5,
-      "color": "#ff4d6d"
+      "color": "#ff4d6d",
+      "loc": {
+        "ru": {
+          "name": "Ракеты"
+        },
+        "uk": {
+          "name": "Ракети"
+        }
+      }
     },
     {
       "id": "fuel",
@@ -156,7 +236,15 @@
       "vsArmor": {},
       "splashRadius": 0,
       "cost": 0.1,
-      "color": "#d9a400"
+      "color": "#d9a400",
+      "loc": {
+        "ru": {
+          "name": "Топливо"
+        },
+        "uk": {
+          "name": "Пальне"
+        }
+      }
     }
   ],
   "weapons": [
@@ -174,7 +262,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Пулемёт"
+        },
+        "uk": {
+          "name": "Кулемет"
+        }
+      }
     },
     {
       "id": "autocannon",
@@ -192,7 +288,15 @@
         "ground"
       ],
       "fireArc": 180,
-      "damageMul": 0.4
+      "damageMul": 0.4,
+      "loc": {
+        "ru": {
+          "name": "Автопушка"
+        },
+        "uk": {
+          "name": "Автоматична гармата"
+        }
+      }
     },
     {
       "id": "cannon_heavy",
@@ -210,7 +314,15 @@
         "ground"
       ],
       "fireArc": 180,
-      "damageMul": 1.6
+      "damageMul": 1.6,
+      "loc": {
+        "ru": {
+          "name": "Тяжёлое орудие"
+        },
+        "uk": {
+          "name": "Важка гармата"
+        }
+      }
     },
     {
       "id": "flak_gun",
@@ -226,7 +338,15 @@
       "targets": [
         "air"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Зенитное орудие"
+        },
+        "uk": {
+          "name": "Зенітна гармата"
+        }
+      }
     },
     {
       "id": "rifle",
@@ -242,7 +362,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Винтовка"
+        },
+        "uk": {
+          "name": "Гвинтівка"
+        }
+      }
     },
     {
       "id": "tank_gun",
@@ -259,7 +387,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Танковая пушка"
+        },
+        "uk": {
+          "name": "Танкова гармата"
+        }
+      }
     },
     {
       "id": "rocket_pod",
@@ -276,7 +412,15 @@
       "targets": [
         "ground"
       ],
-      "fireArc": 180
+      "fireArc": 180,
+      "loc": {
+        "ru": {
+          "name": "Блок НАР"
+        },
+        "uk": {
+          "name": "Блок НАР"
+        }
+      }
     }
   ],
   "towers": [
@@ -810,6 +954,16 @@
         }
       ],
       "description": "Turret turns 60% faster.",
+      "loc": {
+        "ru": {
+          "name": "Привод башни",
+          "description": "Башня поворачивается на 60% быстрее."
+        },
+        "uk": {
+          "name": "Привід башти",
+          "description": "Башта повертається на 60% швидше."
+        }
+      },
       "requires": []
     },
     {
@@ -831,6 +985,16 @@
         }
       ],
       "description": "+50% ammo capacity: longer between resupplies.",
+      "loc": {
+        "ru": {
+          "name": "Боеукладка",
+          "description": "+50% к боезапасу: реже нужно пополнение."
+        },
+        "uk": {
+          "name": "Боєукладка",
+          "description": "+50% до боєзапасу: рідше потрібне поповнення."
+        }
+      },
       "requires": []
     }
   ],
@@ -839,6 +1003,14 @@
       "id": "grass",
       "char": ".",
       "name": "Grass",
+      "loc": {
+        "ru": {
+          "name": "Трава"
+        },
+        "uk": {
+          "name": "Трава"
+        }
+      },
       "groundCost": 1,
       "isRoad": false,
       "buildable": true,
@@ -848,6 +1020,14 @@
       "id": "road",
       "char": "=",
       "name": "Road",
+      "loc": {
+        "ru": {
+          "name": "Дорога"
+        },
+        "uk": {
+          "name": "Дорога"
+        }
+      },
       "groundCost": 0.7,
       "isRoad": true,
       "buildable": false,
@@ -857,6 +1037,14 @@
       "id": "bridge",
       "char": "b",
       "name": "Bridge",
+      "loc": {
+        "ru": {
+          "name": "Мост"
+        },
+        "uk": {
+          "name": "Міст"
+        }
+      },
       "groundCost": 1,
       "isRoad": true,
       "buildable": false,
@@ -866,6 +1054,14 @@
       "id": "forest",
       "char": "f",
       "name": "Forest",
+      "loc": {
+        "ru": {
+          "name": "Лес"
+        },
+        "uk": {
+          "name": "Ліс"
+        }
+      },
       "groundCost": 2.5,
       "isRoad": false,
       "buildable": true,
@@ -875,6 +1071,14 @@
       "id": "rock",
       "char": "#",
       "name": "Rock",
+      "loc": {
+        "ru": {
+          "name": "Скалы"
+        },
+        "uk": {
+          "name": "Скелі"
+        }
+      },
       "groundCost": null,
       "isRoad": false,
       "buildable": false,
@@ -884,6 +1088,14 @@
       "id": "water",
       "char": "~",
       "name": "Water",
+      "loc": {
+        "ru": {
+          "name": "Вода"
+        },
+        "uk": {
+          "name": "Вода"
+        }
+      },
       "groundCost": null,
       "isRoad": false,
       "buildable": false,
