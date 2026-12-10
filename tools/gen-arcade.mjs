@@ -5,7 +5,7 @@
 // files are written only when this script is run directly.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { rtsDefs, rtsRules, startBuildersWave } from './rts-overlay.mjs';
+import { rtsDefs, rtsRules, rtsTerrainTypes, rtsExtraDefs, startBuildersWave } from './rts-overlay.mjs';
 const root = new URL('..', import.meta.url).pathname;
 export const DEFS = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
 const OUT = root + 'src/content/arcade/';
@@ -503,6 +503,7 @@ export function writeLevels(dir, levels) {
     const crew = CREW_LEVELS[L.slug];
     if (crew) {
       rtsDefs(L.defs, DEFS.ammoTypes.find((a) => a.id === 'materials'), DEFS.upgrades);
+      rtsExtraDefs(L.defs); // phase 16c: terrain works, observer
       rtsRules(L.rules);
       L.map.buildZones = []; // build anywhere
       for (const [defId, x, y] of crew.placed ?? []) L.map.structures.push({ defId, side: 'player', x, y });
@@ -511,7 +512,7 @@ export function writeLevels(dir, levels) {
       for (const side of ['player', 'enemy']) if (crew[side]) L.waves.unshift(startBuildersWave(side, sp[side], 'infantry', 4, crew[side].map(([x, y]) => ['mg_nest', x, y])));
     }
     const world = {
-      formatVersion: 1, meta: L.meta, rules: { ...L.rules, offRoad: RTS_LEVELS.has(L.slug) }, ...L.defs, terrainTypes: TERRAIN, map: L.map, waves: L.waves,
+      formatVersion: 1, meta: L.meta, rules: { ...L.rules, offRoad: RTS_LEVELS.has(L.slug) }, ...L.defs, terrainTypes: crew ? rtsTerrainTypes(TERRAIN) : TERRAIN, map: L.map, waves: L.waves,
       ai: L.ai ?? { enemy: 'none', thinkInterval: 10, personality: '' },
     };
     fs.writeFileSync(dir + L.slug + '.json', JSON.stringify(world, null, 2) + '\n');

@@ -22,6 +22,61 @@ export const RTS_FAST_RESEARCH = ['research_fast_production_1', 'research_fast_p
 /** Phase 15d: detectionRange multiplier of hidden (camouflaged) units / structures in RTS worlds (rules.orders.camoDetectionMul) */
 export const RTS_CAMO_DETECTION_MUL = 0.8;
 
+/** Phase 16c: terrain camouflage of RTS worlds (TerrainType.camoRevealMul): forest hides well, sand / mud badly, roads and bridges not at all */
+export const RTS_CAMO_MUL = { forest: 0.4, sand: 1.6, road: null, bridge: null };
+
+/** Phase 16c: the sand terrain type RTS worlds add (cost between grass and forest; not in the TD palette, so TD worlds stay byte-identical) */
+export const SAND_TYPE = {
+  id: 'sand', char: 'd', name: 'Sand', groundCost: 1.4,
+  loc: { ru: { name: 'Песок' }, uk: { name: 'Пісок' } },
+  moveCost: { foot: 1.5, wheeled: 2.4, tracked: 1.8 }, isRoad: false, buildable: true, color: '#c8b36a',
+};
+
+/** Terrain works (phase 16): road laying and forest clearing, buildable by the player in RTS worlds (not locked) */
+export const TERRAIN_WORKS = [
+  {
+    id: 'road_work', name: 'Road works', kind: 'terrain', cost: 10, hp: 50, armorClass: 'structure', detectionRange: 0, weapons: [],
+    w: 1, h: 1, buildTime: 20, crew: 2, materials: 20, color: '#8a7a5c',
+    terrainWork: { to: 'road', from: ['grass', 'sand', 'forest'] },
+    description: 'Lays one road tile over grass, sand or forest. Slow, cheap, needs builders and a little material. Roads cannot hide camouflaged units and let trucks and vehicles move fast.',
+    loc: { ru: { name: 'Прокладка дороги', description: 'Превращает одну клетку травы, песка или леса в дорогу. Медленно и дёшево, нужны строители и немного материалов. На дороге нельзя замаскироваться, зато по ней быстро едет техника.' },
+      uk: { name: 'Прокладання дороги', description: 'Перетворює одну клітинку трави, піску або лісу на дорогу. Повільно й дешево, потрібні будівельники та трохи матеріалів. На дорозі не замаскуватися, зате по ній швидко їде техніка.' } },
+  },
+  {
+    id: 'clear_forest', name: 'Clear forest', kind: 'terrain', cost: 5, hp: 50, armorClass: 'structure', detectionRange: 0, weapons: [],
+    w: 1, h: 1, buildTime: 15, crew: 2, materials: 0, color: '#6b8a3a',
+    terrainWork: { to: 'grass', from: ['forest'] },
+    description: 'Fells one forest tile into grass: no more cover for ambushes, easier to cross. Builders only, no materials.',
+    loc: { ru: { name: 'Вырубка леса', description: 'Вырубает одну клетку леса в траву: больше нет укрытия для засад, проходить легче. Нужны только строители, материалы не нужны.' },
+      uk: { name: 'Вирубка лісу', description: 'Вирубує одну клітинку лісу в траву: немає більше укриття для засідок, проходити легше. Потрібні лише будівельники, матеріали не потрібні.' } },
+  },
+];
+
+/** Observer: cheap unarmed scout that digs in and hides; sees camouflaged units (high detectionAccuracy) */
+export const OBSERVER_UNIT = {
+  id: 'observer', name: 'Observer', cost: 120, hp: 40, armorClass: 'infantry', turnRate: 180, detectionRange: 6, detectionAccuracy: 0.9,
+  weapons: [], movement: 'road', mobility: 'foot', speed: 0.55, behavior: 'assault', bounty: 20, radius: 0.25, color: '#e0d8a0',
+  requiresBuilding: 'barracks', produceTime: 8, abilities: ['entrench', 'camouflage'],
+  description: 'Unarmed scout with sharp eyes: sees camouflaged units from afar and spots for artillery. Digs in and hides; keep it out of sight and out of the fight.',
+  loc: { ru: { name: 'Наблюдатель', description: 'Безоружный разведчик с острым зрением: видит замаскированных с большого расстояния и корректирует артиллерию. Окапывается и прячется; держите его вне боя.' },
+    uk: { name: 'Спостерігач', description: 'Беззбройний розвідник із гострим зором: бачить замаскованих здалеку та коригує артилерію. Окопується й ховається; тримайте його поза боєм.' } },
+};
+
+/** Adds the RTS terrain palette changes (camo multipliers, sand) to a terrainTypes list; returns a new list. Idempotent. */
+export function rtsTerrainTypes(types) {
+  const out = structuredClone(types);
+  for (const t of out) if (Object.hasOwn(RTS_CAMO_MUL, t.id)) t.camoRevealMul = RTS_CAMO_MUL[t.id];
+  if (!out.some((t) => t.id === 'sand')) { const s = structuredClone(SAND_TYPE); s.camoRevealMul = RTS_CAMO_MUL.sand; out.push(s); }
+  return out;
+}
+
+/** Adds the terrain works (and the observer, when there is a barracks) to a defs object ({ buildings, units }) of an RTS world. Idempotent. */
+export function rtsExtraDefs(defs) {
+  for (const w of TERRAIN_WORKS) if (!defs.buildings.some((b) => b.id === w.id)) defs.buildings.push(structuredClone(w));
+  if (defs.buildings.some((b) => b.kind === 'barracks') && !defs.units.some((u) => u.id === 'observer')) defs.units.push(structuredClone(OBSERVER_UNIT));
+  return defs;
+}
+
 /** Re-times towers / buildings / units of a defs object ({ towers, buildings, units, ammoTypes }) in place. Idempotent. */
 export function rtsDefs(defs, materialsAmmo, all) {
   for (const coll of ['towers', 'buildings']) for (const d of defs[coll]) {
@@ -54,11 +109,16 @@ export function rtsRules(rules) {
     crews: { enabled: true, recruit: true, guardAfter: true },
   };
   rules.construction.plans = { enabled: true, maxPlans: 4 };
-  rules.construction.guardKeepBuilders = 1;
+  rules.construction.guardKeepBuilders = 2;
+  // phase 16c: terrain camouflage, field construction, trucks for building materials, artillery friendly fire
+  rules.construction.camoDenyRadius = 3;
+  rules.construction.guardMaxNonCombat = 1;
+  rules.logistics = { ...(rules.logistics ?? {}), constructionTrucks: 1 };
+  rules.artillery = { ...(rules.artillery ?? {}), spotterScatterMul: 1.2, friendlyDugInMul: 0.3, autoTargetClearance: 3 };
   if (rules.retreat) rules.retreat.resumeFuelFraction = 0.7;
   rules.production = { enabled: true, maxQueue: 20 };
   // phase 15d: hiding costs vision in RTS worlds
-  rules.orders = { ...(rules.orders ?? {}), camoDetectionMul: RTS_CAMO_DETECTION_MUL };
+  rules.orders = { ...(rules.orders ?? {}), camoDetectionMul: RTS_CAMO_DETECTION_MUL, camoRevealRange: 2.5 };
   return rules;
 }
 

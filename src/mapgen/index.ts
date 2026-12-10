@@ -131,7 +131,7 @@ function pickDefs(base: World): Picked {
   const weaponGround = new Map(base.weapons.map((w) => [w.id, w.targets.includes('ground')]));
   const towers = byCost(base.towers.filter((t) => !t.locked && !t.camouflage && t.weapons.some((w) => weaponGround.get(w))));
   const builder = byCost(base.units.filter((u) => !u.locked && u.movement !== 'air' && u.abilities.includes('build')))[0];
-  const waveUnits = byCost(base.units.filter((u) => !u.locked && u.movement !== 'air' && (u.behavior === 'assault' || u.behavior === 'entrench' || u.behavior === 'raider')));
+  const waveUnits = byCost(base.units.filter((u) => !u.locked && u.movement !== 'air' && u.weapons.length > 0 && (u.behavior === 'assault' || u.behavior === 'entrench' || u.behavior === 'raider')));
   return { hq, factory, refinery, barracks, extractor, towers, waveUnits, builder };
 }
 

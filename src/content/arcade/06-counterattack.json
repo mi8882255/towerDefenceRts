@@ -27,7 +27,8 @@
       "maxServiceDistance": 30,
       "dangerMemory": 45,
       "dangerRadius": 3,
-      "avoidVisibleThreats": true
+      "avoidVisibleThreats": true,
+      "constructionTrucks": 1
     },
     "fuel": {
       "enabled": false
@@ -74,14 +75,22 @@
         "enabled": true,
         "maxPlans": 4
       },
-      "guardKeepBuilders": 1
+      "guardKeepBuilders": 2,
+      "camoDenyRadius": 3,
+      "guardMaxNonCombat": 1
+    },
+    "artillery": {
+      "spotterScatterMul": 1.2,
+      "friendlyDugInMul": 0.3,
+      "autoTargetClearance": 3
     },
     "production": {
       "enabled": true,
       "maxQueue": 20
     },
     "orders": {
-      "camoDetectionMul": 0.8
+      "camoDetectionMul": 0.8,
+      "camoRevealRange": 2.5
     },
     "offRoad": true
   },
@@ -587,6 +596,41 @@
       },
       "mobility": "wheeled",
       "produceTime": 10
+    },
+    {
+      "id": "observer",
+      "name": "Observer",
+      "cost": 120,
+      "hp": 40,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 6,
+      "detectionAccuracy": 0.9,
+      "weapons": [],
+      "movement": "road",
+      "mobility": "foot",
+      "speed": 0.55,
+      "behavior": "assault",
+      "bounty": 20,
+      "radius": 0.25,
+      "color": "#e0d8a0",
+      "requiresBuilding": "barracks",
+      "produceTime": 8,
+      "abilities": [
+        "entrench",
+        "camouflage"
+      ],
+      "description": "Unarmed scout with sharp eyes: sees camouflaged units from afar and spots for artillery. Digs in and hides; keep it out of sight and out of the fight.",
+      "loc": {
+        "ru": {
+          "name": "Наблюдатель",
+          "description": "Безоружный разведчик с острым зрением: видит замаскированных с большого расстояния и корректирует артиллерию. Окапывается и прячется; держите его вне боя."
+        },
+        "uk": {
+          "name": "Спостерігач",
+          "description": "Беззбройний розвідник із гострим зором: бачить замаскованих здалеку та коригує артилерію. Окопується й ховається; тримайте його поза боєм."
+        }
+      }
     }
   ],
   "buildings": [
@@ -707,6 +751,74 @@
           "description": "Дешевий передовий склад: невеликий запас набоїв і пального біля наступаючих, де вантажівки завантажуються, а юніти, що відступили, поповнюються. Будується швидко, але тендітний і помітний."
         }
       }
+    },
+    {
+      "id": "road_work",
+      "name": "Road works",
+      "kind": "terrain",
+      "cost": 10,
+      "hp": 50,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "w": 1,
+      "h": 1,
+      "buildTime": 20,
+      "crew": 2,
+      "materials": 20,
+      "color": "#8a7a5c",
+      "terrainWork": {
+        "to": "road",
+        "from": [
+          "grass",
+          "sand",
+          "forest"
+        ]
+      },
+      "description": "Lays one road tile over grass, sand or forest. Slow, cheap, needs builders and a little material. Roads cannot hide camouflaged units and let trucks and vehicles move fast.",
+      "loc": {
+        "ru": {
+          "name": "Прокладка дороги",
+          "description": "Превращает одну клетку травы, песка или леса в дорогу. Медленно и дёшево, нужны строители и немного материалов. На дороге нельзя замаскироваться, зато по ней быстро едет техника."
+        },
+        "uk": {
+          "name": "Прокладання дороги",
+          "description": "Перетворює одну клітинку трави, піску або лісу на дорогу. Повільно й дешево, потрібні будівельники та трохи матеріалів. На дорозі не замаскуватися, зате по ній швидко їде техніка."
+        }
+      }
+    },
+    {
+      "id": "clear_forest",
+      "name": "Clear forest",
+      "kind": "terrain",
+      "cost": 5,
+      "hp": 50,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "w": 1,
+      "h": 1,
+      "buildTime": 15,
+      "crew": 2,
+      "materials": 0,
+      "color": "#6b8a3a",
+      "terrainWork": {
+        "to": "grass",
+        "from": [
+          "forest"
+        ]
+      },
+      "description": "Fells one forest tile into grass: no more cover for ambushes, easier to cross. Builders only, no materials.",
+      "loc": {
+        "ru": {
+          "name": "Вырубка леса",
+          "description": "Вырубает одну клетку леса в траву: больше нет укрытия для засад, проходить легче. Нужны только строители, материалы не нужны."
+        },
+        "uk": {
+          "name": "Вирубка лісу",
+          "description": "Вирубує одну клітинку лісу в траву: немає більше укриття для засідок, проходити легше. Потрібні лише будівельники, матеріали не потрібні."
+        }
+      }
     }
   ],
   "upgrades": [
@@ -816,7 +928,8 @@
       },
       "isRoad": true,
       "buildable": false,
-      "color": "#8a7a5c"
+      "color": "#8a7a5c",
+      "camoRevealMul": null
     },
     {
       "id": "bridge",
@@ -838,7 +951,8 @@
       },
       "isRoad": true,
       "buildable": false,
-      "color": "#6e5a3a"
+      "color": "#6e5a3a",
+      "camoRevealMul": null
     },
     {
       "id": "forest",
@@ -860,7 +974,8 @@
       },
       "isRoad": false,
       "buildable": true,
-      "color": "#2a4d27"
+      "color": "#2a4d27",
+      "camoRevealMul": 0.4
     },
     {
       "id": "mountain",
@@ -972,6 +1087,29 @@
       "isRoad": false,
       "buildable": false,
       "color": "#5f8fa8"
+    },
+    {
+      "id": "sand",
+      "char": "d",
+      "name": "Sand",
+      "groundCost": 1.4,
+      "loc": {
+        "ru": {
+          "name": "Песок"
+        },
+        "uk": {
+          "name": "Пісок"
+        }
+      },
+      "moveCost": {
+        "foot": 1.5,
+        "wheeled": 2.4,
+        "tracked": 1.8
+      },
+      "isRoad": false,
+      "buildable": true,
+      "color": "#c8b36a",
+      "camoRevealMul": 1.6
     }
   ],
   "map": {

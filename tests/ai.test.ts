@@ -401,7 +401,7 @@ describe('LlmAi parsing and validation', () => {
     const raw: unknown[] = [
       { type: 'build', side: 'player', defId: 'mg_nest', x: spot.x, y: spot.y },       // ok, side forced
       { type: 'build', defId: 'mg_nest', x: spot.x, y: spot.y },                       // same tile again
-      { type: 'build', defId: 'mg_nest', x: 50, y: 17 },                                // road tile
+      { type: 'build', defId: 'mg_nest', x: 70, y: 44 },                                // road tile
       { type: 'build', defId: 'mg_nest', x: 5, y: 5 },                                  // player's zone
       { type: 'build', defId: 'missile_tower', x: v.spots.tower[1].x, y: v.spots.tower[1].y }, // locked
       { type: 'build', defId: 'hq', x: 40, y: 2 },

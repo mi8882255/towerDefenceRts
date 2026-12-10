@@ -100,7 +100,7 @@ describe('default world', () => {
     // (phase 15b: the artillery battery is the slow, 3-man exception)
     for (const t of w.towers.filter((x) => x.id !== 'artillery_battery')) { expect(t.buildTime, t.id).toBeGreaterThanOrEqual(30); expect(t.buildTime, t.id).toBeLessThanOrEqual(90); expect(t.crew).toBe(2); }
     expect(w.towers.find((t) => t.id === 'flak_tower')!.buildTime).toBeGreaterThanOrEqual(40);
-    for (const b of w.buildings.filter((x) => x.kind !== 'hq')) { expect(b.buildTime, b.id).toBeGreaterThanOrEqual(40); expect(b.buildTime, b.id).toBeLessThanOrEqual(120); }
+    for (const b of w.buildings.filter((x) => x.kind !== 'hq' && x.kind !== 'terrain')) { expect(b.buildTime, b.id).toBeGreaterThanOrEqual(40); expect(b.buildTime, b.id).toBeLessThanOrEqual(120); }
     // starting builders: a free wave at 0 per side that starts two sites
     for (const side of ['player', 'enemy']) {
       const s = w.waves.find((x) => x.at === 0 && x.side === side)!;
@@ -181,7 +181,7 @@ describe('default world', () => {
     expect(r2.requires).toEqual([r1.id]);
     expect(w.upgrades.some((u) => u.id === 'research_fast_factory')).toBe(false);
     expect(w.rules.construction.plans).toEqual({ enabled: true, maxPlans: 4 });
-    expect(w.rules.construction.guardKeepBuilders).toBe(1);
+    expect(w.rules.construction.guardKeepBuilders).toBe(2);
     expect(w.rules.retreat.resumeFuelFraction).toBe(0.7);
   });
 });

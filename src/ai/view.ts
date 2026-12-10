@@ -378,7 +378,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (crewsOn) info.crew = t.crew;
     return info;
   });
-  const buildings: AiBuildingInfo[] = world.buildings.filter((b) => b.kind !== 'hq' && isUnlocked(ctx, side, b.id)).map((b) => {
+  const buildings: AiBuildingInfo[] = world.buildings.filter((b) => b.kind !== 'hq' && b.kind !== 'terrain' && isUnlocked(ctx, side, b.id)).map((b) => { // phase 16c: terrain works are the player's (the AI never builds them): not in the list
     const info: AiBuildingInfo = { id: b.id, cost: b.cost, kind: b.kind, w: b.w, h: b.h };
     if (b.kind === 'factory') info.produces = [...b.produces];
     if (b.income > 0) info.income = b.income;
@@ -395,7 +395,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     launchFrom.get(e.defId)!.push(e.id);
   }
   const units: AiUnitInfo[] = world.units
-    .filter((u) => u.behavior !== 'supply' && u.behavior !== 'engineer' && isUnlocked(ctx, side, u.id))
+    .filter((u) => u.behavior !== 'supply' && u.behavior !== 'engineer' && u.weapons.length > 0 && isUnlocked(ctx, side, u.id)) // (phase 16c: unarmed scouts such as the observer are not army)
     .map((u) => {
       const p = probe(side, 'unit', u.id);
       const info: AiUnitInfo = {

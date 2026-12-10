@@ -14,10 +14,36 @@ const waveScale = Number(argOf('--waves') ?? 0.5);
 const base = validateWorld(JSON.parse(readFileSync(argOf('--base') ?? resolve(here, '../src/content/default-world.json'), 'utf8')));
 if (!base.world) throw new Error(base.errors.join('\n'));
 
-const world = generateWorld(base.world, {
+// phase 16c: mapgen's terrain roles are found by properties (the cheapest costlier-than-grass buildable type is the "forest"), so the
+// sand of the demo would be picked as forest: it is hidden from the generator and sand patches are painted on afterwards.
+const sandType = base.world.terrainTypes.find((t) => t.id === 'sand');
+const origTypes = base.world.terrainTypes, origBuildings = base.world.buildings;
+const forGen = { ...base.world, terrainTypes: origTypes.filter((t) => t.id !== 'sand'),
+  buildings: origBuildings.map((b) => (b.terrainWork ? { ...b, terrainWork: { ...b.terrainWork, from: b.terrainWork.from.filter((f) => f !== 'sand') } } : b)) };
+
+const world = generateWorld(forGen, {
   seed: 1109, width: 96, height: 65, symmetry: 'mirror', lanes: 3, rivers: true, bridges: 2,
   obstacles: 0.45, mountains: 0.6, swamps: 0.3, deposits: 4, startMoney: 800, income: 3, waves: 'mirrored', waveScale,
 });
+world.terrainTypes = origTypes;
+world.buildings = world.buildings.map((b) => (b.terrainWork ? origBuildings.find((o) => o.id === b.id) ?? b : b));
+if (sandType) {
+  // sand patches on plain grass, mirrored (x -> W-1-x), away from structures, spawns and the first columns of each base
+  const W = world.map.width, H = world.map.height;
+  const rows = world.map.rows.map((r) => r.split(''));
+  const grass = origTypes.find((t) => t.id === 'grass')!.char;
+  const taken = (x: number, y: number) => world.map.structures.some((s) => Math.abs(s.x + 1 - x) < 5 && Math.abs(s.y + 1 - y) < 5);
+  let k = 7;
+  const rnd = () => ((k = (Math.imul(k, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let n = 0; n < 14; n++) {
+    const cx = 18 + Math.floor(rnd() * (W / 2 - 24)), cy = 3 + Math.floor(rnd() * (H - 6)), r = 1 + Math.floor(rnd() * 3);
+    for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 > r * r + 1 || x < 0 || y < 0 || x >= W || y >= H || taken(x, y) || taken(W - 1 - x, y)) continue;
+      if (rows[y][x] === grass && rows[y][W - 1 - x] === grass) { rows[y][x] = sandType.char; rows[y][W - 1 - x] = sandType.char; }
+    }
+  }
+  world.map.rows = rows.map((r) => r.join(''));
+}
 world.meta = {
   name: 'Duel: Crossroads',
   author: 'mapgen',

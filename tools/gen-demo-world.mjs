@@ -1,8 +1,8 @@
 // Generates src/content/default-world.json from tools/demo-defs.json + a procedurally drawn map.
-// Usage: node tools/gen-demo-world.mjs [--waves 0.4] [--cut 12] [--income 12] [--money 1500] [--ex 3] [--depot x,y|''] [--hq at] [--out path]
+// Usage: node tools/gen-demo-world.mjs [--waves 0.4] [--income 12] [--money 1500] [--ex 3] [--depot x,y|''] [--hq at] [--out path]
 //   --waves S  multiplies the unit counts of every wave (default 0.5, 14b; 1 = full waves); --out writes elsewhere (e.g. for probes).
 import fs from 'node:fs';
-import { rtsDefs, rtsRules, startBuildersWave, scaleWaves } from './rts-overlay.mjs';
+import { rtsDefs, rtsRules, rtsTerrainTypes, rtsExtraDefs, startBuildersWave, scaleWaves } from './rts-overlay.mjs';
 const root = new URL('..', import.meta.url).pathname;
 const defs = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
 const argv = process.argv.slice(2);
@@ -14,76 +14,88 @@ const HQ_MODE = argOf('--hq', 'at');
 const START_MONEY = Number(argOf('--money', 1500));
 const INCOME = Number(argOf('--income', 12));
 const EXTRA_EX = Number(argOf('--ex', 3)); // extra extractors that stand from the start (rear 2nd deposit, front, contested north)
-const DEPOT = argOf('--depot', '34,29').split(',').filter(Boolean).map(Number);
+const DEPOT = argOf('--depot', '44,41').split(',').filter(Boolean).map(Number);
 const OUT = argOf('--out', root + 'src/content/default-world.json');
 // phase 13e: the demo is an RTS world: crews, materials, timed production (the structures' / units' times re-set from the TD values)
 rtsDefs(defs, defs.ammoTypes.find((a) => a.id === 'materials'), defs.upgrades);
+rtsExtraDefs(defs);
 const hq = defs.buildings.find((b) => b.id === 'hq');
 if (HQ_MODE === 'hp' || HQ_MODE === 'both') hq.hp = 2500;
 if (HQ_MODE === 'at' || HQ_MODE === 'both') hq.weapons = [...hq.weapons, 'tank_gun'];
 
-// phase 16: the field between the bases is compressed: the strip [CUT_FROM, CUT_FROM + CUT) of each half is removed (features there are
-// pulled onto its edge), so the map is 96 - 2*CUT wide. The AI launches its final leg only when the enemy HQ is within ~48 route tiles of its last depot.
-const CUT = Number(argOf('--cut', 12)), CUT_FROM = 22;
+// phase 16c: a big map (110 x 90 before the cut, 90 x 90 by default). Half = 55 columns, mirrored; the field between the bases is wide enough that field depots, forward
+// extractors and the army's staging area matter (the AI's final leg starts only when the enemy HQ is within ~48 route tiles of its last depot).
+// --cut N removes the strip [22, 22 + N) of each half (features there are pulled onto its edge): the map is 110 - 2N wide (default 10 -> 90 wide: the scripted AI vs AI finishes ~8/10 games there, ~3-4/10 at 110 wide, see ARCHITECTURE 16c)
+const CUT = Number(argOf('--cut', 10)), CUT_FROM = 22;
 const X = (x) => (x < CUT_FROM ? x : Math.max(CUT_FROM, x - CUT));
-const W = 96 - 2 * CUT, H = 64;
+const FOR_X = (l) => l.map(([x, ...r]) => [X(x), ...r]);
+const W = 110 - 2 * CUT, H = 90;
 const g = Array.from({ length: H }, () => Array(W).fill('.'));
 const set = (x, y, c) => { if (x >= 0 && y >= 0 && x < W && y < H) g[y][x] = c; };
 const blob = (cx, cy, r, c) => { for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r + 1) set(x, y, c); };
 
 // Phase 11c/12d: the map is exactly mirror-symmetric (x -> W-1-x): tiles, roads, deposits, spawns, structures and build zones.
-// Everything is drawn for the player half (x < 48) and mirrored for the enemy.
+// Everything is drawn for the player half (x < 55) and mirrored for the enemy.
 const MX = (x) => W - 1 - x;
 const mirror = (list) => list.map(([x, y, ...r]) => [MX(x), y, ...r]);
 const both = (list) => [...list, ...mirror(list)];
-// Terrain (phase 12d). Forests slow everything; mountains stop vehicles (infantry crosses slowly); swamps stop wheels and slow tracks;
+// Terrain. Forests (phase 16: good camouflage, ambush spots by the roads and bridges, a few by the bases so that clearing has a purpose),
+// sand (phase 16: bad camouflage), mountains stop vehicles (infantry crosses slowly); swamps stop wheels and slow tracks;
 // the river is crossed by three bridges (all) and two fords (infantry and tanks, slowly).
-const FORESTS = [[12, 4, 3], [30, 5, 2], [26, 20, 2], [8, 48, 2], [22, 58, 3], [34, 44, 2], [36, 18, 2], [14, 20, 1], [16, 40, 1]];
-const MOUNTAINS = [[34, 25, 3], [37, 26, 2], [34, 37, 3], [37, 36, 2],        // a canyon round the main road
-  [26, 17, 2], [29, 19, 2], [24, 22, 2], [26, 45, 2], [29, 43, 2], [24, 40, 2], // north / south ridges
-  [18, 4, 1], [18, 59, 1], [42, 6, 1], [42, 57, 1]];
-const SWAMPS = [[36, 14, 2], [40, 18, 3], [43, 22, 2], [36, 49, 2], [40, 45, 3], [43, 41, 2], [28, 31, 0], [20, 26, 1], [20, 37, 1]];
-const FOR_X = (l) => l.map(([x, ...r]) => [X(x), ...r]);
+const FORESTS = [
+  [28, 12, 2], [36, 17, 2], [49, 11, 2], [47, 17, 2], [28, 77, 2], [36, 72, 2], [49, 78, 2], [47, 72, 2],  // beside the north / south roads and bridges
+  [30, 40, 2], [35, 48, 2], [51, 40, 2], [51, 48, 2], [22, 41, 1],                                              // beside the main road and its bridge
+  [13, 39, 2], [13, 50, 2], [20, 31, 2], [20, 58, 2], [11, 28, 2], [11, 61, 2],                                // by the bases: ambush cover for raiders
+  [8, 8, 3], [8, 81, 3], [40, 6, 2], [40, 83, 2], [24, 24, 2], [24, 65, 2], [44, 30, 2], [44, 59, 2],
+];
+const SANDS = [[24, 30, 3], [30, 59, 3], [40, 22, 3], [41, 67, 3], [18, 20, 2], [18, 69, 2], [34, 8, 2], [34, 81, 2], [28, 44, 2], [14, 8, 2], [14, 81, 2], [44, 40, 1], [44, 49, 1]];
+const MOUNTAINS = [[40, 38, 3], [43, 39, 2], [40, 50, 3], [43, 49, 2],                                          // a canyon round the main road
+  [30, 22, 2], [33, 24, 2], [27, 29, 2], [30, 67, 2], [33, 65, 2], [27, 60, 2],                              // north / south ridges
+  [18, 4, 1], [18, 85, 1], [46, 6, 1], [46, 83, 1]];
+const SWAMPS = [[46, 20, 2], [49, 24, 3], [51, 28, 2], [46, 69, 2], [49, 65, 3], [51, 61, 2], [22, 33, 1], [22, 56, 1], [31, 35, 0], [31, 54, 0]];
+both(FOR_X(SANDS)).forEach(([x, y, r]) => blob(x, y, r, 'd'));
 both(FOR_X(FORESTS)).forEach(([x, y, r]) => blob(x, y, r, 'f'));
 both(FOR_X(MOUNTAINS)).forEach(([x, y, r]) => blob(x, y, r, '#'));
 both(FOR_X(SWAMPS)).forEach(([x, y, r]) => blob(x, y, r, 's'));
-// river down the middle (x = 46..49), straight so that it mirrors onto itself; fords at y 21-22 and 41-42
-for (let y = 0; y < H; y++) for (let x = W / 2 - 2; x <= W / 2 + 1; x++) set(x, y, [21, 22, 41, 42].includes(y) ? 'w' : '~');
+// river down the middle (x = 53..56), straight so that it mirrors onto itself; fords at y 29-30 and 59-60
+for (let y = 0; y < H; y++) for (let x = W / 2 - 2; x <= W / 2 + 1; x++) set(x, y, [29, 30, 59, 60].includes(y) ? 'w' : '~');
 // roads as polylines (axis-aligned segments); river tiles become bridges
 const road = (pts) => { for (let i = 1; i < pts.length; i++) { let [x, y] = pts[i - 1]; const [tx, ty] = pts[i];
   while (true) { set(x, y, g[y][x] === '~' || g[y][x] === 'b' ? 'b' : '='); if (x === tx && y === ty) break; x += Math.sign(tx - x); y += Math.sign(ty - y); } } };
 const ROADS = [
-  [[6, 31], [W - 7, 31]],                                      // main road
-  [[0, 12], [W - 1, 12]],                                      // north road (crosses the river by its own bridge)
-  [[0, 51], [W - 1, 51]],                                      // south road
-  [[16, 12], [16, 31]], [[16, 51], [16, 31]],               // links to the HQ hub
-  [[6, 31], [6, 22], [20, 22]],                             // rear supply roads
-  [[6, 31], [6, 40], [20, 40]],
+  [[6, 44], [W - 7, 44]],                                      // main road
+  [[0, 14], [W - 1, 14]],                                      // north road (crosses the river by its own bridge)
+  [[0, 75], [W - 1, 75]],                                      // south road
+  [[16, 14], [16, 44]], [[16, 75], [16, 44]],               // links to the HQ hub
+  [[6, 44], [6, 35], [20, 35]],                             // rear supply roads
+  [[6, 44], [6, 53], [20, 53]],
 ];
 for (const pts of ROADS) { road(pts); road(pts.map(([x, y]) => [MX(x), y])); }
-// ore deposits ('$', resource terrain), per side: two safe ones behind the line, one exposed by the south junction, and on each
-// bank of the river at the north and south edges the shared ones (see the shared build zones)
+// ore deposits ('$', resource terrain), per side: two safe ones behind the line, two on the flanks mid-field, one exposed by the canyon,
+// two far out on the north / south edges, and the shared ones on each bank at the very edge (see the shared build zones)
 const DEPOSITS = [
-  [[10, 25], [11, 25], [10, 26], [11, 26]], [[11, 35], [12, 35], [11, 36], [12, 36]],   // rear (the first one has a free extractor)
-  [[39, 33], [40, 33], [39, 34], [40, 34]],                                             // front, by the canyon
-  [[44, 1], [45, 1], [44, 2], [45, 2]], [[44, 60], [45, 60], [44, 61], [45, 61]],       // contested, north and south of the crossing
+  [[10, 38], [11, 38], [10, 39], [11, 39]], [[11, 48], [12, 48], [11, 49], [12, 49]],   // rear (the first one has a free extractor)
+  [[27, 24], [28, 24], [27, 25], [28, 25]], [[27, 64], [28, 64], [27, 65], [28, 65]],   // mid-field flanks
+  [[45, 46], [46, 46], [45, 47], [46, 47]],                                             // front, by the canyon
+  [[35, 3], [36, 3], [35, 4], [36, 4]], [[35, 85], [36, 85], [35, 86], [36, 86]],       // far edges
+  [[51, 1], [52, 1], [51, 2], [52, 2]], [[51, 87], [52, 87], [51, 88], [52, 88]],       // contested, north and south of the crossing
 ];
-for (const d0 of DEPOSITS) { const d = d0.map(([x, y]) => [X(x), y]); for (const [x, y] of [...d, ...d.map(([x, y]) => [MX(x), y])]) { if (g[y][x] !== '.') throw new Error(`deposit on '${g[y][x]}' at ${x},${y}`); set(x, y, '$'); } }
+for (const d0 of DEPOSITS) { const d = d0.map(([x, y]) => [X(x), y]); for (const [x, y] of [...d, ...d.map(([x, y]) => [MX(x), y])]) { if (g[y][x] === '~' || (CUT === 0 && g[y][x] === '#')) throw new Error(`deposit on '${g[y][x]}' at ${x},${y}`); set(x, y, '$'); } }
 
 // structures: the player's, mirrored for the enemy (top-left corner x' = W - x - w; towers 1x1, buildings 2x2 unless the def says otherwise)
 const sizeOf = (id) => (defs.towers.some((t) => t.id === id) ? 1 : (defs.buildings.find((e) => e.id === id).w ?? 2)); // towers are always 1x1
 const PLAYER_STRUCTURES = [
-  ['hq', 3, 28], ['ammo_factory', 4, 23], ['munitions_plant', 10, 33], ['refinery', 4, 20], ['airfield', 5, 41],
-  ['barracks', 8, 32], ['extractor', 10, 25], ['flak_tower', 8, 29],
-  ['mg_nest', 42, 29], ['cannon_tower', 40, 32], ['mg_nest', 42, 25],
-  ...[['extractor', 11, 35], ['extractor', 39, 33], ['extractor', 44, 1], ['extractor', 44, 60]].slice(0, EXTRA_EX),
+  ['hq', 3, 41], ['ammo_factory', 4, 36], ['munitions_plant', 10, 46], ['refinery', 4, 33], ['airfield', 5, 54],
+  ['barracks', 8, 45], ['extractor', 10, 38], ['flak_tower', 8, 42],
+  ['mg_nest', 49, 42], ['cannon_tower', 47, 45], ['mg_nest', 49, 38],
+  ...[['extractor', 11, 48], ['extractor', 45, 46], ['extractor', 27, 24]].slice(0, EXTRA_EX),
 ];
 if (DEPOT.length) PLAYER_STRUCTURES.push(['depot', DEPOT[0], DEPOT[1]]);
 const structures = [];
 const PS = PLAYER_STRUCTURES.map(([d, x, y]) => [d, X(x), y]);
 for (const [defId, x, y] of PS) structures.push({ defId, side: 'player', x, y });
 for (const [defId, x, y] of PS) structures.push({ defId, side: 'enemy', x: W - x - sizeOf(defId), y });
-const SPAWNS = [['north', 0, 12], ['south', 0, 51], ['main', 6, 31], ['air', 0, 33]];
+const SPAWNS = [['north', 0, 14], ['south', 0, 75], ['main', 6, 44], ['air', 0, 46]];
 const spawns = [
   ...SPAWNS.map(([n, x, y]) => ({ id: 'p_' + n, side: 'player', x, y })),
   ...SPAWNS.map(([n, x, y]) => ({ id: 'e_' + n, side: 'enemy', x: MX(x), y })),
@@ -132,7 +144,7 @@ const world = {
     // a fully repaired cannon tower costs ~80, well under its price; slow (0.7 %/s after 15 s: a HQ cannot out-heal an attack)
     repair: { enabled: true, delay: 15, rate: 0.007, costPerHp: 0.06 } }),
   ...defs,
-  terrainTypes: defs.terrainTypes,
+  terrainTypes: rtsTerrainTypes(defs.terrainTypes),
 
   map: {
     width: W, height: H, rows: g.map((r) => r.join('')),
@@ -159,7 +171,7 @@ const world = {
 // every wave also has a player-side copy that attacks the enemy (the sides are equal)
 world.waves = scaleWaves(world.waves, WAVE_SCALE).flatMap((w) => [w, { ...w, side: 'player', spawnId: w.spawnId.replace('e_', 'p_') }]);
 // starting builders: each side starts two MG nests behind its HQ with two builders each (they stay as the nests' guards)
-const START_SITES = [[8, 27], [8, 36]];
+const START_SITES = [[8, 40], [8, 49]];
 world.waves.unshift(
   startBuildersWave('player', 'p_main', 'infantry', 4, START_SITES.map(([x, y]) => ['mg_nest', x, y])),
   startBuildersWave('enemy', 'e_main', 'infantry', 4, START_SITES.map(([x, y]) => ['mg_nest', MX(x), y])),
