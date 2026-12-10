@@ -7,6 +7,7 @@ import type { Side, UnitAbility, UnitDef } from '../core/schema';
 import type { AmbushTrigger, Command, DefIndex, Entity, EntityId, GameState, SimContext } from '../core/types';
 import { effectiveStealth, entityAbilities, entityStat } from '../core/stats';
 import { moneyRepairActive } from '../core/upkeep';
+import { locName } from '../i18n';
 
 /** An own living unit that can take orders (not supply / engineer). */
 export function isOrderable(defs: DefIndex, e: Entity | undefined, side: Side | null): e is Entity {
@@ -129,10 +130,32 @@ export interface UnitOrderStatus {
   };
   guardOf: EntityId | null;
   speedLimit: number | null;
+  /** phase 12 movement orders (move / attack-move / hold / resupply); null = none */
+  motion: MotionStatus | null;
+  /** phase 12: logistics wants to serve it but every route is blocked by danger */
+  supplyBlocked: boolean;
+}
+
+export interface MotionStatus {
+  kind: 'move' | 'attackMove' | 'hold' | 'resupply';
+  /** move: reached the point and now holds it */
+  arrived: boolean;
+  x: number;
+  y: number;
+}
+
+/** Phase 12 movement order state of a unit (resupply = retreating / rearming by order), or null. */
+export function motionStatus(e: Entity): MotionStatus | null {
+  if (e.retreatReason === 'order' && (e.state === 'retreating' || e.state === 'rearming')) {
+    return { kind: 'resupply', arrived: false, x: e.x, y: e.y };
+  }
+  const o = e.order;
+  if (o?.type === 'move') return { kind: o.attack ? 'attackMove' : 'move', arrived: o.arrived, x: o.x, y: o.y };
+  if (o?.type === 'hold') return { kind: 'hold', arrived: true, x: o.x, y: o.y };
+  return null;
 }
 
 export function unitOrderStatus(ctx: SimContext, e: Entity): UnitOrderStatus {
-  // Phase 12 move / hold orders are not shown here yet (12e).
   const o = e.order?.type === 'entrench' || e.order?.type === 'ambush' ? e.order : undefined;
   let order: UnitOrderStatus['order'] = null;
   if (o) {
@@ -146,7 +169,7 @@ export function unitOrderStatus(ctx: SimContext, e: Entity): UnitOrderStatus {
       revealed: (e.revealed ?? 0) > 0,
     };
   }
-  return { order, guardOf: e.guardOf ?? null, speedLimit: e.speedLimit ?? null };
+  return { order, guardOf: e.guardOf ?? null, speedLimit: e.speedLimit ?? null, motion: motionStatus(e), supplyBlocked: !!e.supplyBlocked };
 }
 
 /** Own units guarding structure `id`, by id. */
@@ -222,7 +245,10 @@ export function speedRange(slowest: number): { min: number; max: number; step: n
 export type OrderPick =
   | { type: 'entrench' }
   | { type: 'ambush'; trigger: AmbushTrigger }
-  | { type: 'guard' };
+  | { type: 'guard' }
+  /** phase 12: click a point — move there / attack-move there */
+  | { type: 'move' }
+  | { type: 'attackMove' };
 
 /** Ambush trigger being edited in the panel (kept across panel rebuilds). */
 export interface AmbushDraft {
@@ -236,5 +262,54 @@ export function draftTrigger(d: AmbushDraft): AmbushTrigger {
   const out: AmbushTrigger = { minCount: Math.max(1, Math.floor(d.minCount) || 1) };
   if (d.armorClasses.length) out.armorClasses = [...d.armorClasses];
   if (d.unitIds.length) out.unitIds = [...d.unitIds];
+  return out;
+}
+
+// ------------------------------------------------------------------ phase 12e: move orders, queue, lab
+
+/** orderUnits move command to a map point (clamped inside the map); attack = attack-move. */
+export function moveCommand(side: Side, ids: readonly EntityId[], x: number, y: number, attack: boolean, mapW: number, mapH: number): Command {
+  const cx = Math.min(mapW - 0.01, Math.max(0, x)), cy = Math.min(mapH - 0.01, Math.max(0, y));
+  return { type: 'orderUnits', side, ids: [...ids], order: { type: 'move', x: cx, y: cy, attack } };
+}
+
+/** The world has labs and the side has no completed one: global research is not possible (core: 'requires a lab'). */
+export function needsLab(state: GameState, defs: DefIndex, worldBuildings: readonly { kind: string }[], side: Side): boolean {
+  if (!worldBuildings.some((b) => b.kind === 'lab')) return false;
+  for (const k in state.entities) {
+    const e = state.entities[k];
+    if (e.side === side && e.kind === 'building' && e.buildRemaining <= 0 && defs.buildings.get(e.defId)?.kind === 'lab') return false;
+  }
+  return true;
+}
+
+export interface QueueItem {
+  index: number;
+  /** localised name (with the target upgrade / unit) */
+  name: string;
+  cost: number;
+  color: string;
+  /** short type tag: build / research / unit / upgrade */
+  kind: 'build' | 'research' | 'unit' | 'upgrade';
+}
+
+/** The side's waiting commands as display items (names, costs, colours). */
+export function queueItems(defs: DefIndex, queue: readonly Command[] | undefined): QueueItem[] {
+  const out: QueueItem[] = [];
+  (queue ?? []).forEach((c, index) => {
+    if (c.type === 'build') {
+      const d = defs.towers.get(c.defId) ?? defs.buildings.get(c.defId);
+      out.push({ index, name: d ? locName(d) : c.defId, cost: d?.cost ?? 0, color: d?.color ?? '#999', kind: 'build' });
+    } else if (c.type === 'research') {
+      const u = defs.upgrades.get(c.upgradeId);
+      out.push({ index, name: u ? locName(u) : c.upgradeId, cost: u?.cost ?? 0, color: '#6fb3ff', kind: 'research' });
+    } else if (c.type === 'spawnUnit') {
+      const u = defs.units.get(c.unitId);
+      out.push({ index, name: u ? locName(u) : c.unitId, cost: u?.cost ?? 0, color: u?.color ?? '#999', kind: 'unit' });
+    } else if (c.type === 'upgradeEntity') {
+      const u = defs.upgrades.get(c.upgradeId);
+      out.push({ index, name: u ? locName(u) : c.upgradeId, cost: u?.cost ?? 0, color: '#e8d27a', kind: 'upgrade' });
+    }
+  });
   return out;
 }

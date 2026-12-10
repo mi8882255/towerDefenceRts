@@ -338,3 +338,28 @@ input.speed-slider { min-width: 0; accent-color: var(--accent); }
 .mg-seed { display: flex; gap: 6px; align-items: center; }
 .mg-seed button { padding: 2px 8px; }
 .mg-menu h3 { margin: 6px 0 0; align-self: flex-start; }
+
+/* ---------------- phase 12e: minimap, queue strip, terrain tooltip, poor buttons */
+.minimap { position: absolute; right: 256px; bottom: 34px; padding: 4px; z-index: 5; line-height: 0; }
+.minimap.hidden { display: none; }
+.minimap-canvas { display: block; background: #0d0f13; border: 1px solid #2b323d; }
+.queue-strip {
+  position: absolute; left: 340px; right: 500px; bottom: 34px; display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; overflow-x: auto; white-space: nowrap;
+}
+.queue-strip.hidden { display: none; }
+.queue-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-size: 12px; flex: none; }
+.queue-item .bcost { font-size: 11px; color: #f2d36b; }
+.queue-item.waiting { border-color: #8a6a2a; }
+button.poor { opacity: 0.6; }
+button.poor:hover:not(:disabled) { opacity: 0.85; }
+.terrain-tip {
+  position: absolute; left: 0; top: 0; pointer-events: none; z-index: 6; padding: 5px 8px; font-size: 11px;
+  background: rgba(20, 24, 31, 0.92); border: 1px solid var(--panel-border); border-radius: 5px; max-width: 220px;
+}
+.terrain-tip.hidden { display: none; }
+.terrain-tip .terrain-name { font-weight: 700; font-size: 12px; margin-bottom: 2px; }
+.terrain-tip .terrain-costs { display: grid; grid-template-columns: auto auto; gap: 1px 12px; }
+.terrain-tip .terrain-costs b { text-align: right; }
+.terrain-tip .terrain-costs b.bad { color: #ff8a7a; }
+.warn-text { color: #ffcf8a; }

@@ -52,7 +52,7 @@ function upgradeNames(sim: SimLike, ids: string[]): string {
 export function orderSig(e: Entity): string {
   const o = e.order;
   const os = o?.type === 'move' ? `m${o.attack ? 'a' : ''}${o.arrived ? 'h' : ''}` : o?.type === 'hold' ? 'h' : o ? `${o.type[0]}${o.dug ? 'd' : Math.ceil(o.digLeft)}${o.type === 'ambush' && o.sprung ? 's' : ''}${(e.revealed ?? 0) > 0 ? 'r' : ''}` : '';
-  return `${os}:${e.guardOf ?? ''}:${e.speedLimit ?? ''}`;
+  return `${os}:${e.guardOf ?? ''}:${e.speedLimit ?? ''}${e.supplyBlocked ? 'b' : ''}${e.retreatReason === 'order' ? 'r' : ''}`;
 }
 
 export interface Tag { text: string; cls: string; title?: string }
@@ -88,7 +88,16 @@ export function orderTags(sim: SimLike, ctx: SimContext, e: Entity): Tag[] {
     const s = sim.state.entities[st.guardOf];
     tags.push({ text: t('ost.guarding', { name: s ? `${nameOf(sim, s)} #${s.id}` : `#${st.guardOf}` }), cls: 'tag good' });
   }
+  const m = st.motion;
+  if (m) {
+    const at = `${Math.round(m.x)}, ${Math.round(m.y)}`;
+    if (m.kind === 'resupply') tags.push({ text: t('ost.resupply'), cls: 'tag warn' });
+    else if (m.kind === 'hold') tags.push({ text: t('ost.hold'), cls: 'tag good' });
+    else if (m.arrived) tags.push({ text: t('ost.arrived', { at }), cls: 'tag good' });
+    else tags.push({ text: t(m.kind === 'move' ? 'ost.move' : 'ost.attackMove', { at }), cls: 'tag' });
+  }
   if (st.speedLimit !== null) tags.push({ text: t('ost.speed', { v: fmt(st.speedLimit) }), cls: 'tag' });
+  if (st.supplyBlocked) tags.push({ text: t('ost.supplyBlocked'), cls: 'tag bad', title: t('ost.supplyBlockedTip') });
   return tags;
 }
 
@@ -189,6 +198,19 @@ export function ordersPanel(ui: OrdersUi, ids: EntityId[]): Node[] {
   const rules = sim.world.rules;
   const out: Node[] = [h('h4', { text: t('ord.title') })];
 
+  // ---- movement orders (phase 12): move / attack-move (click a point), hold, resupply
+  const mv = (type: OrderPick['type']) => pick?.type === type;
+  out.push(h('div', { class: 'row wrap' },
+    btn(mv('move') ? t('ord.cancel') : t('ord.move'), () => ui.setPick(mv('move') ? null : { type: 'move' }), {
+      class: `small${mv('move') ? ' active' : ''}`, title: t('ord.moveTip'),
+    }),
+    btn(mv('attackMove') ? t('ord.cancel') : t('ord.attackMove'), () => ui.setPick(mv('attackMove') ? null : { type: 'attackMove' }), {
+      class: `small${mv('attackMove') ? ' active' : ''}`, title: t('ord.attackMoveTip'),
+    }),
+    btn(t('ord.hold'), () => { ui.setPick(null); order({ type: 'hold' }); }, { class: 'small', title: t('ord.holdTip') }),
+    btn(t('ord.resupply'), () => { ui.setPick(null); order({ type: 'resupply' }); }, { class: 'small', title: t('ord.resupplyTip') }),
+  ));
+
   // ---- speed
   const range = speedRange(caps.slowest);
   const limits = caps.units.map((e) => e.speedLimit);
@@ -242,14 +264,14 @@ export function ordersPanel(ui: OrdersUi, ids: EntityId[]): Node[] {
       class: 'small', disabled: !caps.ordered.length && !caps.guards.length, title: t('ord.resumeTip'),
     }),
   ));
-  if (pick) out.push(h('div', { class: 'pick-hint small-text', text: pick.type === 'guard' ? t('ord.pickGuard') : t('ord.pickSpot') }));
+  if (pick) out.push(h('div', { class: 'pick-hint small-text', text: pick.type === 'guard' ? t('ord.pickGuard') : pick.type === 'move' || pick.type === 'attackMove' ? t('ord.pickMove') : t('ord.pickSpot') }));
 
   // ---- ambush trigger editor
   if (ui.draft.open && canDig) out.push(ambushEditor(ui, caps.canDig, caps.canCamo));
   return out;
 }
 
-function check(label: string, on: boolean, toggle: (on: boolean) => void, swatch?: string): HTMLElement {
+export function check(label: string, on: boolean, toggle: (on: boolean) => void, swatch?: string): HTMLElement {
   const cb = h('input') as HTMLInputElement;
   cb.type = 'checkbox';
   cb.checked = on;
@@ -309,7 +331,7 @@ function ambushEditor(ui: OrdersUi, diggers: Entity[], camo: Entity[]): HTMLElem
 export function structureInfoKey(sim: SimLike, e: Entity): string {
   const r = repairStatus(statCtx(sim), e);
   const income = e.kind === 'building' ? sim.defs.buildings.get(e.defId)?.income ?? 0 : 0;
-  return `${r ? r.kind + (r.kind === 'waiting' ? Math.ceil(r.s) : '') : ''}|${income}`;
+  return `${r ? r.kind + (r.kind === 'waiting' ? Math.ceil(r.s) : '') : ''}|${income}|${e.supplyBlocked ? 'b' : ''}`;
 }
 
 /** Income and repair status lines of a structure. */
@@ -327,6 +349,7 @@ export function structureInfo(sim: SimLike, e: Entity): Node[] {
       : h('span', { class: 'tag bad', text: t('str.repairNoMoney') });
     out.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('str.repair') }), tag));
   }
+  if (e.supplyBlocked) out.push(h('div', { class: 'row' }, h('span', { class: 'tag bad', text: t('ost.supplyBlocked'), title: t('ost.supplyBlockedTip') })));
   return out;
 }
 

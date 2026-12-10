@@ -48,7 +48,7 @@ export interface BuildGhost {
 
 /** Phase 9c: preview of an order being placed (entrench / ambush spot, guard target). */
 export interface OrderPreview {
-  kind: 'entrench' | 'ambush' | 'guard';
+  kind: 'entrench' | 'ambush' | 'guard' | 'move' | 'attackMove';
   /** cursor, world tiles */
   x: number;
   y: number;
@@ -80,6 +80,8 @@ export interface RenderOptions {
   orderPreview?: OrderPreview | null;
   /** phase 10a: fog of war of the viewing side (null/missing = everything visible) */
   fog?: FogView | null;
+  /** phase 12e: just-given move orders, an expanding ring at the point (age in wall-clock seconds) */
+  pings?: readonly { x: number; y: number; age: number; attack: boolean }[];
 }
 
 /** Phase 10a: what the viewing side sees (computed a few times per second by ui/fog.ts). */
@@ -206,6 +208,7 @@ export class Renderer {
       };
     };
 
+    const localSide = opt.localSide === undefined ? 'player' : opt.localSide;
     const selected = opt.selectedId != null ? state.entities[opt.selectedId] : undefined;
     if (selected) this.drawSelectionUnder(src, cam, selected, pos(selected), opt.now);
     const multi = (opt.selectedIds ?? []).length > 1 ? opt.selectedIds! : [];
@@ -214,11 +217,12 @@ export class Renderer {
       if (e) this.drawSelectionRing(defs, cam, e, pos(e), opt.now);
     }
     this.drawGuardLinks(src, cam, opt, pos);
+    if (localSide !== null) this.drawMoveTargets(src, cam, opt, pos, localSide);
+    this.drawQueuedBuilds(src, cam, localSide);
 
     if (fog) for (const g of fog.ghosts) this.drawGhostStructure(defs, cam, g, opt);
     for (const e of ents) if (e.kind !== 'unit') this.drawStructure(defs, cam, e, pos(e), opt);
     const ctxStat = makeStatContext(world, defs, src.grid, state);
-    const localSide = opt.localSide === undefined ? 'player' : opt.localSide;
     const camo = (e: Entity) => e.order?.type === 'ambush' && e.order.dug && !((e.revealed ?? 0) > 0) &&
       (localSide === null || e.side === localSide) && entityAbilities(ctxStat, e).includes('camouflage');
     for (const e of ents) if (e.kind === 'unit' && e.layer === 'ground') this.drawUnit(defs, cam, e, pos(e), camo(e));
@@ -228,11 +232,12 @@ export class Renderer {
 
     if (fog) this.drawFog(src, cam, fog);
     // overlays (bars) on top of all bodies
-    for (const e of ents) this.drawBars(src, cam, e, pos(e), opt.now, e.id === opt.selectedId || e.id === opt.hoverId);
+    for (const e of ents) this.drawBars(src, cam, e, pos(e), opt.now, e.id === opt.selectedId || e.id === opt.hoverId, localSide === null || e.side === localSide);
 
     if (world.rules.squads.enabled) this.drawRally(src, cam, opt.localSide === undefined ? 'player' : opt.localSide, opt.now);
     if (opt.ghost) this.drawGhost(src, cam, opt.ghost);
     if (opt.orderPreview) this.drawOrderPreview(src, cam, opt.orderPreview, pos);
+    for (const pg of opt.pings ?? []) this.drawPing(cam, pg);
     if (opt.selectBox) this.drawSelectBox(opt.selectBox);
     ctx.restore();
   }
@@ -637,7 +642,7 @@ export class Renderer {
     }
   }
 
-  private drawBars(src: RenderSource, cam: Camera, e: Entity, pp: EntitySnapshot, now: number, emphasize: boolean): void {
+  private drawBars(src: RenderSource, cam: Camera, e: Entity, pp: EntitySnapshot, now: number, emphasize: boolean, own = true): void {
     const ctx = this.ctx;
     const s = cam.scale;
     const def = defOf(src.defs, e);
@@ -706,6 +711,22 @@ export class Renderer {
         ctx.fillStyle = k < 0.15 ? (Math.sin(now * Math.PI * 4) > 0 ? '#ff3b30' : '#6b1a16') : low ? '#e6a23c' : '#4fd0e0';
         ctx.fillRect(cx - bw / 2, y, bw * k, fh);
       }
+    }
+    // phase 12e: logistics cannot reach it (every route is blocked by danger) — orange badge left of the bars
+    if (e.supplyBlocked && own) {
+      const m = Math.max(6, Math.min(10, s * 0.3));
+      const bx = cx - bw / 2 - m * 0.9, by = top + m * 0.6;
+      ctx.fillStyle = 'rgba(10,12,16,0.9)';
+      ctx.beginPath();
+      ctx.arc(bx, by, m, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ff9f43';
+      ctx.lineWidth = Math.max(1.5, m * 0.22);
+      ctx.beginPath();
+      ctx.arc(bx, by, m * 0.8, 0, Math.PI * 2);
+      ctx.moveTo(bx - m * 0.55, by + m * 0.55);
+      ctx.lineTo(bx + m * 0.55, by - m * 0.55);
+      ctx.stroke();
     }
   }
 
@@ -836,9 +857,10 @@ export class Renderer {
 
   /** Small markers of a unit's order: dig-in progress / dug-in sandbags, ambush, guard, speed limit. */
   private drawOrderMarks(cam: Camera, e: Entity, pp: EntitySnapshot, defs: DefIndex, now: number, digInTime: number): void {
-    // Phase 12 move / hold orders have no marker yet (12e); only dig-in orders are drawn.
     const o = e.order?.type === 'entrench' || e.order?.type === 'ambush' ? e.order : undefined;
-    if (!o && e.guardOf === undefined && e.speedLimit === undefined) return;
+    const mv = e.order?.type === 'move' ? e.order : undefined;
+    const resupplying = e.retreatReason === 'order' && (e.state === 'retreating' || e.state === 'rearming');
+    if (!o && e.guardOf === undefined && e.speedLimit === undefined && !e.order && !resupplying) return;
     const ctx = this.ctx;
     const s = cam.scale;
     const p = cam.worldToScreen(pp.x, pp.y);
@@ -867,6 +889,10 @@ export class Renderer {
     if (o?.type === 'ambush') badges.push(o.sprung ? { text: '!', color: Math.sin(now * 8) > 0 ? '#ff5a4f' : '#b0302a' } : { text: 'A', color: '#e6a23c' });
     if (e.guardOf !== undefined) badges.push({ text: 'G', color: '#5fd35f' });
     if (e.speedLimit !== undefined) badges.push({ text: '»', color: '#8ab4ff' });
+    // phase 12e: movement orders — ⇢ moving, ✱ attack-moving, ■ holding (hold / arrived), ↺ resupplying
+    if (resupplying) badges.push({ text: '↺', color: '#e6a23c' });
+    else if (mv) badges.push(mv.arrived ? { text: '■', color: '#5fd35f' } : { text: mv.attack ? '✱' : '›', color: mv.attack ? '#ff8a5f' : '#8ab4ff' });
+    else if (e.order?.type === 'hold') badges.push({ text: '■', color: '#5fd35f' });
     if (!badges.length || s < 10) return;
     const br = Math.max(4, Math.min(7, s * 0.22));
     let x = p.x + r + br * 0.6;
@@ -884,6 +910,83 @@ export class Renderer {
       x += br * 2.1;
     }
     ctx.textBaseline = 'alphabetic';
+  }
+
+  /** Phase 12e: dashed line + flag from every selected own unit to the point of its move / hold order. */
+  private drawMoveTargets(src: RenderSource, cam: Camera, opt: RenderOptions, pos: (e: Entity) => EntitySnapshot, side: Side): void {
+    const ids = opt.selectedIds && opt.selectedIds.length ? opt.selectedIds : opt.selectedId != null ? [opt.selectedId] : [];
+    if (!ids.length) return;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    for (const id of ids) {
+      const e = src.state.entities[id];
+      const o = e?.order;
+      if (!e || e.kind !== 'unit' || e.side !== side || (o?.type !== 'move' && o?.type !== 'hold')) continue;
+      const attack = o.type === 'move' && o.attack;
+      const color = o.type === 'hold' || (o.type === 'move' && o.arrived) ? '95,211,95' : attack ? '255,138,95' : '138,180,255';
+      const a = cam.worldToScreen(pos(e).x, pos(e).y);
+      const q = cam.worldToScreen(o.x, o.y);
+      const r = Math.max(4, s * 0.22);
+      if (o.type === 'move' && !o.arrived) {
+        ctx.strokeStyle = `rgba(${color},0.75)`;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(q.x, q.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // target flag: ring + cross (attack-move: crossed swords-ish double cross)
+      ctx.strokeStyle = `rgba(${color},0.95)`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, r, 0, Math.PI * 2);
+      ctx.moveTo(q.x - r * 0.6, q.y); ctx.lineTo(q.x + r * 0.6, q.y);
+      ctx.moveTo(q.x, q.y - r * 0.6); ctx.lineTo(q.x, q.y + r * 0.6);
+      if (attack) { ctx.moveTo(q.x - r * 0.45, q.y - r * 0.45); ctx.lineTo(q.x + r * 0.45, q.y + r * 0.45); ctx.moveTo(q.x + r * 0.45, q.y - r * 0.45); ctx.lineTo(q.x - r * 0.45, q.y + r * 0.45); }
+      ctx.stroke();
+    }
+  }
+
+  /** Phase 12e: queued build orders of the local side as dashed footprints numbered in queue order. */
+  private drawQueuedBuilds(src: RenderSource, cam: Camera, side: Side | null): void {
+    if (!side) return;
+    const q = src.state.sides[side]?.queue;
+    if (!q?.length) return;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    ctx.font = `bold ${Math.max(10, Math.round(s * 0.5))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    q.forEach((c, i) => {
+      if (c.type !== 'build') return;
+      const b = src.defs.buildings.get(c.defId);
+      const w = b?.w ?? 1, h = b?.h ?? 1;
+      const tl = cam.worldToScreen(c.x, c.y);
+      ctx.fillStyle = 'rgba(230,200,90,0.12)';
+      ctx.fillRect(tl.x, tl.y, w * s, h * s);
+      ctx.strokeStyle = 'rgba(230,200,90,0.9)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(tl.x + 0.5, tl.y + 0.5, w * s - 1, h * s - 1);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#f2d36b';
+      ctx.fillText(String(i + 1), tl.x + (w * s) / 2, tl.y + (h * s) / 2);
+    });
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  /** Expanding ring where a move order was just given. */
+  private drawPing(cam: Camera, pg: { x: number; y: number; age: number; attack: boolean }): void {
+    const ctx = this.ctx;
+    const k = Math.min(1, pg.age / 0.7);
+    const p = cam.worldToScreen(pg.x, pg.y);
+    ctx.strokeStyle = `rgba(${pg.attack ? '255,138,95' : '138,200,255'},${1 - k})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4 + k * cam.scale * 0.8, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   /** Dashed lines from selected guards to their structure, and from a selected structure to its guards. */
@@ -948,6 +1051,28 @@ export class Renderer {
         ctx.stroke();
       }
       ctx.setLineDash([]);
+      return;
+    }
+    if (pv.kind === 'move' || pv.kind === 'attackMove') {
+      const col = pv.kind === 'attackMove' ? '255,138,95' : '138,180,255';
+      ctx.strokeStyle = `rgba(${col},0.7)`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      for (const id of pv.ids) {
+        const e = state.entities[id];
+        if (!e) continue;
+        const p = cam.worldToScreen(pos(e).x, pos(e).y);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(cur.x, cur.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = `rgba(${col},1)`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cur.x, cur.y, Math.max(5, s * 0.3), 0, Math.PI * 2);
+      ctx.stroke();
       return;
     }
     const color = pv.kind === 'ambush' ? '230,162,60' : '201,178,122';

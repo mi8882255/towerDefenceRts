@@ -3,12 +3,14 @@
  * generated from the world data with the viewing side's research applied (core/stats.ts on a
  * probe entity, like src/ai/view.ts). No DOM — rendered by help-view.ts, unit-tested directly.
  */
-import type { BuildingKind, Layer, Movement, Side, UnitAbility, UnitBehavior, World } from '../core/schema';
+import type { BuildingKind, Layer, Mobility, Movement, Side, UnitAbility, UnitBehavior, World } from '../core/schema';
 import type { DefIndex, Entity, EntityKind, GameState, SimContext } from '../core/types';
 import {
   entityStat, entityWeapons, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
 import { getLang, locDesc, locName, type Lang } from '../i18n';
+import { unitMobility } from '../core/terrain';
+import { mobilityTerrainCosts } from './terrain-info';
 
 export interface HelpAmmo {
   id: string;
@@ -95,6 +97,10 @@ export interface HelpCard {
     fuelPerShot?: number;
     /** rules.guards on and a fighter: can be requested as / ordered to be a guard */
     canGuard: boolean;
+    /** phase 12: how it crosses terrain (null: aircraft, or rules.offRoad off = classic road / ground movement) */
+    mobility: Mobility | null;
+    /** phase 12: terrain types it crosses at a cost other than 1 (null = impassable); empty without mobility */
+    terrain: { id: string; name: string; cost: number | null }[];
   };
   structure?: {
     buildTime: number;
@@ -261,7 +267,13 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
       bounty: unitDef.bounty, cargo: st('cargo'),
       abilities: unitAbilities(c, defId, researched, lang),
       canGuard: rules.guards.enabled && fighter,
+      mobility: null, terrain: [],
     };
+    const mob = unitMobility(unitDef);
+    if (mob !== 'air' && rules.offRoad !== false) {
+      card.unit.mobility = mob;
+      card.unit.terrain = mobilityTerrainCosts(defs, mob).filter((x) => x.cost !== 1).map((x) => ({ id: x.id, name: locName(x.def, lang), cost: x.cost }));
+    }
     const fuelOn = rules.fuel.enabled && !rules.infiniteAmmo; // phase 10b: infinite ammo switches fuel off
     if (fuelOn && unitDef.fuelPerShot > 0 && fighter) card.unit.fuelPerShot = unitDef.fuelPerShot;
     if (fuelOn && unitDef.fuel > 0 && fighter) {

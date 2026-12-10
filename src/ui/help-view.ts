@@ -6,6 +6,7 @@
 import type { Side, World } from '../core/schema';
 import type { DefIndex, GameState } from '../core/types';
 import { locMeta, onLangChange, t, tOr } from '../i18n';
+import { formatCost } from './terrain-info';
 import { buildHelpCard, encyclopediaGroups, type HelpCard, type HelpContext } from './help';
 
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -73,6 +74,10 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
   const u = card.unit;
   if (u) {
     rows.push([t('help.movement'), `${t(`help.move.${u.movement}`)} · ${num(u.speed)} ${t('unit.tilesPerS')}`]);
+    if (u.mobility) {
+      const slow = u.terrain.map((x) => `${x.name} ${formatCost(x.cost)}`).join(' · ');
+      rows.push([t('help.mobility'), `${t(`mob.${u.mobility}`)}${slow ? ` — ${slow}` : ''}`]);
+    }
     rows.push([t('help.behavior'), tOr(`behavior.${u.behavior}`, u.behavior)]);
     if (u.evasion > 0) rows.push([t('help.evasion'), pct(u.evasion)]);
     if (u.stealth > 0) rows.push([t('help.stealth'), pct(u.stealth)]);

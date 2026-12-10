@@ -11,7 +11,7 @@ import { Camera } from '../render/camera';
 import { Effects } from '../render/effects';
 import { Renderer, footprint, snapshot, type BuildGhost, type OrderPreview, type PrevSnapshot } from '../render/renderer';
 import { Hud, buildableDefs, sideName, structureSize } from './hud';
-import { locMeta, onLangChange, t } from '../i18n';
+import { locMeta, locName, onLangChange, t } from '../i18n';
 import { openEncyclopedia, openHelpCard } from './help-view';
 import { createSim, type SimLike } from './sim-factory';
 import { createSideAi, type AiRunner } from '../ai';
@@ -21,7 +21,9 @@ import { openSettingsDialog } from './settings-dialog';
 import type { LaunchOptions } from '../net/protocol';
 import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
-import { canDigIn, isOrderable, liveSelection, toggleInSelection, unitsInRect, type OrderPick } from './orders';
+import { canDigIn, isOrderable, liveSelection, moveCommand, toggleInSelection, unitsInRect, type OrderPick } from './orders';
+import { Minimap } from './minimap';
+import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
 import { FogOfWar, fogControls } from './fog';
 import type { Fog } from '../core/schema';
@@ -100,6 +102,14 @@ export class Game {
   private lastClick = { id: -1, at: 0 };
   private hoverId: number | null = null;
   private buildDef: string | null = null;
+  /** build mode started with shift-click: placements go to the queue (wait for money) */
+  private buildQueue = false;
+  private minimap: Minimap;
+  /** phase 12e: terrain tooltip under the cursor */
+  private tip: HTMLElement;
+  private tipKey = '';
+  /** just-given move orders (ring animation), wall-clock s */
+  private pings: { x: number; y: number; at: number; attack: boolean }[] = [];
   private mouse = { x: -1, y: -1, inside: false };
   private drag: { button: number; x: number; y: number; moved: boolean } | null = null;
   private keys = new Set<string>();
@@ -142,6 +152,18 @@ export class Game {
     this.renderer = new Renderer(this.ctx);
     this.effects = new Effects(this.sim.defs);
     this.hud = this.makeHud();
+    this.tip = document.createElement('div');
+    this.tip.className = 'terrain-tip hidden';
+    container.append(this.tip);
+    this.minimap = new Minimap(container, {
+      sim: () => this.sim,
+      cam: () => this.cam,
+      fogView: () => this.fog.renderView(),
+      viewer: () => this.fog.viewer(),
+      canOrder: () => this.orderableSelection().length > 0,
+      onCenter: (x, y) => { this.cam.centerOn(x, y); this.cam.clamp(this.sim.grid.width, this.sim.grid.height); },
+      onOrder: (x, y, attack) => this.orderMove(x, y, attack),
+    });
     if (opts.net) this.startNet(opts.net);
     this.startAi();
 
@@ -172,6 +194,8 @@ export class Game {
     this.ro.disconnect();
     for (const d of this.disposers) d();
     this.hud.destroy();
+    this.minimap.destroy();
+    this.tip.remove();
     this.canvas.remove();
     this.container.classList.remove('game-screen');
   }
@@ -206,7 +230,8 @@ export class Game {
     const anyAi = this.launch.player === 'ai' || this.launch.enemy === 'ai';
     return new Hud(this.container, this.sim, {
       getBuild: () => this.buildDef,
-      setBuild: (id) => this.setBuild(id),
+      getBuildQueue: () => this.buildQueue,
+      setBuild: (id, queue) => this.setBuild(id, queue),
       select: (id) => { this.selection = id == null ? [] : [id]; this.orderPick = null; },
       selectMany: (ids) => { this.selection = [...ids]; this.orderPick = null; },
       getOrderPick: () => this.orderPick,
@@ -455,7 +480,9 @@ export class Game {
     this.orderPick = null;
     this.box = null;
     this.buildDef = null;
+    this.buildQueue = false;
     this.rallyPick = false;
+    this.pings = [];
     this.outcomeReported = false;
     this.setSpeed(1);
   }
@@ -466,8 +493,9 @@ export class Game {
     this.speed = s;
   }
 
-  private setBuild(id: string | null): void {
+  private setBuild(id: string | null, queue = false): void {
     this.buildDef = id;
+    this.buildQueue = id !== null && queue;
     if (id) { this.selection = []; this.rallyPick = false; this.orderPick = null; }
   }
 
@@ -509,9 +537,12 @@ export class Game {
       hoverId: this.hoverId,
       localSide: this.localSide ?? this.fog.viewer(),
       fog: this.fog.renderView(),
+      pings: this.activePings(nowSec),
     });
     this.effects.draw(this.ctx, this.cam, this.fog.viewer() ? this.fog.visibleAt : undefined);
     this.hud.update(this.selection);
+    this.minimap.update(now);
+    this.updateTerrainTip();
     if (now - this.aiStatusAt > 200) {
       this.aiStatusAt = now;
       if (this.ais.length) this.updateAiStatus();
@@ -590,10 +621,11 @@ export class Game {
     const def = this.sim.defs.towers.get(this.buildDef) ?? this.sim.defs.buildings.get(this.buildDef);
     const side = this.localSide;
     if (!side) return null;
-    const affordable = !!def && this.sim.state.sides[side].money >= def.cost;
+    const affordable = !!def && (this.buildQueue || this.sim.state.sides[side].money >= def.cost);
     const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h, this.buildDef);
     const needsResource = !!this.sim.defs.buildings.get(this.buildDef)?.needsResource;
-    const hint = needsResource && !coversResource(this.sim.grid, this.sim.defs, x, y, w, h) ? t('build.needsDeposit') : undefined;
+    const hint = needsResource && !coversResource(this.sim.grid, this.sim.defs, x, y, w, h) ? t('build.needsDeposit')
+      : this.buildQueue ? t('queue.ghostHint') : undefined;
     return { defId: this.buildDef, x, y, w, h, valid, hint, deposits: needsResource };
   }
 
@@ -674,7 +706,7 @@ export class Game {
       }
       if (this.drag && e.button === this.drag.button) {
         // right click without drag: cancel order pick / build mode / rally pick, else deselect
-        if (!this.drag.moved && e.button === 2) this.cancelMode();
+        if (!this.drag.moved && e.button === 2) this.rightClick(this.local(e), e.shiftKey);
         this.drag = null;
       }
     });
@@ -697,11 +729,15 @@ export class Game {
       } else if (e.code === 'Space') {
         e.preventDefault();
         if (!this.opts.net) this.setSpeed(this.speed === 0 ? this.lastSpeed : 0);
+      } else if (e.code === 'KeyM') {
+        this.minimap.toggle();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && ['KeyG', 'KeyQ', 'KeyX', 'KeyR'].includes(e.code) && this.orderableSelection().length) {
+        this.orderHotkey(e.code);
       } else if (/^Digit[1-9]$/.test(e.code)) {
         if (!this.localSide || this.sim.world.rules.roles?.[this.localSide] === 'units') return; // phase 10b: role units never builds
         const list = buildableDefs(this.sim.world, this.sim.defs, this.sim.state.sides[this.localSide]);
         const d = list[Number(e.code.slice(5)) - 1];
-        if (d) this.setBuild(this.buildDef === d.id ? null : d.id);
+        if (d) this.setBuild(this.buildDef === d.id ? null : d.id, e.shiftKey);
       } else if (e.code === 'Delete' || e.code === 'Backspace') {
         const s = this.selection.length === 1 ? this.sim.state.entities[this.selection[0]] : undefined;
         if (s && this.localSide && s.side === this.localSide && s.kind !== 'unit') {
@@ -727,8 +763,12 @@ export class Game {
     if (this.buildDef) {
       const g = this.ghost();
       if (g && g.valid && this.localSide) {
-        this.issue({ type: 'build', side: this.localSide, defId: g.defId, x: g.x, y: g.y });
-        if (!shift) this.buildDef = null;
+        const cmd: Command = { type: 'build', side: this.localSide, defId: g.defId, x: g.x, y: g.y };
+        if (this.buildQueue) this.issue({ type: 'queue', side: this.localSide, cmd }); // stays in the mode: plan several
+        else {
+          this.issue(cmd);
+          if (!shift) this.buildDef = null;
+        }
       }
       return;
     }
@@ -751,9 +791,79 @@ export class Game {
   /** Esc / right click: leave the current map-click mode, else clear the selection. */
   private cancelMode(): void {
     if (this.orderPick) this.orderPick = null;
-    else if (this.buildDef) this.buildDef = null;
+    else if (this.buildDef) { this.buildDef = null; this.buildQueue = false; }
     else if (this.rallyPick) this.rallyPick = false;
     else this.selection = [];
+  }
+
+  /** Right click without drag: cancel a mode; else with own units selected move them there (shift = attack-move); else deselect. */
+  private rightClick(p: { x: number; y: number }, shift: boolean): void {
+    if (this.orderPick || this.buildDef || this.rallyPick || !this.localSide || !this.orderableSelection().length) { this.cancelMode(); return; }
+    const m = this.cam.screenToWorld(p.x, p.y);
+    const { width, height } = this.sim.grid;
+    if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
+    this.orderMove(m.x, m.y, shift);
+  }
+
+  /** Move / attack-move order of the selected own units to a map point (+ a ping ring). */
+  private orderMove(x: number, y: number, attack: boolean): void {
+    const side = this.localSide;
+    const ids = this.orderableSelection();
+    if (!side || !ids.length) return;
+    this.issue(moveCommand(side, ids, x, y, attack, this.sim.grid.width, this.sim.grid.height));
+    this.pings.push({ x, y, at: performance.now() / 1000, attack });
+  }
+
+  private activePings(nowSec: number): { x: number; y: number; age: number; attack: boolean }[] {
+    this.pings = this.pings.filter((p) => nowSec - p.at < 0.7);
+    return this.pings.map((p) => ({ x: p.x, y: p.y, age: nowSec - p.at, attack: p.attack }));
+  }
+
+  /** G move / Q attack-move (then click a point), X hold, R resupply — for the selected own units. */
+  private orderHotkey(code: string): void {
+    const side = this.localSide;
+    const ids = this.orderableSelection();
+    if (!side || !ids.length) return;
+    if (code === 'KeyG' || code === 'KeyQ') {
+      const type = code === 'KeyG' ? 'move' : 'attackMove';
+      this.orderPick = this.orderPick?.type === type ? null : { type };
+      if (this.orderPick) { this.buildDef = null; this.buildQueue = false; this.rallyPick = false; }
+    } else {
+      this.orderPick = null;
+      this.issue({ type: 'orderUnits', side, ids, order: { type: code === 'KeyX' ? 'hold' : 'resupply' } });
+    }
+  }
+
+  /** Terrain name + move cost per mobility under the cursor (when no entity / mode is in the way). */
+  private updateTerrainTip(): void {
+    const show = this.mouse.inside && !this.drag?.moved && !this.box?.moved && this.hoverId == null && !this.buildDef && !this.closeModal;
+    const wp = this.cam.screenToWorld(this.mouse.x, this.mouse.y);
+    const idx = show ? terrainIndexAt(this.sim.grid, wp.x, wp.y) : null;
+    const info = idx === null ? null : terrainInfo(this.sim.defs, idx);
+    if (!info) { if (this.tipKey) { this.tipKey = ''; this.tip.classList.add('hidden'); } return; }
+    const key = `${info.index}|${t('mob.foot')}`;
+    if (key !== this.tipKey) {
+      this.tipKey = key;
+      const div = (cls: string, text: string): HTMLElement => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
+      const costs = document.createElement('div');
+      costs.className = 'terrain-costs';
+      for (const m of MOBILITIES) {
+        const label = document.createElement('span');
+        label.textContent = t(`mob.${m}`);
+        const val = document.createElement('b');
+        val.textContent = formatCost(info.costs[m]);
+        if (info.costs[m] === null) val.className = 'bad';
+        costs.append(label, val);
+      }
+      const flags = [info.def.isRoad ? t('terrain.road') : '', info.def.buildable ? '' : t('terrain.noBuild'), info.def.resource ? t('terrain.deposit') : ''].filter(Boolean).join(' · ');
+      this.tip.replaceChildren(div('terrain-name', locName(info.def)), costs);
+      if (flags) this.tip.append(div('muted', flags));
+      this.tip.append(div('muted', t('terrain.costTip')));
+      this.tip.classList.remove('hidden');
+    }
+    const w = this.tip.offsetWidth, hgt = this.tip.offsetHeight;
+    const x = Math.min(this.mouse.x + 16, this.cam.viewW - w - 4), y = Math.min(this.mouse.y + 16, this.cam.viewH - hgt - 4);
+    this.tip.style.transform = `translate(${Math.max(0, x)}px, ${Math.max(0, y)}px)`;
   }
 
   /** Own selected units that can take orders. */
@@ -768,7 +878,12 @@ export class Game {
     const ids = this.orderableSelection();
     const pick = this.orderPick!;
     if (!ids.length) { this.orderPick = null; return; }
-    if (pick.type === 'guard') {
+    if (pick.type === 'move' || pick.type === 'attackMove') {
+      const m = this.cam.screenToWorld(sx, sy);
+      const { width, height } = this.sim.grid;
+      if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
+      this.orderMove(m.x, m.y, pick.type === 'attackMove');
+    } else if (pick.type === 'guard') {
       const s = this.pick(sx, sy);
       if (!s || s.kind === 'unit' || s.side !== side || s.buildRemaining > 0) {
         this.hud.toast(t('ord.notStructure'), 'warn');
@@ -834,6 +949,7 @@ export class Game {
       const ok = !!s && s.kind !== 'unit' && s.side === this.localSide && s.buildRemaining <= 0;
       return { kind: 'guard', x: m.x, y: m.y, ids, radius: 0, targetId: ok ? s!.id : null };
     }
+    if (pick.type === 'move' || pick.type === 'attackMove') return { kind: pick.type, x: m.x, y: m.y, ids, radius: 0, targetId: null };
     const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
     return { kind: pick.type, x: m.x, y: m.y, ids: ids.filter((id) => canDigIn(ctx, this.sim.state.entities[id])), radius: this.sim.world.rules.orders.entrenchRadius, targetId: null };
   }

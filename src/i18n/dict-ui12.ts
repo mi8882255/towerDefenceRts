@@ -1,0 +1,77 @@
+/** Phase 12e strings: minimap, movement orders, queue, terrain tooltip, indicators. */
+import type { DictSet } from './index';
+
+export const UI12_DICT: DictSet = {
+  en: {
+    'ord.move': 'Move', 'ord.moveTip': 'Click a point: the units go there, return fire on the way and hold the spot (G; right-click on the map)',
+    'ord.attackMove': 'Attack-move', 'ord.attackMoveTip': 'Click a point: the units go there and engage enemies they meet (Q; shift + right-click)',
+    'ord.hold': 'Hold', 'ord.holdTip': 'Stay where you are and fight what comes in range (X)',
+    'ord.resupply': 'Resupply', 'ord.resupplyTip': 'Go to the nearest base, refill ammo / fuel / hp, then return (R)',
+    'ord.pickMove': 'Click a point on the map (Shift keeps the mode, Esc / RMB cancel)',
+    'ost.move': 'moving to {at}', 'ost.attackMove': 'attack-moving to {at}', 'ost.arrived': 'holding {at}', 'ost.hold': 'holding position',
+    'ost.resupply': 'resupplying', 'ost.supplyBlocked': 'supply route blocked',
+    'ost.supplyBlockedTip': 'Every supply route to it is blocked by a danger zone: nothing is being delivered',
+    'reason.order': 'ordered',
+
+    'hud.holdAtExit': 'Hold at exit', 'hud.holdAtExitTip': 'New units stop and hold the point where they appear instead of marching off',
+    'queue.title': 'Queue {n}/{max}', 'queue.waiting': 'waiting for money: {need}$ more', 'queue.poor': 'Not enough money — Shift-click queues it',
+    'queue.shiftTip': 'Shift-click: add to the queue (runs when you can afford it)', 'queue.removeTip': 'Click to remove from the queue',
+    'queue.ghostHint': 'Queued: built when you can afford it',
+    'queue.kind.build': 'Build', 'queue.kind.research': 'Research', 'queue.kind.unit': 'Unit', 'queue.kind.upgrade': 'Upgrade',
+    'research.needsLab': 'needs a lab',
+
+    'mob.foot': 'Foot', 'mob.wheeled': 'Wheeled', 'mob.tracked': 'Tracked', 'help.mobility': 'Mobility',
+    'terrain.road': 'road', 'terrain.noBuild': 'no building', 'terrain.deposit': 'resource deposit',
+    'terrain.costTip': 'time and fuel per tile; ✗ = impassable',
+    'hud.minimap': 'Minimap (M)',
+    'hud.keys12': ' · M minimap · RMB move (Shift attack-move) · G/Q/X/R move/attack-move/hold/resupply · Shift-click queue',
+  },
+  ru: {
+    'ord.move': 'Идти', 'ord.moveTip': 'Кликните точку: юниты идут туда, отвечают огнём на ходу и держат точку (G; ПКМ по карте)',
+    'ord.attackMove': 'Атака-марш', 'ord.attackMoveTip': 'Кликните точку: юниты идут туда и атакуют встречных врагов (Q; Shift + ПКМ)',
+    'ord.hold': 'Держать', 'ord.holdTip': 'Стоять на месте и бить всё, что подойдёт в зону поражения (X)',
+    'ord.resupply': 'Пополниться', 'ord.resupplyTip': 'Ехать на ближайшую базу, пополнить патроны / топливо / hp и вернуться (R)',
+    'ord.pickMove': 'Кликните точку на карте (Shift — остаться в режиме, Esc / ПКМ — отмена)',
+    'ost.move': 'идёт в {at}', 'ost.attackMove': 'атака-марш в {at}', 'ost.arrived': 'держит {at}', 'ost.hold': 'держит позицию',
+    'ost.resupply': 'пополняется', 'ost.supplyBlocked': 'снабжение перекрыто',
+    'ost.supplyBlockedTip': 'Все маршруты подвоза закрыты зоной опасности: ничего не доставляется',
+    'reason.order': 'по приказу',
+
+    'hud.holdAtExit': 'Держать при выходе', 'hud.holdAtExitTip': 'Новые юниты останавливаются и держат точку выхода, а не уходят в бой',
+    'queue.title': 'Очередь {n}/{max}', 'queue.waiting': 'ждёт денег: ещё {need}$', 'queue.poor': 'Не хватает денег — Shift-клик ставит в очередь',
+    'queue.shiftTip': 'Shift-клик: в очередь (выполнится, когда хватит денег)', 'queue.removeTip': 'Клик — убрать из очереди',
+    'queue.ghostHint': 'В очередь: построится, когда хватит денег',
+    'queue.kind.build': 'Постройка', 'queue.kind.research': 'Исследование', 'queue.kind.unit': 'Юнит', 'queue.kind.upgrade': 'Улучшение',
+    'research.needsLab': 'нужна лаборатория',
+
+    'mob.foot': 'Пехота', 'mob.wheeled': 'Колёсная', 'mob.tracked': 'Гусеничная', 'help.mobility': 'Проходимость',
+    'terrain.road': 'дорога', 'terrain.noBuild': 'строить нельзя', 'terrain.deposit': 'месторождение',
+    'terrain.costTip': 'время и топливо на клетку; ✗ — непроходимо',
+    'hud.minimap': 'Миникарта (M)',
+    'hud.keys12': ' · M миникарта · ПКМ идти (Shift атака-марш) · G/Q/X/R идти/атака-марш/держать/пополниться · Shift-клик очередь',
+  },
+  uk: {
+    'ord.move': 'Йти', 'ord.moveTip': 'Клацніть точку: юніти йдуть туди, відповідають вогнем дорогою і тримають точку (G; ПКМ по мапі)',
+    'ord.attackMove': 'Атака-марш', 'ord.attackMoveTip': 'Клацніть точку: юніти йдуть туди й атакують ворогів на шляху (Q; Shift + ПКМ)',
+    'ord.hold': 'Тримати', 'ord.holdTip': 'Стояти на місці й бити все, що підійде в зону ураження (X)',
+    'ord.resupply': 'Поповнитися', 'ord.resupplyTip': 'Їхати на найближчу базу, поповнити набої / пальне / hp і повернутися (R)',
+    'ord.pickMove': 'Клацніть точку на мапі (Shift — лишитися в режимі, Esc / ПКМ — скасувати)',
+    'ost.move': 'йде в {at}', 'ost.attackMove': 'атака-марш у {at}', 'ost.arrived': 'тримає {at}', 'ost.hold': 'тримає позицію',
+    'ost.resupply': 'поповнюється', 'ost.supplyBlocked': 'постачання перекрито',
+    'ost.supplyBlockedTip': 'Усі маршрути підвезення закриті зоною небезпеки: нічого не доставляється',
+    'reason.order': 'за наказом',
+
+    'hud.holdAtExit': 'Тримати при виході', 'hud.holdAtExitTip': 'Нові юніти зупиняються й тримають точку виходу, а не йдуть у бій',
+    'queue.title': 'Черга {n}/{max}', 'queue.waiting': 'чекає грошей: ще {need}$', 'queue.poor': 'Не вистачає грошей — Shift-клац ставить у чергу',
+    'queue.shiftTip': 'Shift-клац: у чергу (виконається, коли вистачить грошей)', 'queue.removeTip': 'Клац — прибрати з черги',
+    'queue.ghostHint': 'У чергу: збудується, коли вистачить грошей',
+    'queue.kind.build': 'Будівля', 'queue.kind.research': 'Дослідження', 'queue.kind.unit': 'Юніт', 'queue.kind.upgrade': 'Покращення',
+    'research.needsLab': 'потрібна лабораторія',
+
+    'mob.foot': 'Піхота', 'mob.wheeled': 'Колісна', 'mob.tracked': 'Гусенична', 'help.mobility': 'Прохідність',
+    'terrain.road': 'дорога', 'terrain.noBuild': 'будувати не можна', 'terrain.deposit': 'родовище',
+    'terrain.costTip': 'час і пальне на клітинку; ✗ — непрохідно',
+    'hud.minimap': 'Мінімапа (M)',
+    'hud.keys12': ' · M мінімапа · ПКМ йти (Shift атака-марш) · G/Q/X/R йти/атака-марш/тримати/поповнитися · Shift-клац черга',
+  },
+};

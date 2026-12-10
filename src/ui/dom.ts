@@ -15,12 +15,12 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-export function btn(label: string, onClick: () => void, opts: { class?: string; disabled?: boolean; title?: string } = {}): HTMLButtonElement {
+export function btn(label: string, onClick: (ev: MouseEvent) => void, opts: { class?: string; disabled?: boolean; title?: string } = {}): HTMLButtonElement {
   const b = h('button', { class: opts.class, text: label, title: opts.title });
   b.disabled = !!opts.disabled;
   b.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    onClick();
+    onClick(ev);
   });
   return b;
 }

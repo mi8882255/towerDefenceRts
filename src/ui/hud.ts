@@ -14,15 +14,18 @@ import { localizeReason } from '../i18n/reasons';
 import { langSwitcher } from './lang-switch';
 import { bar, btn, h } from './dom';
 import type { AmbushDraft, OrderPick } from './orders';
-import { repairStatus } from './orders';
+import { QUEUE_MAX } from '../core/economy';
+import { needsLab, queueItems, repairStatus } from './orders';
 import {
-  groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
+  check, groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
   structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
 } from './hud-orders';
 
 export interface HudCallbacks {
   getBuild(): string | null;
-  setBuild(defId: string | null): void;
+  /** queue = shift-click: the placement click queues the build (waits for money) instead of building now */
+  setBuild(defId: string | null, queue?: boolean): void;
+  getBuildQueue(): boolean;
   select(id: number | null): void;
   getSpeed(): number;
   setSpeed(speed: number): void;
@@ -143,8 +146,11 @@ export class Hud {
   private helpEl: HTMLElement;
   /** enemy AI chat (bottom-left, under the selection panel) */
   readonly chat: ChatPanel;
-  private keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '' };
+  private keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '', queue: '' };
   private spawnChoice = '';
+  /** phase 12e: new units hold at their exit point (spawnUnit.hold); remembered while the game runs */
+  private holdAtExit = false;
+  private queueEl: HTMLElement;
   /** selection panel: info part (rebuilt often) and controls part (rebuilt only when its key changes) */
   private selInfo: HTMLElement;
   private selCtrl: HTMLElement;
@@ -193,9 +199,10 @@ export class Hud {
     const bottomLeft = h('div', { class: 'bottom-left' }, this.selEl);
     this.chat = new ChatPanel(bottomLeft);
     this.chat.setVisible(false);
-    this.root.append(this.top, side, bottomLeft, this.banner, this.toasts, this.helpEl);
+    this.queueEl = h('div', { class: 'queue-strip panel hidden' });
+    this.root.append(this.top, side, bottomLeft, this.queueEl, this.banner, this.toasts, this.helpEl);
     // keep clicks on HUD from reaching the canvas
-    for (const el of [side, this.selEl, this.banner]) el.addEventListener('mousedown', (e) => e.stopPropagation());
+    for (const el of [side, this.selEl, this.banner, this.queueEl]) el.addEventListener('mousedown', (e) => e.stopPropagation());
     parent.append(this.root);
   }
 
@@ -226,8 +233,8 @@ export class Hud {
   }
 
   private fillHelpLine(): void {
-    this.helpEl.textContent = this.side
-      ? t('hud.keys', { pause: this.opts.net ? '' : t('hud.keysPause') })
+    this.helpEl.textContent = this.helpEl.title = this.side
+      ? t('hud.keys', { pause: this.opts.net ? '' : t('hud.keysPause') }) + t('hud.keys12')
       : t('hud.keysSpectator');
   }
 
@@ -237,7 +244,7 @@ export class Hud {
     this.top.replaceWith(top);
     this.top = top;
     this.fillHelpLine();
-    this.keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '' };
+    this.keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '', queue: '' };
     this.setNetStatus(this.netState.text, this.netState.kind, this.netState.title);
     this.chat.relocalize();
   }
@@ -343,6 +350,7 @@ export class Hud {
       if (role !== 'units') this.renderBuild(me);
       if (role !== 'structures') this.renderUnits(me, side, selectedId);
       this.renderResearch(me, side);
+      this.renderQueue(me, side);
     }
     this.renderSelection(selection);
     if (side) this.checkRepairs(side);
@@ -352,6 +360,22 @@ export class Hud {
   /** rules.roles of the local side (spectator: full) */
   private role(): 'full' | 'structures' | 'units' {
     return this.side ? this.sim.world.rules.roles?.[this.side] ?? 'full' : 'full';
+  }
+
+  /**
+   * Button action for something that costs money: plain click = do it now (a hint when the money is short),
+   * shift-click = put it in the side's queue (waits for money, phase 12).
+   */
+  private sendCmd(side: Side, cmd: Command, ev: MouseEvent, poor: boolean): void {
+    if (ev.shiftKey) this.cb.issue({ type: 'queue', side, cmd });
+    else if (poor) this.toast(t('queue.poor'), 'warn');
+    else this.cb.issue(cmd);
+  }
+
+  private holdBox(): HTMLElement {
+    const box = check(t('hud.holdAtExit'), this.holdAtExit, (on) => { this.holdAtExit = on; });
+    box.title = t('hud.holdAtExitTip');
+    return box;
   }
 
   private helpBtn(defId: string): HTMLButtonElement {
@@ -364,7 +388,7 @@ export class Hud {
     const { world, defs } = this.sim;
     const list = buildableDefs(world, defs, me);
     const cur = this.cb.getBuild();
-    const key = cur + '|' + list.map((d) => `${d.id}:${me.money >= d.cost ? 1 : 0}`).join(',');
+    const key = cur + (this.cb.getBuildQueue() ? 'q' : '') + '|' + list.map((d) => `${d.id}:${me.money >= d.cost ? 1 : 0}`).join(',');
     if (key === this.keys.build) return;
     this.keys.build = key;
     const grid = h('div', { class: 'build-grid' });
@@ -379,10 +403,16 @@ export class Hud {
         weapons.length ? `${t('help.weapons')}: ${weapons.join(', ')}` : '',
         d.ammoCapacity ? `${t('help.ammo')}: ${d.infiniteAmmo || world.rules.infiniteAmmo ? t('help.infinite') : d.ammoCapacity}` : '',
         i < 9 ? t('hud.hotkey', { n: i + 1 }) : '',
+        t('queue.shiftTip'),
       ].filter(Boolean).join('\n');
-      const b = btn('', () => this.cb.setBuild(cur === d.id ? null : d.id), {
-        class: `build-btn${cur === d.id ? ' active' : ''}`,
-        disabled: me.money < d.cost,
+      const poor = me.money < d.cost;
+      const b = btn('', (ev) => {
+        const next = cur === d.id ? null : d.id;
+        if (ev.shiftKey) this.cb.setBuild(next, true);
+        else if (poor) this.toast(t('queue.poor'), 'warn');
+        else this.cb.setBuild(next);
+      }, {
+        class: `build-btn${cur === d.id ? ' active' : ''}${poor ? ' poor' : ''}`,
         title: tip,
       });
       b.append(
@@ -411,7 +441,7 @@ export class Hud {
     const rally = me.rally ?? null;
     const sel = selectedId != null ? state.entities[selectedId] : undefined;
     const key = [
-      this.spawnChoice, spawns.length,
+      this.spawnChoice, spawns.length, this.holdAtExit,
       units.map((u) => `${u.id}:${me.money >= u.cost ? 1 : 0}${isDefUnlocked(defs, me, u) ? 'u' : 'l'}`).join(','),
       [...launchers.values()].map((l) => l.length).join(','),
       squads ? `${holding}|${rally ? `${rally.x.toFixed(1)},${rally.y.toFixed(1)}` : '-'}|${this.cb.getRallyPick()}` : '',
@@ -437,24 +467,27 @@ export class Hud {
       s.addEventListener('mousedown', (e) => e.stopPropagation());
       children.push(h('div', { class: 'row' }, h('span', { class: 'muted', text: t('hud.spawnAt') }), s));
     }
+    if (units.some((u) => u.behavior !== 'engineer')) children.push(this.holdBox());
     for (const u of units as UnitDef[]) {
       const unlocked = isDefUnlocked(defs, me, u);
       const req = u.requiresBuilding;
       const from = req ? launchers.get(req) ?? [] : [];
       const reqName = req ? (() => { const b = defs.buildings.get(req); return b ? locName(b) : req; })() : '';
-      let disabled = me.money < u.cost || !unlocked;
+      let disabled = !unlocked;
+      const poor = me.money < u.cost;
       let why = '';
       if (!unlocked) why = t('hud.lockedTip');
       else if (req && !from.length) { disabled = true; why = t('hud.needsBuilding', { name: reqName }); }
       else if (!req && !spawns.length) { disabled = true; why = t('hud.noSpawn'); }
-      const send = () => {
+      const send = (ev: MouseEvent) => {
+        const hold = this.holdAtExit && u.behavior !== 'supply' && u.behavior !== 'engineer' ? { hold: true } : {};
         if (req) {
           const cur = selectedId != null ? state.entities[selectedId] : undefined;
           const list = launchBuildings(this.sim.state.entities, side, req);
           const fromId = cur && list.some((b) => b.id === cur.id) ? cur.id : list[0]?.id;
-          this.cb.issue({ type: 'spawnUnit', side, unitId: u.id, fromId });
+          this.sendCmd(side, { type: 'spawnUnit', side, unitId: u.id, fromId, ...hold }, ev, poor);
         } else {
-          this.cb.issue({ type: 'spawnUnit', side, unitId: u.id, spawnId: this.spawnChoice });
+          this.sendCmd(side, { type: 'spawnUnit', side, unitId: u.id, spawnId: this.spawnChoice, ...hold }, ev, poor);
         }
       };
       const name = locName(u);
@@ -462,7 +495,7 @@ export class Hud {
         h('span', { class: 'swatch round', style: `background:${u.color}` }),
         h('span', { class: 'grow', text: (unlocked ? '' : '🔒 ') + name, title: [name, req ? t('hud.launchFrom', { name: reqName }) : '', why].filter(Boolean).join('\n') }),
         this.helpBtn(u.id),
-        btn(`${u.cost}$`, send, { disabled, class: 'small', title: why || (req ? t('hud.launchFrom', { name: reqName }) : '') }),
+        btn(`${u.cost}$`, send, { disabled, class: `small${poor ? ' poor' : ''}`, title: [why || (req ? t('hud.launchFrom', { name: reqName }) : ''), t('queue.shiftTip')].filter(Boolean).join('\n') }),
       ));
     }
     if (squads) {
@@ -485,11 +518,13 @@ export class Hud {
   private renderResearch(me: SideState, side: Side): void {
     const { world, defs } = this.sim;
     const globals = world.upgrades.filter((u) => u.scope === 'global');
+    const noLab = needsLab(this.sim.state, defs, world.buildings, side);
     const status = (u: UpgradeDef) => {
       if (me.researched.includes(u.id)) return 'done';
       const r = me.researching.find((r) => r.upgradeId === u.id);
       if (r) return `prog:${Math.ceil(r.remaining * 4)}`;
       if (!u.requires.every((q) => me.researched.includes(q))) return 'req';
+      if (noLab) return 'nolab'; // phase 12e: research needs a completed lab (core: 'requires a lab')
       return me.money >= u.cost ? 'ok' : 'poor';
     };
     const key = globals.map((u) => `${u.id}:${status(u)}`).join(',');
@@ -517,11 +552,13 @@ export class Hud {
         row.append(head, bar(u.researchTime > 0 ? 1 - r.remaining / u.researchTime : 1, '#6fb3ff'));
         return row;
       } else {
-        head.append(btn(`${u.cost}$`, () => this.cb.issue({ type: 'research', side, upgradeId: u.id }), {
-          disabled: st !== 'ok', class: 'small',
+        head.append(btn(`${u.cost}$`, (ev) => this.sendCmd(side, { type: 'research', side, upgradeId: u.id }, ev, st === 'poor'), {
+          disabled: st !== 'ok' && st !== 'poor', class: `small${st === 'poor' ? ' poor' : ''}`,
+          title: st === 'nolab' ? t('research.needsLab') : t('queue.shiftTip'),
         }));
       }
       row.append(head);
+      if (st === 'nolab') row.append(h('div', { class: 'warn-text small-text', text: t('research.needsLab') }));
       if (st === 'req') {
         const missing = u.requires.filter((q) => !me.researched.includes(q)).map(upName);
         row.append(h('div', { class: 'muted small-text', text: t('hud.requires', { list: missing.join(', ') }) }));
@@ -688,7 +725,7 @@ export class Hud {
     const ups = 'upgrades' in def ? (def as TowerDef | BuildingDef).upgrades : [];
     const costs = [...ups.map((u) => defs.upgrades.get(u)?.cost ?? 0), ...world.units.map((u) => u.cost)];
     const key = [
-      e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, costs.filter((c) => me.money >= c).length, me.researched.length,
+      e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
     ].join('|');
     if (key === this.keys.ctrl) return;
@@ -704,11 +741,13 @@ export class Hud {
         const row = h('div', { class: 'upgrades' });
         for (const u of launch) {
           const unlocked = isDefUnlocked(defs, me, u);
-          row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${u.cost}$`, () => this.cb.issue({ type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id }), {
-            class: 'small', disabled: !unlocked || me.money < u.cost, title: unlocked ? '' : t('hud.lockedTip'),
+          const poor = me.money < u.cost;
+          const hold = this.holdAtExit ? { hold: true } : {};
+          row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${u.cost}$`, (ev) => this.sendCmd(e.side, { type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id, ...hold }, ev, poor), {
+            class: `small${poor ? ' poor' : ''}`, disabled: !unlocked, title: unlocked ? t('queue.shiftTip') : t('hud.lockedTip'),
           }));
         }
-        children.push(h('h4', { text: t('hud.launch') }), row);
+        children.push(h('h4', { text: t('hud.launch') }), this.holdBox(), row);
       }
     }
 
@@ -720,9 +759,10 @@ export class Hud {
         if (!u) continue;
         const has = e.upgrades.includes(uid);
         const reqOk = u.requires.every((q) => me.researched.includes(q) || e.upgrades.includes(q));
-        ul.append(btn(has ? `✓ ${locName(u)}` : `${locName(u)} · ${u.cost}$`, () => this.cb.issue({ type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }), {
-          class: `small${has ? ' owned' : ''}`,
-          disabled: has || !reqOk || me.money < u.cost || e.buildRemaining > 0,
+        const poor = me.money < u.cost;
+        ul.append(btn(has ? `✓ ${locName(u)}` : `${locName(u)} · ${u.cost}$`, (ev) => this.sendCmd(e.side, { type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }, ev, poor), {
+          class: `small${has ? ' owned' : ''}${poor && !has ? ' poor' : ''}`,
+          disabled: has || !reqOk || e.buildRemaining > 0,
           title: locDesc(u) + (reqOk ? '' : `\n${t('hud.requires', { list: u.requires.map((q) => { const r = defs.upgrades.get(q); return r ? locName(r) : q; }).join(', ') })}`),
         }));
       }
@@ -759,6 +799,33 @@ export class Hud {
     }
     this.repairPaused = now;
     if (fresh) this.feedback('repairNoMoney', t('ev.repairNoMoney'), false, REPAIR_FEEDBACK_COOLDOWN);
+  }
+
+  // ---------------------------------------------------------------- queue (phase 12)
+
+  /** Strip of the side's queued commands: first one waits for money; click removes an item. */
+  private renderQueue(me: SideState, side: Side): void {
+    const items = queueItems(this.sim.defs, me.queue);
+    const waiting = items.length > 0 && me.money < items[0].cost;
+    const key = `${items.map((i) => `${i.kind}${i.name}${i.cost}`).join(',')}|${waiting ? Math.ceil(items[0].cost - me.money) : ''}`;
+    if (key === this.keys.queue) return;
+    this.keys.queue = key;
+    this.queueEl.classList.toggle('hidden', items.length === 0);
+    if (!items.length) { this.queueEl.replaceChildren(); return; }
+    const chips = items.map((it) => {
+      const first = it.index === 0;
+      const b = btn('', () => this.cb.issue({ type: 'unqueue', side, index: it.index }), {
+        class: `queue-item${first && waiting ? ' waiting' : ''}`,
+        title: `${t(`queue.kind.${it.kind}`)}: ${it.name} · ${it.cost}$\n${t('queue.removeTip')}`,
+      });
+      b.append(h('span', { class: 'swatch', style: `background:${it.color}` }), h('span', { text: it.name }), h('span', { class: 'bcost', text: `${it.cost}$` }), h('span', { class: 'muted', text: '×' }));
+      return b;
+    });
+    this.queueEl.replaceChildren(
+      h('span', { class: 'muted small-text', text: t('queue.title', { n: items.length, max: QUEUE_MAX }) }),
+      ...chips,
+      ...(waiting ? [h('span', { class: 'tag warn', text: t('queue.waiting', { need: Math.ceil(items[0].cost - me.money) }) })] : []),
+    );
   }
 
   private renderOutcome(): void {
