@@ -7,6 +7,7 @@ import type { DefIndex, Entity, GameState, Grid } from '../core/types';
 import type { Camera } from './camera';
 import { entityAbilities, makeStatContext } from '../core/stats';
 import type { SimContext } from '../core/types';
+import { t } from '../i18n';
 import { hiddenFromViewer, productionEntries, siteInfo } from '../ui/site';
 
 export interface EntitySnapshot {
@@ -428,6 +429,27 @@ export class Renderer {
 
   // ------------------------------------------------------------ entities
 
+  /** 14d: an unstarted construction plan — dashed outline, faint fill, "plan" label (no body, not a site). */
+  private drawPlan(e: Entity, x: number, y: number, w: number, h: number, def: { color?: string } | undefined): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = def?.color ?? '#888';
+    ctx.globalAlpha = 0.18;
+    ctx.fillRect(x, y, w, h);
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = e.side === 'player' ? '#8fd0ff' : '#ff9a8f';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(220,235,255,0.9)';
+    ctx.font = `bold ${Math.max(8, Math.round(Math.min(w, h) * 0.26))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(t('plan.badge'), x + w / 2, y + h / 2);
+    ctx.restore();
+  }
+
   private drawStructure(defs: DefIndex, cam: Camera, e: Entity, pp: EntitySnapshot, opt: RenderOptions): void {
     const ctx = this.ctx;
     const s = cam.scale;
@@ -438,6 +460,7 @@ export class Renderer {
     const inset = Math.max(1, s * 0.08);
     const building = e.buildRemaining > 0;
 
+    if (e.planned) { this.drawPlan(e, tl.x, tl.y, w, h, def); return; }
     ctx.save();
     const camoOwn = def && 'camouflage' in def && def.camouflage && (opt.localSide === null || e.side === (opt.localSide ?? 'player'));
     if (building) ctx.globalAlpha = 0.55;
@@ -683,7 +706,7 @@ export class Renderer {
     const ctx = this.ctx;
     const s = cam.scale;
     const def = defOf(src.defs, e);
-    if (!def) return;
+    if (!def || e.planned) return; // 14d: a plan has no hp / ammo bars
     let cx: number, top: number, bw: number;
     if (e.kind === 'unit') {
       const p = cam.worldToScreen(pp.x, pp.y);

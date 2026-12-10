@@ -22,7 +22,7 @@ import type { LaunchOptions } from '../net/protocol';
 import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
 import { canDigIn, isOrderable, liveSelection, moveCommands, toggleInSelection, unitsInRect, type OrderPick } from './orders';
-import { builderIds, hiddenFromViewer } from './site';
+import { builderIds, hiddenFromViewer, planBlock } from './site';
 import { Minimap } from './minimap';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
@@ -624,9 +624,13 @@ export class Game {
     const side = this.localSide;
     if (!side) return null;
     const affordable = !!def && (this.buildQueue || this.sim.state.sides[side].money >= def.cost);
-    const valid = affordable && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h, this.buildDef);
+    const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
+    const pb = planBlock(ctx, side, x, y, w, h); // 14d: canPlace doesn't know plans
+    const block = pb === 'limit' && this.buildQueue ? null : pb; // a queued build just waits for a free plan slot
+    const valid = affordable && !block && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h, this.buildDef);
     const needsResource = !!this.sim.defs.buildings.get(this.buildDef)?.needsResource;
     const hint = needsResource && !coversResource(this.sim.grid, this.sim.defs, x, y, w, h) ? t('build.needsDeposit')
+      : block === 'overlap' ? t('plan.ghostOverlap') : block === 'limit' ? t('plan.ghostLimit') // 14d
       : this.buildQueue ? t('queue.ghostHint') : undefined;
     return { defId: this.buildDef, x, y, w, h, valid, hint, deposits: needsResource };
   }

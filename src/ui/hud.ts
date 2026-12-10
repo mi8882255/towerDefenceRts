@@ -20,7 +20,7 @@ import {
   check, groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
   productionList, refreshProduction, structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
 } from './hud-orders';
-import { productionEntries } from './site';
+import { planQuota, productionEntries, truckUnits } from './site';
 
 export interface HudCallbacks {
   getBuild(): string | null;
@@ -301,7 +301,14 @@ export class Hud {
     const { state, defs } = this.sim;
     for (const ev of events) {
       if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(t('hud.rejected', { reason: this.reasonText(ev.reason) }), 'warn');
-      else if (ev.type === 'researched' && ev.side === me) {
+      else if (ev.type === 'constructionStarted') {
+        const e = state.entities[ev.entityId];
+        if (e?.side === me) {
+          const msg = t('ev.constructionStarted', { name: this.defName(e) });
+          this.toast(msg, 'info');
+          this.feedback('cstart', msg, true);
+        }
+      } else if (ev.type === 'researched' && ev.side === me) {
         const u = defs.upgrades.get(ev.upgradeId);
         this.toast(t('hud.researchDone', { name: u ? locName(u) : ev.upgradeId }), 'good');
       } else if (ev.type === 'outOfAmmo') {
@@ -395,7 +402,8 @@ export class Hud {
     const { world, defs } = this.sim;
     const list = buildableDefs(world, defs, me);
     const cur = this.cb.getBuild();
-    const key = cur + (this.cb.getBuildQueue() ? 'q' : '') + '|' + list.map((d) => `${d.id}:${me.money >= d.cost ? 1 : 0}`).join(',');
+    const pq = planQuota(statCtx(this.sim), this.side);
+    const key = (pq ? `${pq.n}/${pq.max}` : '') + cur + (this.cb.getBuildQueue() ? 'q' : '') + '|' + list.map((d) => `${d.id}:${me.money >= d.cost ? 1 : 0}`).join(',');
     if (key === this.keys.build) return;
     this.keys.build = key;
     const grid = h('div', { class: 'build-grid' });
@@ -430,7 +438,10 @@ export class Hud {
       const cell = h('div', { class: 'build-cell' }, b, this.helpBtn(d.id));
       grid.append(cell);
     });
-    this.buildEl.replaceChildren(h('h3', { text: t('hud.build') }), list.length ? grid : h('div', { class: 'muted', text: t('hud.nothingAvailable') }));
+    const q = planQuota(statCtx(this.sim), this.side);
+    const head = h('h3', { text: t('hud.build') });
+    if (q) head.append(' ', h('span', { class: `tag plan-count${q.n >= q.max ? ' bad' : ''}`, text: t('plan.count', { n: q.n, max: q.max }), title: t('plan.countTip') }));
+    this.buildEl.replaceChildren(head, list.length ? grid : h('div', { class: 'muted', text: t('hud.nothingAvailable') }));
   }
 
   // ---------------------------------------------------------------- allied units, launch buildings, rally point
@@ -549,7 +560,8 @@ export class Hud {
         const d = defs.towers.get(f.defId) ?? defs.units.get(f.defId) ?? defs.buildings.get(f.defId);
         return [d ? locName(d) : f.defId];
       });
-      const tip = [locDesc(u), unlocks.length ? t('hud.unlocks', { list: unlocks.join(', ') }) : ''].filter(Boolean).join('\n');
+      const reqAll = u.requires.length ? t('hud.requires', { list: u.requires.map(upName).join(', ') }) : '';
+      const tip = [locDesc(u), reqAll, unlocks.length ? t('hud.unlocks', { list: unlocks.join(', ') }) : ''].filter(Boolean).join('\n');
       const row = h('div', { class: `research ${st.startsWith('prog') ? 'prog' : st}`, title: tip });
       const head = h('div', { class: 'row' }, h('span', { class: 'grow', text: locName(u) }));
       if (st === 'done') head.append(h('span', { class: 'tag good', text: '✓' }));
@@ -646,7 +658,8 @@ export class Hud {
     const meta: string[] = [t(`help.kind.${e.kind}`)];
     if (uDef) meta.push(t(`help.move.${uDef.movement}`), tOr(`behavior.${uDef.behavior}`, uDef.behavior));
     if (bDef) meta.push(tOr(`kind.${bDef.kind}`, bDef.kind));
-    if (e.buildRemaining > 0) meta.push(t('hud.constructing', { s: Math.ceil(e.buildRemaining) }));
+    if (e.planned) meta.push(t('plan.tag'));
+    else if (e.buildRemaining > 0) meta.push(t('hud.constructing', { s: Math.ceil(e.buildRemaining) }));
     children.push(h('div', { class: 'muted small-text', text: meta.join(' · ') }));
     if (e.state && uDef) {
       const st = stateLabel(e);
@@ -658,7 +671,7 @@ export class Hud {
     if (e.kind === 'unit') children.push(...unitOrderInfo(this.sim, e));
     else { children.push(...structureInfo(this.sim, e)); children.push(...productionList(this.ordersUi, e)); }
 
-    children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'HP' }), bar(e.hp / maxHp, e.hp / maxHp > 0.3 ? '#5fd35f' : '#e5533d', 'grow'), h('span', { class: 'num', text: `${Math.ceil(e.hp)}/${maxHp}` })));
+    if (!e.planned) children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'HP' }), bar(e.hp / maxHp, e.hp / maxHp > 0.3 ? '#5fd35f' : '#e5533d', 'grow'), h('span', { class: 'num', text: `${Math.ceil(e.hp)}/${maxHp}` })));
 
     // fuel
     if (uDef && e.fuel !== undefined && uDef.fuel > 0) {
@@ -674,7 +687,8 @@ export class Hud {
     const cap = isStore ? bDef!.storage : def.ammoCapacity;
     // phase 10b: rules.infiniteAmmo — every armed entity has infinite ammo (stores still show their stock)
     const infinite = def.infiniteAmmo || (world.rules.infiniteAmmo && (def.weapons?.length ?? 0) > 0);
-    if (infinite) children.push(h('div', { class: 'muted small-text', text: `${t('help.ammo')}: ${t('help.infinite')}` }));
+    if (e.planned) { /* 14d: a plan has no ammo / weapons yet */ }
+    else if (infinite) children.push(h('div', { class: 'muted small-text', text: `${t('help.ammo')}: ${t('help.infinite')}` }));
     else if (cap > 0 || totalAmmo(e) > 0) {
       const tot = totalAmmo(e);
       const k = cap > 0 ? tot / cap : 0;
@@ -695,7 +709,7 @@ export class Hud {
     }
 
     // weapons
-    if (e.weapons.length) {
+    if (e.weapons.length && !e.planned) {
       const wl = h('div', { class: 'weapons' });
       for (const ws of e.weapons) {
         const wd = defs.weapons.get(ws.weaponId);
@@ -732,7 +746,7 @@ export class Hud {
     const ups = 'upgrades' in def ? (def as TowerDef | BuildingDef).upgrades : [];
     const costs = [...ups.map((u) => defs.upgrades.get(u)?.cost ?? 0), ...world.units.map((u) => u.cost)];
     const key = [
-      e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
+      e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, !!e.planned, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
     ].join('|');
     if (key === this.keys.ctrl) return;
@@ -758,8 +772,24 @@ export class Hud {
       }
     }
 
+    // 14d: buy a supply truck at a finished factory (spawnUnit fromId factory)
+    if (own && sendsUnits && bDef?.kind === 'factory' && e.buildRemaining <= 0 && !e.planned) {
+      const trucks = truckUnits(world.units);
+      if (trucks.length) {
+        const row = h('div', { class: 'upgrades' });
+        for (const u of trucks) {
+          const unlocked = isDefUnlocked(defs, me, u);
+          const poor = me.money < u.cost;
+          row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${this.costLabel(u)}`, (ev) => this.sendCmd(e.side, { type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id }, ev, poor), {
+            class: `small${poor ? ' poor' : ''}`, disabled: !unlocked, title: unlocked ? `${t('truck.buyTip')}\n${t('queue.shiftTip')}` : t('hud.lockedTip'),
+          }));
+        }
+        children.push(h('h4', { text: t('truck.title', { n: e.trucks?.length ?? 0, max: bDef.truckCount }) }), row);
+      }
+    }
+
     // local upgrades
-    if (own && ups.length && e.kind !== 'unit') {
+    if (own && ups.length && e.kind !== 'unit' && !e.planned) {
       const ul = h('div', { class: 'upgrades' });
       for (const uid of ups) {
         const u = defs.upgrades.get(uid);
@@ -776,11 +806,11 @@ export class Hud {
       children.push(h('h4', { text: t('hud.upgrades') }), ul);
     }
 
-    if (own && sendsUnits && e.kind !== 'unit') children.push(...guardControl(this.ordersUi, e));
+    if (own && sendsUnits && e.kind !== 'unit' && !e.planned) children.push(...guardControl(this.ordersUi, e));
 
     if (own && e.kind !== 'unit' && bDef?.kind !== 'hq') {
-      const refund = Math.floor(def.cost * world.rules.sellRefund);
-      children.push(h('div', { class: 'row end' }, btn(t('hud.sell', { n: refund }), () => {
+      const refund = e.planned ? def.cost : Math.floor(def.cost * world.rules.sellRefund);
+      children.push(h('div', { class: 'row end' }, btn(e.planned ? t('plan.cancel', { n: refund }) : t('hud.sell', { n: refund }), () => {
         this.cb.issue({ type: 'sell', side: e.side, entityId: e.id });
         this.cb.select(null);
       }, { class: 'small danger' })));

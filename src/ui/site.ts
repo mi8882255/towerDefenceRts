@@ -5,8 +5,11 @@
  */
 import type { Side, UnitDef } from '../core/schema';
 import type { DefIndex, Entity, EntityId, GameState, ProductionItem, SimContext } from '../core/types';
-import { camoHidden, entityAbilities } from '../core/stats';
+import { camoHidden, entityAbilities, entityStat } from '../core/stats';
 import { detected } from '../core/orders';
+import { planWaits, type PlanWait } from '../core/construction';
+import { ownPlanAt, planCount } from '../core/economy';
+import { DEPOT_REQUEST_FILL, depotUsedTypes } from '../core/logistics';
 
 export interface SiteInfo {
   /** 0..1 built */
@@ -58,7 +61,7 @@ export function siteAt(state: GameState, defs: DefIndex, side: Side | null, x: n
   if (!side) return null;
   for (const k in state.entities) {
     const e = state.entities[k];
-    if (e.kind === 'unit' || e.side !== side || e.hp <= 0 || e.buildRemaining <= 0 || !e.tile) continue;
+    if (e.kind === 'unit' || e.side !== side || (e.hp <= 0 && !e.planned) || e.buildRemaining <= 0 || !e.tile) continue;
     if (x >= e.tile.x && x < e.tile.x + e.tile.w && y >= e.tile.y && y < e.tile.y + e.tile.h) return e;
   }
   return null;
@@ -125,4 +128,84 @@ export function ownCamo(ctx: SimContext, viewer: Side | null, e: Entity): boolea
   if (e.kind === 'unit' || (viewer !== null && e.side !== viewer)) return false;
   const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
   return d?.camouflage === true;
+}
+
+// ------------------------------------------------------------------ plans (14d)
+
+export interface PlanInfo {
+  /** what the plan still waits for (empty = starts next tick) */
+  waits: PlanWait[];
+  /** full refund on cancel */
+  refund: number;
+}
+
+/** Status of an own construction plan (rules.construction.plans), or null for anything else. */
+export function planInfo(ctx: SimContext, e: Entity): PlanInfo | null {
+  if (!e.planned || e.kind === 'unit') return null;
+  const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
+  return { waits: planWaits(ctx, e), refund: d?.cost ?? 0 };
+}
+
+/** n plans of the side / the limit; null when plans are off. */
+export function planQuota(ctx: SimContext, side: Side | null): { n: number; max: number } | null {
+  const p = ctx.world.rules.construction.plans;
+  if (!side || !p.enabled) return null;
+  return { n: planCount(ctx, side), max: p.maxPlans };
+}
+
+/** Why a build preview at (x, y) must be refused because of plans: an own plan underneath, or the plan limit. */
+export function planBlock(ctx: SimContext, side: Side | null, x: number, y: number, w: number, h: number): 'overlap' | 'limit' | null {
+  const q = planQuota(ctx, side);
+  if (!q || !side) return null;
+  if (ownPlanAt(ctx, side, x, y, w, h)) return 'overlap';
+  return q.n >= q.max ? 'limit' : null;
+}
+
+// ------------------------------------------------------------------ depots (14d)
+
+export interface DepotRow {
+  type: string;
+  stock: number;
+  /** its share of the storage (storage / used types); 0 when the type is not used nearby */
+  share: number;
+  used: boolean;
+  /** below the request threshold: the depot asks for a delivery */
+  requesting: boolean;
+  /** at / above the share */
+  filled: boolean;
+}
+
+export interface DepotInfo {
+  capacity: number;
+  total: number;
+  rows: DepotRow[];
+  requesting: boolean;
+}
+
+/** Stock per type with the 14a.2 share / request state of a finished depot, or null when `e` is not one. */
+export function depotInfo(ctx: SimContext, e: Entity): DepotInfo | null {
+  if (e.kind !== 'building' || e.planned || e.buildRemaining > 0 || e.hp <= 0) return null;
+  if (ctx.defs.buildings.get(e.defId)?.kind !== 'depot') return null;
+  const capacity = Math.floor(entityStat(ctx, e, 'storage'));
+  const used = depotUsedTypes(ctx, e);
+  const share = used.length ? capacity / used.length : 0;
+  const types = new Set<string>([...used, ...Object.keys(e.ammo).filter((k) => (e.ammo[k] ?? 0) > 0)]);
+  const rows: DepotRow[] = [...types].sort().map((type) => {
+    const stock = e.ammo[type] ?? 0;
+    const isUsed = used.includes(type);
+    return {
+      type, stock, share: isUsed ? share : 0, used: isUsed,
+      requesting: isUsed && stock < DEPOT_REQUEST_FILL * share - 1e-6,
+      filled: isUsed && stock >= share - 1e-6,
+    };
+  });
+  const total = Object.values(e.ammo).reduce((a, b) => a + b, 0);
+  return { capacity, total, rows, requesting: rows.some((r) => r.requesting) };
+}
+
+// ------------------------------------------------------------------ trucks (14d)
+
+/** Supply truck unit defs that can be bought at a factory (spawnUnit fromId factory). */
+export function truckUnits(units: readonly UnitDef[]): UnitDef[] {
+  return units.filter((u) => u.behavior === 'supply' && !u.requiresBuilding);
 }

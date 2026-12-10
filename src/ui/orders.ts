@@ -38,7 +38,7 @@ export function toggleInSelection(sel: readonly EntityId[], id: EntityId): Entit
 
 /** Living entities of the selection that still exist. */
 export function liveSelection(state: GameState, sel: readonly EntityId[]): EntityId[] {
-  return sel.filter((id) => { const e = state.entities[id]; return !!e && e.hp > 0; });
+  return sel.filter((id) => { const e = state.entities[id]; return !!e && (e.hp > 0 || !!e.planned); }); // 14d: a plan has hp 0 but is selectable
 }
 
 /** Selected units grouped by def, in order of first appearance. */

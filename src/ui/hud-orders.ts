@@ -16,7 +16,7 @@ import {
   abilityGrants, countByDef, draftTrigger, groupCaps, guardCandidates, guardSpawnCommand, guardsOf,
   repairStatus, speedRange, unitOrderStatus, type AmbushDraft, type OrderPick,
 } from './orders';
-import { builderIds, productionAt, productionEntries, siteInfo } from './site';
+import { builderIds, depotInfo, planInfo, productionAt, productionEntries, siteInfo } from './site';
 
 export interface OrdersUi {
   readonly sim: SimLike;
@@ -351,7 +351,11 @@ export function structureInfoKey(sim: SimLike, e: Entity): string {
   const si = siteInfo(statCtx(sim), e);
   const siteKey = si ? `${si.present}/${si.assigned}/${si.matHave}/${si.matNeed}/${si.stalled ?? ''}` : '';
   const prod = productionAt(productionEntries(sim.state, sim.defs, e.side), e.id).map((p) => `${p.item.unitId}${p.active ? 'a' : ''}${p.index}`).join(',');
-  return `${r ? r.kind + (r.kind === 'waiting' ? Math.ceil(r.s) : '') : ''}|${income}|${e.supplyBlocked ? 'b' : ''}|${siteKey}|${prod}`;
+  const pl = planInfo(statCtx(sim), e);
+  const dp = depotInfo(statCtx(sim), e);
+  const planKey = pl ? `p${pl.waits.join('+')}` : '';
+  const depotKey = dp ? `d${dp.rows.map((x) => `${x.type}${Math.floor(x.stock)}${x.requesting ? 'r' : ''}${x.filled ? 'f' : ''}${x.used ? 'u' : ''}`).join(',')}` : '';
+  return `${r ? r.kind + (r.kind === 'waiting' ? Math.ceil(r.s) : '') : ''}|${income}|${e.supplyBlocked ? 'b' : ''}|${siteKey}|${prod}|${planKey}|${depotKey}`;
 }
 
 /** 13e: construction site lines (progress, builders n/crew, materials, stall) of an unfinished structure. */
@@ -368,6 +372,45 @@ export function siteLines(sim: SimLike, e: Entity): Node[] {
   if (si.matNeed > 0) tags.push(h('span', { class: `tag ${si.matHave >= si.matNeed ? 'good' : 'warn'}`, text: t('site.materials', { have: si.matHave, need: si.matNeed }), title: t('site.materialsTip') }));
   if (si.stalled) tags.push(h('span', { class: 'tag bad', text: t(si.stalled === 'engineer' ? 'site.stalledEngineer' : 'site.stalledMaterials') }));
   if (tags.length) out.push(h('div', { class: 'row wrap' }, ...tags));
+  return out;
+}
+
+const PLAN_WAIT_KEY: Record<string, string> = { builder: 'plan.waitBuilder', materials: 'plan.waitMaterials', units: 'plan.waitUnits' };
+
+/** 14d: what an own construction plan waits for (or that it starts now) + a note that it is a plan. */
+export function planLines(sim: SimLike, e: Entity): Node[] {
+  const pi = planInfo(statCtx(sim), e);
+  if (!pi) return [];
+  const out: Node[] = [h('div', { class: 'row' }, h('span', { class: 'tag plan', text: t('plan.tag'), title: t('plan.tip') }))];
+  if (!pi.waits.length) out.push(h('div', { class: 'row' }, h('span', { class: 'tag good', text: t('plan.starting') })));
+  else {
+    out.push(h('div', { class: 'muted small-text', text: t('plan.waitsFor') }));
+    out.push(h('div', { class: 'row wrap' }, ...pi.waits.map((w) => h('span', { class: 'tag warn', text: t(PLAN_WAIT_KEY[w]) }))));
+  }
+  return out;
+}
+
+/** 14d: stock per type of a depot: share, request state and the types used nearby. */
+export function depotLines(sim: SimLike, e: Entity): Node[] {
+  const di = depotInfo(statCtx(sim), e);
+  if (!di) return [];
+  const out: Node[] = [h('h4', { text: t('depot.title') })];
+  if (di.requesting) out.push(h('div', { class: 'row' }, h('span', { class: 'tag warn', text: t('depot.requesting'), title: t('depot.requestingTip') })));
+  if (!di.rows.length) { out.push(h('div', { class: 'muted small-text', text: t('depot.noUse') })); return out; }
+  for (const r of di.rows) {
+    const a = sim.defs.ammoTypes.get(r.type);
+    const k = r.share > 0 ? Math.min(1, r.stock / r.share) : di.capacity > 0 ? Math.min(1, r.stock / di.capacity) : 0;
+    const tag = !r.used ? h('span', { class: 'tag', text: t('depot.unused'), title: t('depot.unusedTip') })
+      : r.requesting ? h('span', { class: 'tag warn', text: t('depot.reqTag') })
+      : r.filled ? h('span', { class: 'tag good', text: t('depot.filled') })
+      : h('span', { class: 'tag', text: t('depot.usedNearby') });
+    out.push(h('div', { class: 'row small-text', title: r.used ? t('depot.shareTip', { share: Math.floor(r.share) }) : '' },
+      h('span', { class: 'swatch round', style: `background:${a?.color ?? '#fc0'}` }),
+      h('span', { text: a ? locName(a) : r.type }),
+      bar(k, r.requesting ? '#e6a23c' : '#e8d27a', 'grow'),
+      h('span', { class: 'num', text: r.used ? `${Math.floor(r.stock)}/${Math.floor(r.share)}` : `${Math.floor(r.stock)}` }),
+      tag));
+  }
   return out;
 }
 
@@ -421,7 +464,7 @@ export function structureInfo(sim: SimLike, e: Entity): Node[] {
     out.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('str.repair') }), tag));
   }
   if (e.supplyBlocked) out.push(h('div', { class: 'row' }, h('span', { class: 'tag bad', text: t('ost.supplyBlocked'), title: t('ost.supplyBlockedTip') })));
-  out.push(...siteLines(sim, e));
+  out.push(...planLines(sim, e), ...siteLines(sim, e), ...depotLines(sim, e));
   const d = e.kind === 'tower' ? sim.defs.towers.get(e.defId) : sim.defs.buildings.get(e.defId);
   if (d?.camouflage) out.push(h('div', { class: 'row' }, h('span', { class: 'tag good', text: t('str.camo'), title: t('str.camoTip') })));
   return out;
