@@ -7,6 +7,7 @@ import { terrainRoles } from '../src/mapgen/terrain';
 import duelJson from '../src/content/duel/01-crossroads.json';
 import { Simulation } from '../src/core/sim';
 import { findPath } from '../src/core/pathfinding';
+import { terrainCost } from '../src/core/terrain';
 
 const base = (() => { const r = validateWorld(defaultJson); if (!r.world) throw new Error(r.errors.join('\n')); return r.world; })();
 
@@ -47,7 +48,7 @@ describe('mapgen', () => {
 
   it('normalizes options (clamps, odd height)', () => {
     const o = normalizeOptions({ width: 999, height: 20, lanes: 9, obstacles: -1, symmetry: 'rotate' });
-    expect(o.width).toBe(128);
+    expect(o.width).toBe(160);
     expect(o.height % 2).toBe(1);
     expect(o.lanes).toBe(4);
     expect(o.obstacles).toBe(0);
@@ -72,6 +73,11 @@ describe('mapgen', () => {
     const hq = world.map.structures.filter((s) => sim.defs.buildings.get(s.defId)?.kind === 'hq');
     expect(hq).toHaveLength(2);
     expect(findPath(sim.grid, sim.defs, 'ground', { x: 5.5, y: info.centerY + 0.5 }, { x: hq[1].x + 1.5, y: hq[1].y + 1.5 })).not.toBeNull();
+    // every mobility reaches the enemy HQ, and nothing spawns on a tile impassable for it
+    for (const m of ['foot', 'wheeled', 'tracked'] as const) {
+      expect(findPath(sim.grid, sim.defs, m, { x: 5.5, y: info.centerY + 0.5 }, { x: hq[1].x + 1.5, y: hq[1].y + 1.5 }), m).not.toBeNull();
+      for (const sp of world.map.spawns) expect(terrainCost(sim.defs, m, sim.grid.terrain[Math.floor(sp.y) * W + Math.floor(sp.x)]), `${sp.id} ${m}`).not.toBeNull();
+    }
     // both sides: same set of structure defs
     const defs = (side: string) => world.map.structures.filter((s) => s.side === side).map((s) => s.defId).sort();
     expect(defs('player')).toEqual(defs('enemy'));
@@ -95,6 +101,8 @@ describe('mapgen', () => {
     const roles = terrainRoles(base.terrainTypes);
     expect(roles.water).toBe('~');
     expect(roles.rock).toBe('#');
+    expect(roles.swamp).toBe('s');
+    expect(roles.ford).toBe('w');
     expect(roles.bridge).not.toBe(roles.road);
     const renamed = JSON.parse(JSON.stringify(base).replaceAll('"id":"hq"', '"id":"main_base"').replaceAll('"id":"barracks"', '"id":"troop_camp"')
       .replaceAll('"requiresBuilding":"barracks"', '"requiresBuilding":"troop_camp"')) as World;
@@ -117,6 +125,16 @@ describe('mapgen', () => {
       expect(info.attempts, `seed ${seed}`).toBeLessThanOrEqual(8);
       expect(checkSymmetry(world, symmetry), `seed ${seed}`).toEqual([]);
     }
+  });
+
+  it('mountains / swamps / fords by options; sizes up to 160x100 keep every guarantee', () => {
+    const { world, info } = generateWorldDetailed(base, { seed: 5, width: 160, height: 100, lanes: 4, mountains: 1, swamps: 1, obstacles: 1, bridges: 3 });
+    expect(info.options.height).toBe(99);
+    expect(info.attempts).toBeLessThanOrEqual(8);
+    const rows = world.map.rows.join('');
+    for (const ch of ['#', 's', 'w']) expect(rows.includes(ch), ch).toBe(true);
+    const bare = generateWorld(base, { seed: 5, mountains: 0, swamps: 0, obstacles: 0, bridges: 0 }).map.rows.join('');
+    expect(bare.includes('#') || bare.includes('s') || bare.includes('w')).toBe(false);
   });
 
   it('the duel map is valid, symmetric and generated from fixed options', () => {

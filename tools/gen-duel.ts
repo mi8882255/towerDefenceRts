@@ -12,8 +12,8 @@ const base = validateWorld(JSON.parse(readFileSync(resolve(here, '../src/content
 if (!base.world) throw new Error(base.errors.join('\n'));
 
 const world = generateWorld(base.world, {
-  seed: 1109, width: 64, height: 37, symmetry: 'mirror', lanes: 3, rivers: true, bridges: 1,
-  obstacles: 0.45, deposits: 3, startMoney: 800, income: 3, waves: 'mirrored',
+  seed: 1109, width: 96, height: 65, symmetry: 'mirror', lanes: 3, rivers: true, bridges: 2,
+  obstacles: 0.45, mountains: 0.6, swamps: 0.3, deposits: 4, startMoney: 800, income: 3, waves: 'mirrored',
 });
 world.meta = {
   name: 'Duel: Crossroads',

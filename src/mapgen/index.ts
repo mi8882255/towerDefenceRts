@@ -14,6 +14,7 @@ import { makeRng } from '../core/rng';
 import { validateWorld } from '../core/validate';
 import { Simulation } from '../core/sim';
 import { findPath } from '../core/pathfinding';
+import { terrainCost } from '../core/terrain';
 import { normalizeOptions, type MapGenOptions } from './options';
 import { terrainRoles, type TerrainRoles } from './terrain';
 
@@ -158,7 +159,7 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   const roadTile = (x: number, y: number, into?: Set<number>) => {
     if (!inb(x, y)) return;
     const cur = g[y][x];
-    put(x, y, cur === roles.water || cur === roles.bridge ? roles.bridge : roles.road);
+    put(x, y, cur === roles.water || cur === roles.ford || cur === roles.bridge ? roles.bridge : roles.road);
     into?.add(y * W + x);
   };
   const hline = (y: number, x0: number, x1: number, into?: Set<number>) => { for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) roadTile(x, y, into); };
@@ -176,6 +177,28 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
     const r = useRock ? rint(1, 2) : rint(1, 3);
     if (c) blob(bx, by, r, c);
   }
+
+  // ---- mountain ridges and swamps between the bases (phase 12d): chains of blobs in the left half of the field, away from the
+  // base area. Roads are laid over them afterwards, so the lanes stay open; between the lanes a ridge is a chokepoint, a swamp a
+  // detour for wheels and a shortcut for tracks and infantry.
+  const field = () => {
+    const x0 = HUB_X + 9, x1 = Math.max(x0 + 1, Math.floor(W / 2) - 4);
+    return { x: rint(x0, x1), y: rint(0, H - 1) };
+  };
+  const chain = (c: string | undefined, n: number, rMin: number, rMax: number) => {
+    if (!c) return;
+    for (let i = 0; i < n; i++) {
+      const s0 = field();
+      const links = rint(2, 5);
+      const ang = rnd() * Math.PI * 2;
+      for (let k = 0; k < links; k++) {
+        const r = rint(rMin, rMax);
+        blob(Math.round(s0.x + Math.cos(ang) * k * (rMax + 1)), Math.round(s0.y + Math.sin(ang) * k * (rMax + 1)), r, c);
+      }
+    }
+  };
+  chain(roles.rock, Math.round(o.mountains * W * H / 420), 1, 3);
+  chain(roles.swamp, Math.round(o.swamps * W * H / 520), 2, 4);
 
   // ---- river across the middle (needs a water terrain)
   const river = o.rivers && !!roles.water;
@@ -204,7 +227,8 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
     hline(cyI, W - 1 - hubX, W - 6, t);
   });
   vline(hubX, lo, hi);
-  // fords: extra crossings joined to the nearest lane by short side roads
+  // fords: extra crossings of the river (not roads: infantry and tracks wade through, wheels use the bridges); without a ford
+  // terrain they are bridges joined to the nearest lane by short side roads, as before phase 12
   if (river) {
     const mids: number[] = [];
     for (let i = 0; i + 1 < laneYs.length; i++) mids.push(Math.round((laneYs[i] + laneYs[i + 1]) / 2));
@@ -212,6 +236,10 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
     for (let i = 0; i < o.bridges; i++) {
       const y = mids[i % mids.length] + (i >= mids.length ? (i % 2 ? 1 : -1) : 0);
       if (y < 3 || y > H - 4 || laneYs.includes(y)) continue;
+      if (roles.ford) {
+        for (const yy of [y, y + 1]) for (let x = 0; x < W; x++) if (g[yy][x] === roles.water) put(x, yy, roles.ford);
+        continue;
+      }
       const nearest = laneYs.reduce((a, b) => (Math.abs(b - y) < Math.abs(a - y) ? b : a));
       const ex = Math.floor(cx) - 6;
       hline(y, ex, W - 1 - ex);
@@ -364,6 +392,7 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   rules.startMoney = { player: o.startMoney, enemy: o.startMoney };
   rules.income = { player: o.income, enemy: o.income };
   rules.winOnWavesCleared = false;
+  rules.logistics.maxServiceDistance = Math.max(rules.logistics.maxServiceDistance, Math.round(W * 0.9)); // trucks reach the whole map
   rules.roles = { player: 'full', enemy: 'full' };
   const desc = `${W}x${H}, ${o.symmetry === 'mirror' ? 'mirror' : 'rotational'} symmetry, ${o.lanes} lane(s)${river ? ', river' : ''}. Destroy the enemy HQ.`;
   const json: WorldInput = {
@@ -401,7 +430,16 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   // from the road tile at the own HQ's door (a unit never starts inside the footprint) to the enemy HQ
   const door = { x: 5.5, y: cyI + 0.5 };
   const enemyHq = hqs.find((s) => s.side === 'enemy');
-  if (!enemyHq || !findPath(sim.grid, sim.defs, 'ground', door, centre(enemyHq))) throw new Error('no ground path HQ to HQ');
+  if (!enemyHq) throw new Error('no enemy HQ');
+  // every mobility reaches the enemy HQ (phase 12d), and nothing spawns on a tile impassable for it
+  for (const m of ['foot', 'wheeled', 'tracked'] as const) {
+    if (!findPath(sim.grid, sim.defs, m, door, centre(enemyHq))) throw new Error(`no ${m} path HQ to HQ`);
+    for (const sp of world.map.spawns) {
+      const tt = sim.grid.terrain[Math.floor(sp.y) * W + Math.floor(sp.x)];
+      if (terrainCost(sim.defs, m, tt) === null) throw new Error(`spawn ${sp.id} is impassable for ${m}`);
+    }
+  }
+  if (!findPath(sim.grid, sim.defs, 'ground', door, centre(enemyHq))) throw new Error('no ground path HQ to HQ');
 
   return { world, info: { seed: o.seed, attempts: attempt + 1, options: o, laneYs, hubX, centerY: cyI, zoneWidth: zoneW } };
 }

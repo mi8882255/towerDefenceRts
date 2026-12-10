@@ -84,7 +84,7 @@ describe('default world', () => {
   it('infantry is much slower than vehicles; tanks burn fuel when firing and run dry in a long fight', () => {
     for (const id of ['apc', 'tank', 'buggy']) expect(unit('infantry').speed, id).toBeLessThanOrEqual(0.6 * unit(id).speed);
     expect(unit('tank').fuelPerShot).toBeGreaterThan(0);
-    expect(unit('tank').fuel).toBeLessThanOrEqual(100);
+    expect(unit('tank').fuel).toBeLessThanOrEqual(130);
   });
 
   it('towers hold several times a mobile unit\'s ammo, start low and stockpile; repair is cheap enough', () => {

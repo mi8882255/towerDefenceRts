@@ -59,7 +59,8 @@
     "income": {
       "player": 7.2,
       "enemy": 0
-    }
+    },
+    "offRoad": false
   },
   "armorClasses": [
     {
@@ -505,12 +506,13 @@
       "abilities": [
         "entrench",
         "repair"
-      ]
+      ],
+      "mobility": "foot"
     },
     {
       "id": "apc",
       "name": "APC",
-      "cost": 110,
+      "cost": 140,
       "hp": 220,
       "armorClass": "light",
       "turnRate": 120,
@@ -526,7 +528,7 @@
       "bounty": 38,
       "radius": 0.4,
       "color": "#9aa79a",
-      "fuel": 90,
+      "fuel": 140,
       "fuelUse": 1,
       "retreatAmmo": 0,
       "retreatFuel": 0.2,
@@ -544,13 +546,14 @@
       "fuelPerShot": 0.5,
       "abilities": [
         "entrench"
-      ]
+      ],
+      "mobility": "wheeled"
     },
     {
       "id": "tank",
       "name": "Tank",
-      "cost": 300,
-      "hp": 700,
+      "cost": 240,
+      "hp": 850,
       "armorClass": "armored",
       "turnRate": 60,
       "detectionRange": 5,
@@ -566,7 +569,7 @@
       "radius": 0.5,
       "color": "#4f5d4f",
       "entrenchedDamageTaken": 0.75,
-      "fuel": 80,
+      "fuel": 120,
       "fuelUse": 1,
       "retreatAmmo": 0.1,
       "retreatFuel": 0.2,
@@ -585,7 +588,8 @@
       "fuelPerShot": 1,
       "abilities": [
         "entrench"
-      ]
+      ],
+      "mobility": "tracked"
     },
     {
       "id": "supply_truck",
@@ -603,17 +607,18 @@
       "bounty": 30,
       "radius": 0.4,
       "color": "#b0a060",
-      "description": "Unarmed truck that carries ammo, fuel and materials from factories and depots to towers and units. Travels by road only and avoids known danger; raiders hunt it.",
+      "description": "Unarmed truck that carries ammo, fuel and materials from factories and depots to towers and units. Fastest on roads, slow off them (swamps and mountains are impassable); avoids known danger; raiders hunt it.",
       "loc": {
         "ru": {
           "name": "Грузовик снабжения",
-          "description": "Безоружный грузовик: возит патроны, топливо и материалы с заводов и складов к башням и юнитам. Ездит только по дорогам и объезжает известную опасность; на него охотятся рейдеры."
+          "description": "Безоружный грузовик: возит патроны, топливо и материалы с заводов и складов к башням и юнитам. Быстрее всего по дорогам, по бездорожью медленно (болота и горы непроходимы); объезжает известную опасность; на него охотятся рейдеры."
         },
         "uk": {
           "name": "Вантажівка постачання",
-          "description": "Беззбройна вантажівка: возить набої, пальне й матеріали із заводів і складів до веж і юнітів. Їздить лише дорогами й об'їжджає відому небезпеку; на неї полюють рейдери."
+          "description": "Беззбройна вантажівка: возить набої, пальне й матеріали із заводів і складів до веж і юнітів. Найшвидше дорогами, бездоріжжям повільно (болота й гори непрохідні); об'їжджає відому небезпеку; на неї полюють рейдери."
         }
-      }
+      },
+      "mobility": "wheeled"
     }
   ],
   "buildings": [
@@ -938,6 +943,11 @@
         }
       },
       "groundCost": 1,
+      "moveCost": {
+        "foot": 1.2,
+        "wheeled": 1.8,
+        "tracked": 1.5
+      },
       "isRoad": false,
       "buildable": true,
       "color": "#3f6b35"
@@ -955,6 +965,11 @@
         }
       },
       "groundCost": 0.7,
+      "moveCost": {
+        "foot": 1,
+        "wheeled": 1,
+        "tracked": 1
+      },
       "isRoad": true,
       "buildable": false,
       "color": "#8a7a5c"
@@ -972,6 +987,11 @@
         }
       },
       "groundCost": 1,
+      "moveCost": {
+        "foot": 1,
+        "wheeled": 1,
+        "tracked": 1
+      },
       "isRoad": true,
       "buildable": false,
       "color": "#6e5a3a"
@@ -989,23 +1009,33 @@
         }
       },
       "groundCost": 2.5,
+      "moveCost": {
+        "foot": 1.8,
+        "wheeled": 3.5,
+        "tracked": 2.5
+      },
       "isRoad": false,
       "buildable": true,
       "color": "#2a4d27"
     },
     {
-      "id": "rock",
+      "id": "mountain",
       "char": "#",
-      "name": "Rock",
+      "name": "Mountains",
       "loc": {
         "ru": {
-          "name": "Скалы"
+          "name": "Горы"
         },
         "uk": {
-          "name": "Скелі"
+          "name": "Гори"
         }
       },
       "groundCost": null,
+      "moveCost": {
+        "foot": 3.5,
+        "wheeled": null,
+        "tracked": null
+      },
       "isRoad": false,
       "buildable": false,
       "color": "#6b6b6b"
@@ -1023,6 +1053,11 @@
         }
       },
       "groundCost": null,
+      "moveCost": {
+        "foot": null,
+        "wheeled": null,
+        "tracked": null
+      },
       "isRoad": false,
       "buildable": false,
       "color": "#2d5f8a"
@@ -1040,10 +1075,59 @@
         }
       },
       "groundCost": 1,
+      "moveCost": {
+        "foot": 1.2,
+        "wheeled": 1.8,
+        "tracked": 1.5
+      },
       "isRoad": false,
       "buildable": true,
       "resource": true,
       "color": "#c9a227"
+    },
+    {
+      "id": "swamp",
+      "char": "s",
+      "name": "Swamp",
+      "loc": {
+        "ru": {
+          "name": "Болото"
+        },
+        "uk": {
+          "name": "Болото"
+        }
+      },
+      "groundCost": 4,
+      "moveCost": {
+        "foot": 3,
+        "wheeled": null,
+        "tracked": 4
+      },
+      "isRoad": false,
+      "buildable": false,
+      "color": "#4a5a3a"
+    },
+    {
+      "id": "ford",
+      "char": "w",
+      "name": "Ford",
+      "loc": {
+        "ru": {
+          "name": "Брод"
+        },
+        "uk": {
+          "name": "Брід"
+        }
+      },
+      "groundCost": 3,
+      "moveCost": {
+        "foot": 3,
+        "wheeled": null,
+        "tracked": 3
+      },
+      "isRoad": false,
+      "buildable": false,
+      "color": "#5f8fa8"
     }
   ],
   "map": {

@@ -51,15 +51,8 @@ export function subset(pick, patch = {}, extraAmmo = []) {
 
 // ---------------------------------------------------------------- map
 
-export const TERRAIN = [
-  { id: 'grass', char: '.', name: 'Grass', loc: { ru: { name: 'Трава' }, uk: { name: 'Трава' } }, groundCost: 1, isRoad: false, buildable: true, color: '#3f6b35' },
-  { id: 'road', char: '=', name: 'Road', loc: { ru: { name: 'Дорога' }, uk: { name: 'Дорога' } }, groundCost: 0.7, isRoad: true, buildable: false, color: '#8a7a5c' },
-  { id: 'bridge', char: 'b', name: 'Bridge', loc: { ru: { name: 'Мост' }, uk: { name: 'Міст' } }, groundCost: 1, isRoad: true, buildable: false, color: '#6e5a3a' },
-  { id: 'forest', char: 'f', name: 'Forest', loc: { ru: { name: 'Лес' }, uk: { name: 'Ліс' } }, groundCost: 2.5, isRoad: false, buildable: true, color: '#2a4d27' },
-  { id: 'rock', char: '#', name: 'Rock', loc: { ru: { name: 'Скалы' }, uk: { name: 'Скелі' } }, groundCost: null, isRoad: false, buildable: false, color: '#6b6b6b' },
-  { id: 'water', char: '~', name: 'Water', loc: { ru: { name: 'Вода' }, uk: { name: 'Вода' } }, groundCost: null, isRoad: false, buildable: false, color: '#2d5f8a' },
-  { id: 'ore', char: '$', name: 'Ore Deposit', loc: { ru: { name: 'Месторождение руды' }, uk: { name: 'Родовище руди' } }, groundCost: 1, isRoad: false, buildable: true, resource: true, color: '#c9a227' },
-];
+/** Terrain types shared by every world (tools/demo-defs.json, phase 12d): moveCost per mobility, legacy groundCost. */
+export const TERRAIN = DEFS.terrainTypes;
 
 /**
  * W×H map. roads: polylines (axis-aligned). river: x column (wiggling) or null. Player zone: x < pz,
@@ -111,6 +104,12 @@ export const SP = {
 export const sp = (...ids) => ids.map((id) => SP[id]);
 
 export const wave = (at, spawnId, ...groups) => ({ at, spawnId, groups: groups.map(([unitId, count, interval = 1]) => ({ unitId, count, interval })) });
+
+/**
+ * Levels that play as classic tower defense (rules.offRoad = false: 'road' units keep to the roads, as before phase 12).
+ * Every other level is RTS-ish: land units cross terrain by their mobility (phase 12d).
+ */
+export const RTS_LEVELS = new Set(['06-counterattack', '09-fuel', '10-full-arsenal', '05-assault-breach', '06-assault-armor', '07-assault-two-fronts', '08-assault-air']);
 
 export const rules = (o = {}) => ({
   tickRate: 20, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
@@ -484,7 +483,7 @@ export function writeLevels(dir, levels) {
   for (const f of fs.readdirSync(dir)) if (/^\d\d-.*\.json$/.test(f)) fs.unlinkSync(dir + f);
   for (const L of levels) {
     const world = {
-      formatVersion: 1, meta: L.meta, rules: L.rules, ...L.defs, terrainTypes: TERRAIN, map: L.map, waves: L.waves,
+      formatVersion: 1, meta: L.meta, rules: { ...L.rules, offRoad: RTS_LEVELS.has(L.slug) }, ...L.defs, terrainTypes: TERRAIN, map: L.map, waves: L.waves,
       ai: L.ai ?? { enemy: 'none', thinkInterval: 10, personality: '' },
     };
     fs.writeFileSync(dir + L.slug + '.json', JSON.stringify(world, null, 2) + '\n');
