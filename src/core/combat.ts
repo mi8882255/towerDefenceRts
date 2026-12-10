@@ -109,7 +109,8 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
   if (!w.layers.includes(t.layer)) return false;
   const d = entityDist(e, t);
   if (d > w.range || d < w.minRange) return false;
-  const seen = d <= w.detRange && !(t.kind === 'unit' && effectiveStealth(ctx, t) > w.detAcc);
+  // Phase 13c: camouflaged structures are hidden like camouflaged units (effectiveStealth).
+  const seen = d <= w.detRange && !(effectiveStealth(ctx, t) > w.detAcc);
   return seen || guardSees(ctx, e, t); // phase 9b: guards also shoot what their structure sees
 }
 
@@ -119,6 +120,11 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
  */
 export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState): Entity | null {
   const w = weaponCtx(ctx, e, ws.weaponId);
+  // Phase 13d: an attack order's target comes first while this weapon can engage it.
+  if (e.order?.type === 'attack') {
+    const focus = ctx.state.entities[e.order.targetId];
+    if (focus && validTarget(ctx, e, focus, w)) return focus;
+  }
   if (ws.targetId !== null) {
     const cur = ctx.state.entities[ws.targetId];
     if (cur && validTarget(ctx, e, cur, w)) return cur;
@@ -161,6 +167,12 @@ export function weaponHasAmmo(ctx: SimContext, e: Entity, weaponId: string): boo
   if (hasInfiniteAmmo(ctx, e)) return true;
   const per = ctx.defs.weapons.get(weaponId)?.ammoPerShot ?? 1;
   return weaponAmmoTypes(ctx, e, weaponId).some((id) => (e.ammo[id] ?? 0) >= per);
+}
+
+/** Phase 13d: some armed weapon (with ammo) of e could engage t right now. */
+export function canEngage(ctx: SimContext, e: Entity, t: Entity): boolean {
+  if (!canShoot(ctx, e)) return false;
+  return e.weapons.some((ws) => weaponHasAmmo(ctx, e, ws.weaponId) && validTarget(ctx, e, t, weaponCtx(ctx, e, ws.weaponId)));
 }
 
 /** First target any armed weapon (with ammo) of e could engage right now, or null. */

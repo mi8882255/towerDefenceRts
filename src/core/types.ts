@@ -118,7 +118,7 @@ export interface Entity {
   speedLimit?: number;
   /** units: standing order. entrench = dig in at (x, y) and stay; ambush = same + camouflage (if able) + hold fire until trigger */
   order?: UnitOrder;
-  /** ambush: seconds left of being revealed after firing */
+  /** ambush units / camouflaged structures (13c): seconds left of being revealed (after firing; structures also while an enemy unit is near) */
   revealed?: number;
   /** units: own structure it guards (rules.guards) */
   guardOf?: EntityId;
@@ -126,6 +126,10 @@ export interface Entity {
   // ---- phase 13
   /** units: construction site it works on as a crew member (rules.construction.crews) */
   buildingAt?: EntityId;
+  /** 13d: units speed-limited by one matchSpeed command (id from state.nextId, tick it was given); released when no slow member is left */
+  speedGroup?: { id: number; tick: number };
+  /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
+  supplyBlockedSince?: number;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -243,7 +247,7 @@ export type Command =
   /** ammoTypeId null = automatic production of all the factory's types (default) */
   | { type: 'setProduction'; side: Side; entityId: EntityId; ammoTypeId: string | null }
   /** phase 9 unit orders (own non-supply / non-engineer units). speed: limit null = full speed.
-   *  entrench / ambush: target spot within rules.orders.entrenchRadius of each unit (else clamped). resume: drop the order, back to its behavior. */
+   *  entrench / ambush: drive to the spot and dig in there (13d: no longer clamped to entrenchRadius). resume: drop the order, back to its behavior. */
   | { type: 'orderUnits'; side: Side; ids: EntityId[]; order:
       | { type: 'speed'; limit: number | null }
       | { type: 'matchSpeed' }

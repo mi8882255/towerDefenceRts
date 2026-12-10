@@ -35,6 +35,10 @@
  * ordered resupply) are served below full, not only at the threshold. Auto production gives the base
  * share only to the types the side uses (usedTypes) and makes nothing nobody uses or requests.
  *
+ * 13d: an airfield takes surplus only in its aircraft's ammo types + fuel (storeTypes); a consumer kept from
+ * supply by danger for SUPPLY_BLOCK_MAX s (supplyBlockedSince) is served anyway; marks inside the own base
+ * don't block short routes (danger.ts).
+ *
  * All bookkeeping lives on entities (deliverToId, goalId, repathAt, path, pathVersion): no
  * module-level state, so saves are exact.
  */
@@ -69,6 +73,22 @@ export const DEPOT_PUSH_DEPOT_FILL = 0.5;
 export const MIN_LOAD_FRACTION = 0.25;
 
 const EPS = 1e-9;
+/**
+ * 13d (fix 3): a consumer kept from supply by danger for this long (s, supplyBlockedSince) is served
+ * anyway — the truck ignores danger on that trip (risk beats starving).
+ */
+export const SUPPLY_BLOCK_MAX = 20;
+
+/** Danger refused / abandoned a route to consumer c (UI flag + since when, 13d). */
+function blockSupply(ctx: SimContext, c: Entity): void {
+  c.supplyBlocked = true;
+  c.supplyBlockedSince ??= ctx.state.time;
+}
+
+/** 13d: c has been kept from supply by danger for SUPPLY_BLOCK_MAX s — trucks go anyway. */
+function starving(ctx: SimContext, c: Entity): boolean {
+  return c.supplyBlockedSince !== undefined && ctx.state.time - c.supplyBlockedSince >= SUPPLY_BLOCK_MAX - EPS;
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -277,6 +297,27 @@ function fuelCapacity(ctx: SimContext, e: Entity): number {
   return ctx.defs.units.get(e.defId)?.fuel ?? 0;
 }
 
+/**
+ * 13d (fix 2): ammo types a store takes from surplus pushes. A depot: any (null). An airfield: only
+ * what the side's aircraft use — weapon ammo of its living air units and of the air units launched
+ * from this airfield's def (requiresBuilding) — plus fuel (rules.fuel).
+ */
+function storeTypes(ctx: SimContext, store: Entity): Set<string> | null {
+  if (buildingKind(ctx, store) !== 'airfield') return null;
+  const out = new Set<string>();
+  const ft = fuelType(ctx);
+  if (ft) out.add(ft);
+  for (const u of ctx.defs.units.values()) {
+    if (u.movement !== 'air' || u.requiresBuilding !== store.defId) continue;
+    for (const w of u.weapons) for (const t of ctx.defs.weapons.get(w)?.ammoTypes ?? []) out.add(t);
+  }
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== store.side || e.kind !== 'unit' || e.layer !== 'air' || e.hp <= 0) continue;
+    for (const list of needLists(ctx, e)) for (const t of list) out.add(t);
+  }
+  return out;
+}
+
 /** Tower/unit that holds weapon ammo a truck may top up. */
 function holdsAmmo(ctx: SimContext, e: Entity): boolean {
   if (e.hp <= 0 || isSupply(ctx, e) || isEngineer(ctx, e) || departing(e)) return false;
@@ -419,7 +460,12 @@ export function updateLogistics(ctx: SimContext): void {
     return d;
   };
   // Phase 12: supplyBlocked is cleared once the entity no longer needs a truck (set where danger refuses a route).
-  for (const e of ents) if (e.supplyBlocked && (e.hp <= 0 || !isConsumer(ctx, e))) delete e.supplyBlocked;
+  for (const e of ents) {
+    if ((e.supplyBlocked || e.supplyBlockedSince !== undefined) && (e.hp <= 0 || !isConsumer(ctx, e))) {
+      delete e.supplyBlocked;
+      delete e.supplyBlockedSince;
+    }
+  }
   const used = new Map<Side, Set<string>>();
   const usedOf = (side: Side): Set<string> => {
     let u = used.get(side);
@@ -612,7 +658,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       const src = alive(ctx, truck.goalId);
       if (!target || !src || !isConsumer(ctx, target)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
       if (!near(truck, src)) {
-        if (pathDangerous(truck, dv)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
+        if (pathDangerous(truck, dv) && !starving(ctx, target)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
         const done = truck.path ? moveAlongPath(ctx, truck, speed) : true;
         if (!near(truck, src)) {
           if (done) { release(ctx, truck, claimed); startReturn(ctx, truck); }
@@ -623,8 +669,8 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       const need = needs(ctx, target, true).find((n) => compatible(src.ammo, n.lists) > 0);
       if (need) transfer(src.ammo, truck.ammo, allocate(src.ammo, need.lists, room));
       const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
-      if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) {
-        if (route) target.supplyBlocked = true;
+      if (!route || (!starving(ctx, target) && routeDangerous(dv(truck.side), truck.layer, truck, route))) {
+        if (route) blockSupply(ctx, target);
         release(ctx, truck, claimed); startReturn(ctx, truck); return;
       }
       truck.state = 'delivering';
@@ -659,9 +705,9 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         }
         setPath(ctx, truck, route);
       }
-      if (pathDangerous(truck, dv)) {
+      if (pathDangerous(truck, dv) && (depotRun || !starving(ctx, target))) {
         // Danger ahead (a truck was hit there, or a threat came into view): turn back.
-        if (!depotRun) target.supplyBlocked = true;
+        if (!depotRun) blockSupply(ctx, target);
         release(ctx, truck, claimed);
         startReturn(ctx, truck);
         return;
@@ -686,7 +732,9 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (isStore(ctx, target)) {
         const amounts: Record<string, number> = {};
         let left = freeSpace(ctx, target);
+        const ok = storeTypes(ctx, target);
         for (const [t, k] of Object.entries(truck.ammo)) {
+          if (ok && !ok.has(t)) continue;
           const q = Math.min(left, Math.floor(k));
           if (q > 0) { amounts[t] = q; left -= q; }
         }
@@ -872,7 +920,8 @@ function tryNeed(
   const route = routeTo(ctx, truck, c);
   if (!route || !inServiceRange(ctx, truck, c)) return 'unreachable';
   const view = dv(truck.side);
-  if (routeDangerous(view, truck.layer, truck, route)) { c.supplyBlocked = true; return 'unreachable'; }
+  const forced = starving(ctx, c);
+  if (!forced && routeDangerous(view, truck.layer, truck, route)) { blockSupply(ctx, c); return 'unreachable'; }
 
   truck.deliverToId = c.id;
   delete c.supplyBlocked;
@@ -882,7 +931,7 @@ function tryNeed(
     transfer(src.ammo, truck.ammo, allocate(src.ammo, lists, cargoRoom));
   } else if (src && onBoard <= 0) {
     const toSrc = routeTo(ctx, truck, src);
-    if (toSrc && !routeDangerous(view, truck.layer, truck, toSrc)) {
+    if (toSrc && (forced || !routeDangerous(view, truck.layer, truck, toSrc))) {
       truck.state = 'loading';
       truck.goalId = src.id;
       setPath(ctx, truck, toSrc);
@@ -921,14 +970,17 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
       Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS),
       freeSpace(ctx, depot),
     );
-    // Take the most plentiful types first (ties: id order).
-    const types = Object.keys(home.ammo).sort((a, b) => home.ammo[b] - home.ammo[a] || (a < b ? -1 : 1));
+    // Take the most plentiful types first (ties: id order); an airfield only what its aircraft use (13d).
+    const ok = storeTypes(ctx, depot);
+    const types = Object.keys(home.ammo).filter((t) => !ok || ok.has(t))
+      .sort((a, b) => home.ammo[b] - home.ammo[a] || (a < b ? -1 : 1));
     const amounts: Record<string, number> = {};
     let left = room;
     for (const t of types) {
       const n = Math.min(left, Math.floor(home.ammo[t]));
       if (n > 0) { amounts[t] = n; left -= n; }
     }
+    if (ok && !Object.keys(amounts).length) continue; // nothing this airfield uses: try the next store
     if (transfer(home.ammo, truck.ammo, amounts) <= 0) return false;
     truck.deliverToId = depot.id;
     claimed.add(depot.id);

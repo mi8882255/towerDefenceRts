@@ -6,8 +6,8 @@
  *     speed      speedLimit = min(limit, effective speed); null = full speed again.
  *     matchSpeed speedLimit of every unit = the slowest effective speed (with upgrades) of the group.
  *     entrench   needs ability 'entrench' (def.abilities / grantAbility research); air units, units
- *     ambush     without the ability and retreating / rearming units are skipped. The spot is clamped
- *                to rules.orders.entrenchRadius from each unit; it drives there (own movement type,
+ *     ambush     without the ability and retreating / rearming units are skipped. 13d: the spot is not
+ *                clamped to entrenchRadius any more; each unit drives there (own movement type,
  *                unreachable / road-end = where the path ends), digs in for digInTime s, then stays
  *                'entrenched' (damage × entrenchedDamageTaken) with no auto dig-out until 'resume'.
  *                Ambush: the group (one id per command, from state.nextId) holds fire until any member
@@ -21,9 +21,17 @@
  *                engage; plain move never stops (weapons still fire at what is in range). Arrived (or
  *                the path ends) → holds there (air circles). Retreating units are skipped.
  *     hold       (phase 12) stay where it stands and fight what comes in range (air circles).
+ *     attack     (13d) a living enemy entity, visible (stealth 0, or detected by an own entity): drive to it,
+ *                weapons that can reach it fire only at it (combat.acquireTarget); dead → hold there;
+ *                out of sight → attack-move to where it was last seen. Units that can't hit its layer
+ *                are skipped. move / attack / hold call off a retreat / rearm (not one for fuel); the
+ *                retreat reason stays and suppresses that trigger. A move not given in the same tick as
+ *                matchSpeed drops the matched speed; updateSpeedGroups releases a group with no slow member left.
  *     resupply   (phase 12) sustain.beginResupply: nearest base, refill ammo + fuel (+ heal) to full
  *                (retreatReason 'order'), then back to the order; an order-less unit gets an
  *                attack-move back to its spot. No base → skipped. A move / hold cancels the trip.
+ *     construct  (phase 13a, rules.construction.crews) builders ('build' ability) join an own site under construction
+ *                (Entity.buildingAt, driven by construction.updateBuilder); any other order / guard / resume drops it.
  *   Retreat (sustain.ts) drops entrench / ambush, keeps move / hold (resumed after rearming) and guardOf.
  *   All state lives on the entity (order, speedLimit, revealed, guardOf).
  *
@@ -34,13 +42,14 @@
  * repairs repairRate × maxHp per s for rules.repair.costPerHp money per hp. Structure gone → guardOf
  * dropped, back to the unit's behavior.
  */
-import type { UnitDef } from './schema';
-import type { AmbushTrigger, Command, Entity, EntityId, SimContext, UnitOrder, Vec2 } from './types';
+import type { Side, UnitDef } from './schema';
+import type { AmbushTrigger, Command, Entity, EntityId, GameState, SimContext, UnitOrder, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
 import { entityAbilities, effectiveStealth, entityStat, weaponStat, weaponTargets } from './stats';
-import { canShoot, distTo, engageableTarget, entityDist } from './combat';
+import { canEngage, canShoot, distTo, engageableTarget, entityDist } from './combat';
 import { computePath, moveAlongPath } from './movement';
 import { beginResupply } from './sustain';
+import { joinCrew } from './construction';
 
 const EPS = 1e-9;
 /** Phase 12: a unit driving to a move / hold spot retries an unreachable route this often (s). */
@@ -87,9 +96,25 @@ function inMap(ctx: SimContext, x: number, y: number): boolean {
   return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < ctx.grid.width && y < ctx.grid.height;
 }
 
-/** Phase 12: may take a move / hold order — not retreating / rearming, except on an ordered resupply (it is cancelled). */
+/**
+ * May take a move / attack / hold order. 13d (fix 4): such an order interrupts a retreat / rearm too
+ * (setStandingOrder), except a retreat for fuel — that unit goes on to its base while it has fuel.
+ */
 function movable(e: Entity): boolean {
-  return (e.state !== 'retreating' && e.state !== 'rearming') || e.retreatReason === 'order';
+  return (e.state !== 'retreating' && e.state !== 'rearming') || e.retreatReason !== 'fuel';
+}
+
+/**
+ * 13d: a move / attack / hold order calls off a retreat / rearm. The retreat reason stays (as after a
+ * give-up, sustain.ts) and suppresses that trigger until its condition clears — no bouncing back.
+ */
+function endRetreat(e: Entity): void {
+  if (e.retreatReason === 'order') { endResupply(e); return; }
+  if (e.state !== 'retreating' && e.state !== 'rearming') return;
+  delete e.rearmAtId;
+  delete e.rearmIdle;
+  e.state = 'moving';
+  clearNav(e);
 }
 
 /** Ends an ordered resupply trip: back to the unit's order / behavior. */
@@ -102,11 +127,12 @@ export function endResupply(e: Entity): void {
   clearNav(e);
 }
 
-/** Gives e a standing order (move / hold), replacing any order or guard duty; cancels an ordered resupply. */
+/** Gives e a standing order (move / hold / attack), replacing any order or guard duty; calls off a retreat / resupply. */
 function setStandingOrder(e: Entity, order: UnitOrder): void {
-  endResupply(e);
+  endRetreat(e);
   e.order = order;
   delete e.guardOf;
+  delete e.buildingAt;
   delete e.revealed;
   delete e.entrenchIdle;
   e.state = order.type === 'hold' ? 'idle' : 'moving';
@@ -127,7 +153,7 @@ function orderResupply(ctx: SimContext, e: Entity): boolean {
   if (e.state === 'retreating' || e.state === 'rearming') return false;
   if (!beginResupply(ctx, e)) return false;
   const o = e.order;
-  if (!o && e.guardOf === undefined) e.order = { type: 'move', x: e.x, y: e.y, attack: true, arrived: false };
+  if (!o && e.guardOf === undefined && e.buildingAt === undefined) e.order = { type: 'move', x: e.x, y: e.y, attack: true, arrived: false };
   else if (o?.type === 'move') o.arrived = false;
   else if (o?.type === 'entrench' || o?.type === 'ambush') { o.dug = false; o.digLeft = ctx.world.rules.orders.digInTime; }
   delete e.revealed;
@@ -157,15 +183,17 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
   const o = cmd.order;
   switch (o?.type) {
     case 'speed': {
-      if (o.limit === null) { for (const e of units) delete e.speedLimit; return null; }
+      if (o.limit === null) { for (const e of units) { delete e.speedLimit; delete e.speedGroup; } return null; }
       if (typeof o.limit !== 'number' || !Number.isFinite(o.limit) || o.limit <= 0) return 'invalid speed';
-      for (const e of units) e.speedLimit = Math.min(o.limit, entityStat(ctx, e, 'speed'));
+      for (const e of units) { e.speedLimit = Math.min(o.limit, entityStat(ctx, e, 'speed')); delete e.speedGroup; }
       return null;
     }
     case 'matchSpeed': {
       let slow = Infinity;
       for (const e of units) slow = Math.min(slow, entityStat(ctx, e, 'speed'));
-      for (const e of units) e.speedLimit = slow;
+      // 13d (fix 7): the group (lowest member id + tick) is released by updateSpeedGroups / a later move.
+      const group = { id: units[0].id, tick: ctx.state.tick };
+      for (const e of units) { e.speedLimit = slow; e.speedGroup = { ...group }; }
       return null;
     }
     case 'entrench':
@@ -180,19 +208,14 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       const trigger = o.type === 'ambush' ? normTrigger(o.trigger) : undefined;
       const group = o.type === 'ambush' ? ctx.state.nextId++ : 0;
       for (const e of able) {
-        let px = x, py = y;
-        const dx = x - e.x, dy = y - e.y;
-        const d = Math.hypot(dx, dy);
-        if (d > rules.entrenchRadius) {
-          px = e.x + (dx / d) * rules.entrenchRadius;
-          py = e.y + (dy / d) * rules.entrenchRadius;
-        }
-        const base = { x: px, y: py, dug: false, digLeft: rules.digInTime };
+        // 13d (fix 5): a spot beyond entrenchRadius is not clamped any more — the unit drives there and digs in.
+        const base = { x, y, dug: false, digLeft: rules.digInTime };
         const order: UnitOrder = trigger
           ? { type: 'ambush', ...base, trigger: structuredClone(trigger), group, sprung: false }
           : { type: 'entrench', ...base };
         e.order = order;
         delete e.guardOf;
+        delete e.buildingAt;
         delete e.revealed;
         delete e.entrenchIdle;
         e.state = 'moving';
@@ -204,7 +227,22 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!inMap(ctx, o.x, o.y)) return 'point is outside the map';
       const able = units.filter(movable);
       if (!able.length) return 'units are retreating';
-      for (const e of able) setStandingOrder(e, { type: 'move', x: o.x, y: o.y, attack: !!o.attack, arrived: false });
+      for (const e of able) {
+        // 13d (fix 7): a new move not given together with (same tick as) matchSpeed drops the matched speed.
+        if (e.speedGroup && e.speedGroup.tick !== ctx.state.tick) { delete e.speedLimit; delete e.speedGroup; }
+        setStandingOrder(e, { type: 'move', x: o.x, y: o.y, attack: !!o.attack, arrived: false });
+      }
+      return null;
+    }
+    case 'attack': {
+      const t = typeof o.targetId === 'number' ? ctx.state.entities[o.targetId] : undefined;
+      if (!t || t.side === cmd.side || t.hp <= 0) return 'invalid attack target';
+      if (effectiveStealth(ctx, t) > 0 && !detected(ctx, cmd.side, t)) return 'target is not visible';
+      const movers = units.filter(movable);
+      if (!movers.length) return 'units are retreating';
+      const able = movers.filter((e) => canHitLayer(ctx, e, t));
+      if (!able.length) return 'cannot attack this target';
+      for (const e of able) setStandingOrder(e, { type: 'attack', targetId: t.id });
       return null;
     }
     case 'hold': {
@@ -220,14 +258,29 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
     }
     case 'resume': {
       for (const e of units) {
-        if (!e.order && e.guardOf === undefined) continue;
+        if (!e.order && e.guardOf === undefined && e.buildingAt === undefined) continue;
         delete e.order;
         delete e.guardOf;
+        delete e.buildingAt;
         delete e.revealed;
         delete e.entrenchIdle;
         if (e.state !== 'retreating' && e.state !== 'rearming') e.state = 'moving';
         clearNav(e);
       }
+      return null;
+    }
+    case 'construct': {
+      // Phase 13a: builders join the crew of an own site under construction (volunteers beyond crew don't speed it up).
+      if (!ctx.world.rules.construction.crews.enabled) return 'crews are disabled';
+      const site = ctx.state.entities[o.siteId];
+      if (!site || site.kind === 'unit' || site.side !== cmd.side || site.hp <= 0 || !(site.buildRemaining > 0)) {
+        return 'invalid construction site';
+      }
+      const builders = units.filter((e) => entityAbilities(ctx, e).includes('build'));
+      if (!builders.length) return 'cannot build';
+      const able = builders.filter(movable);
+      if (!able.length) return 'units are retreating';
+      for (const e of able) { endRetreat(e); joinCrew(e, site.id); }
       return null;
     }
     case 'guard': {
@@ -256,6 +309,7 @@ export function updateOrderedUnit(ctx: SimContext, e: Entity, spatial?: SpatialH
   const o = e.order!;
   if (o.type === 'move') { updateMove(ctx, e, o, spatial); return; }
   if (o.type === 'hold') { updateHold(ctx, e, o); return; }
+  if (o.type === 'attack') { updateAttack(ctx, e, o); return; }
   if (o.dug) { e.state = 'entrenched'; return; }
   if (e.state === 'moving') {
     let arrived = Math.hypot(o.x - e.x, o.y - e.y) <= EPS;
@@ -367,6 +421,98 @@ function updateHold(ctx: SimContext, e: Entity, o: HoldOrder): void {
   e.state = 'idle';
 }
 
+// ---------------------------------------------------------------- attack a target (13d)
+
+type AttackOrder = Extract<UnitOrder, { type: 'attack' }>;
+
+/** Pure per-tick memo of detected(): (side, target id) → seen. Never affects outcomes. */
+const detectMemo = new WeakMap<GameState, { tick: number; seen: Map<string, boolean> }>();
+
+/**
+ * `side` sees t right now: an own completed living entity has t within its detectionRange and
+ * detectionAccuracy ≥ t's effective stealth (the combat notion of "seen"; fog-independent).
+ */
+export function detected(ctx: SimContext, side: Side, t: Entity): boolean {
+  let m = detectMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, seen: new Map() }; detectMemo.set(ctx.state, m); }
+  const key = `${side}|${t.id}`;
+  const hit = m.seen.get(key);
+  if (hit !== undefined) return hit;
+  const stealth = effectiveStealth(ctx, t);
+  let seen = false;
+  for (const o of Object.values(ctx.state.entities)) {
+    if (o.side !== side || o.hp <= 0 || o.buildRemaining > 0) continue;
+    if (entityDist(o, t) <= entityStat(ctx, o, 'detectionRange') && stealth <= entityStat(ctx, o, 'detectionAccuracy')) { seen = true; break; }
+  }
+  m.seen.set(key, seen);
+  return seen;
+}
+
+/** e has a weapon that can hit t's layer at all. */
+function canHitLayer(ctx: SimContext, e: Entity, t: Entity): boolean {
+  return canShoot(ctx, e) && e.weapons.some((w) => weaponTargets(ctx, e, w.weaponId).includes(t.layer));
+}
+
+/**
+ * Attack order: drive toward the target (re-path every REPATH_RETRY s, it may move) until a weapon can
+ * engage it, then stand and fire (combat.acquireTarget puts it first; other targets only for weapons
+ * that can't reach it). Air units fly at it and circle over it. Target dead / gone → hold where it
+ * stands; target out of sight (no own entity detects it) → attack-move to where it was last seen, then hold.
+ */
+function updateAttack(ctx: SimContext, e: Entity, o: AttackOrder): void {
+  const t = ctx.state.entities[o.targetId];
+  if (!t || t.hp <= 0 || t.side === e.side) { holdHere(e); return; }
+  if (!detected(ctx, e.side, t)) {
+    setStandingOrder(e, { type: 'move', x: t.x, y: t.y, attack: true, arrived: false });
+    return;
+  }
+  const air = e.layer === 'air';
+  if (air && distTo(e.x, e.y, t) <= AIR_ORBIT) { circle(ctx, e, { x: t.x, y: t.y }); return; }
+  if (!air && canEngage(ctx, e, t)) {
+    if (e.state !== 'engaging') clearNav(e);
+    e.state = 'engaging';
+    return;
+  }
+  const st = ctx.state;
+  if (e.goalId !== t.id || e.pathVersion === undefined || (!air && e.pathVersion !== ctx.grid.version) ||
+      air || st.time >= (e.repathAt ?? 0) - EPS) {
+    e.path = computePath(ctx, e, { x: t.x, y: t.y }) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.goalId = t.id;
+    e.repathAt = st.time + REPATH_RETRY;
+  }
+  if (!e.path) { e.state = 'idle'; return; }
+  e.state = 'moving';
+  if (moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'))) delete e.path;
+}
+
+// ---------------------------------------------------------------- matchSpeed groups (13d, movement.updateUnits)
+
+/**
+ * 13d (fix 7): a matchSpeed group whose slow members are all gone (dead, removed, retreating /
+ * rearming, or moved to another group / speed) is released: the rest drop the speed limit.
+ */
+export function updateSpeedGroups(ctx: SimContext): void {
+  let groups: Map<string, Entity[]> | null = null;
+  for (const e of Object.values(ctx.state.entities)) {
+    if (!e.speedGroup) continue;
+    if (e.speedLimit === undefined) { delete e.speedGroup; continue; }
+    if (e.hp <= 0) continue;
+    const k = `${e.speedGroup.id}|${e.speedGroup.tick}`;
+    groups ??= new Map();
+    const g = groups.get(k);
+    if (g) g.push(e); else groups.set(k, [e]);
+  }
+  if (!groups) return;
+  for (const ms of groups.values()) {
+    const slowLeft = ms.some((m) => m.state !== 'retreating' && m.state !== 'rearming' &&
+      entityStat(ctx, m, 'speed') <= m.speedLimit! + 1e-6);
+    if (slowLeft) continue;
+    for (const m of ms) { delete m.speedLimit; delete m.speedGroup; }
+  }
+}
+
 // ---------------------------------------------------------------- per tick: ambush (start of combat.updateCombat)
 
 /** Un-sprung ambush units don't fire (combat.updateCombat). */
@@ -374,11 +520,45 @@ export function holdsFire(e: Entity): boolean {
   return e.order?.type === 'ambush' && !e.order.sprung;
 }
 
-/** Called by combat when e fires: an ambusher is revealed for revealTime s. */
+/** Called by combat when e fires: an ambusher / a camouflaged structure (13c) is revealed for revealTime s. */
 export function onFired(ctx: SimContext, e: Entity): void {
-  if (e.order?.type !== 'ambush') return;
+  if (e.order?.type !== 'ambush' && !camoStructure(ctx, e)) return;
   const t = ctx.world.rules.orders.revealTime;
-  if (t > 0) e.revealed = t;
+  if (t > 0) e.revealed = Math.max(e.revealed ?? 0, t);
+}
+
+/** 13c: a structure with def.camouflage. */
+function camoStructure(ctx: SimContext, e: Entity): boolean {
+  if (e.kind === 'unit') return false;
+  const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
+  return d?.camouflage === true;
+}
+
+/** Largest half-diagonal of a building footprint (spatial query margin). */
+function maxHalfDiag(ctx: SimContext): number {
+  let m = Math.SQRT1_2;
+  for (const b of ctx.defs.buildings.values()) m = Math.max(m, Math.hypot(b.w, b.h) / 2);
+  return m;
+}
+
+/**
+ * 13c: a camouflaged structure with an enemy unit within rules.construction.camoRevealRange (edge
+ * distance) is revealed for this tick (revealed ≥ dt: it lasts through this tick's combat and the
+ * views taken after the tick; re-checked every tick).
+ */
+function revealCamoByProximity(ctx: SimContext, spatial: SpatialHash, ents: Entity[]): void {
+  const r = ctx.world.rules.construction.camoRevealRange;
+  let margin = -1;
+  for (const e of ents) {
+    if (e.hp <= 0 || !camoStructure(ctx, e)) continue;
+    if (margin < 0) margin = maxHalfDiag(ctx);
+    for (const u of spatial.queryRadius(e.x, e.y, r + margin)) {
+      if (u.kind !== 'unit' || u.side === e.side || u.hp <= 0 || ctx.state.entities[u.id] !== u) continue;
+      if (entityDist(u, e) > r + EPS) continue;
+      e.revealed = Math.max(e.revealed ?? 0, ctx.dt);
+      break;
+    }
+  }
 }
 
 function matches(ctx: SimContext, t: Entity, tr: AmbushTrigger): boolean {
@@ -421,6 +601,7 @@ export function updateAmbushes(ctx: SimContext, spatial: SpatialHash): void {
     e.revealed -= ctx.dt;
     if (e.revealed <= EPS) delete e.revealed;
   }
+  revealCamoByProximity(ctx, spatial, ents);
   for (const e of ents) {
     const o = e.order;
     if (o?.type !== 'ambush' || o.sprung || e.hp <= 0 || !canShoot(ctx, e)) continue;
@@ -465,6 +646,7 @@ export function guardRequestError(ctx: SimContext, side: Entity['side'], id: Ent
 /** Makes e a guard of structure id (drops an entrench / ambush order; a retreating unit keeps retreating). */
 export function assignGuard(e: Entity, id: EntityId): void {
   e.guardOf = id;
+  delete e.buildingAt;
   delete e.order;
   delete e.revealed;
   delete e.entrenchIdle;

@@ -188,7 +188,7 @@ describe('retreat and rearm', () => {
     expect(ofType(ev, 'destroyed')).toEqual([]);
   });
 
-  it('gives up after maxWait: dry → leaves the map', () => {
+  it('13d: dry at a base after maxWait → keeps waiting (no leaving the map while the side has a base)', () => {
     const sim = new Simulation(world((w) => { w.rules!.retreat = { maxWait: 2 }; }));
     const t = spawnUnit(ctxOf(sim), 'player', 'tank', { x: 8.5, y: 5.5 });
     t.ammo = {};
@@ -198,7 +198,9 @@ describe('retreat and rearm', () => {
     expect(t.state).toBe('rearming');
     expect(t.rearmIdle!).toBeGreaterThan(1);
     ev = runUntil(sim, 10, (e) => e.some((x) => x.type === 'departed'));
-    expect(ofType(ev, 'departed')).toHaveLength(1);
+    expect(ofType(ev, 'departed')).toHaveLength(0);
+    expect(sim.state.entities[t.id]).toBe(t);
+    expect(t.state).toBe('rearming');
   });
 
   it('gives up after maxWait with some ammo left → back to battle without bouncing', () => {
@@ -287,7 +289,7 @@ describe('retreat and rearm', () => {
 
 describe('factory surplus to airfields', () => {
   it('pushes surplus to an airfield with storage', () => {
-    const sim = new Simulation(world());
+    const sim = new Simulation(world(fuelOn)); // 13d: an airfield takes only its aircraft's types + fuel (rules.fuel)
     const ctx = ctxOf(sim);
     const f = placeStructure(ctx, 'player', 'factory', 2, 6, true);
     sim.defs.buildings.get(f.defId)!.productionRate = 0; // production off (null = automatic since 9a)

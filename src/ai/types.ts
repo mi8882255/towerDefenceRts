@@ -31,6 +31,9 @@ export interface AiStructure {
   ammo?: number;
   /** under construction */
   building?: true;
+  /** under construction: % built; with rules.construction.crews also "builders at the site/crew", e.g. "1/3" */
+  done?: number;
+  crew?: string;
   /** an opponent weapon is aiming at it */
   attacked?: true;
   /** factory: ammo type in production (null = off) and stock, % of storage */
@@ -201,6 +204,8 @@ export interface AiView {
   lanes?: AiLane[];
   /** my command queue (phase 12b), e.g. "build:cannon_tower:12:5", "research:x", "unit:tank" */
   queue?: string[];
+  /** phase 13b units in production (rules.production): "unit@site:seconds left", e.g. "tank@12:8" (site = building id or spawn id) */
+  production?: string[];
   /** rules.squads on: unit cap at the rally point and whether my rally point is set (scripted AI only) */
   rally?: { max: number; set: boolean };
   /** rules.fuel on: my fuel situation */

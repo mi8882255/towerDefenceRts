@@ -7,6 +7,8 @@ import type { Command, Entity, EntityKind, SimContext } from '../core/types';
 import { canPlace } from '../core/grid';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
 import { computeVisibility } from '../core/visibility';
+import { distTo, entityDist } from '../core/combat';
+import { CREW_RADIUS } from '../core/construction';
 import { attackLanes } from './lanes';
 import {
   effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
@@ -194,7 +196,14 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   // phase 10a: under fog of war the AI knows only the opponent entities its side sees (no memory)
   const fog = world.rules.fog;
   const seen = fog !== 'off' ? computeVisibility(sim, side, fog).entities : null;
-  const theirs = seen ? theirsAll.filter((e) => seen.has(e.id)) : theirsAll;
+  // phase 13c: without fog a hidden camouflaged structure is still unknown unless one of mine detects it
+  const detects = (t: Entity) => {
+    const stealth = effectiveStealth(ctx, t);
+    return mineAll.some((o) => o.hp > 0 && o.buildRemaining <= 0 && entityStat(ctx, o, 'detectionAccuracy') >= stealth &&
+      entityDist(o, t) <= entityStat(ctx, o, 'detectionRange'));
+  };
+  const theirs = seen ? theirsAll.filter((e) => seen.has(e.id))
+    : theirsAll.filter((e) => e.kind === 'unit' || effectiveStealth(ctx, e) <= 0 || detects(e));
 
   // ---- who the opponent is shooting at (being hit is known even from hidden shooters)
   const attacked = new Set<number>();
@@ -253,7 +262,16 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       const cap = entityStat(ctx, e, 'ammoCapacity');
       if (cap > 0) s.ammo = r0((100 * ammo) / cap);
     }
-    if (e.buildRemaining > 0) s.building = true;
+    if (e.buildRemaining > 0) {
+      s.building = true;
+      const bt = (def as { buildTime?: number }).buildTime ?? 0;
+      if (bt > 0) s.done = r0(100 * (1 - e.buildRemaining / bt));
+      if (world.rules.construction.crews.enabled) {
+        let n = 0;
+        for (const u of mineAll) if (u.buildingAt === e.id && u.hp > 0 && distTo(u.x, u.y, e) <= CREW_RADIUS + 1e-9) n++;
+        s.crew = `${n}/${(def as { crew?: number }).crew ?? 1}`;
+      }
+    }
     if (attacked.has(e.id)) s.attacked = true;
     if (e.upgrades.length) s.ups = [...e.upgrades];
     structures.push(s);
@@ -519,6 +537,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     launch,
     ...(lanes.length ? { lanes } : {}),
     ...(me.queue?.length ? { queue: me.queue.map(queueItem) } : {}),
+    ...(me.production?.length ? { production: me.production.map((p) => `${p.unitId}@${p.site}:${Math.ceil(p.left - 1e-9)}`) } : {}),
     ...(world.rules.squads.enabled ? { rally: { max: world.rules.squads.maxHolding, set: !!me.rally } } : {}),
     ...(fuel ? { fuel } : {}),
     ...(world.rules.roles[side] !== 'full' ? { role: world.rules.roles[side] as 'structures' | 'units' } : {}),

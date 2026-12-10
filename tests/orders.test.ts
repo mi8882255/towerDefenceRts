@@ -95,10 +95,10 @@ describe('speed orders', () => {
 });
 
 describe('entrench order', () => {
-  it('clamps the spot to entrenchRadius, digs in for digInTime, stays (no auto release), resume', () => {
+  it('drives to the spot (13d: beyond entrenchRadius too, no clamp), digs in for digInTime, stays (no auto release), resume', () => {
     const sim = new Simulation(world());
     const t = spawnUnit(ctxOf(sim), 'player', 'tank', { x: 3.5, y: 8.5 });
-    order(sim, [t.id], { type: 'entrench', x: 12.5, y: 8.5 });
+    order(sim, [t.id], { type: 'entrench', x: 7.5, y: 8.5 });
     expect(t.order).toMatchObject({ type: 'entrench', x: 7.5, y: 8.5, dug: false });
     sim.run(4); // 4 tiles at speed 1
     expect(t.x).toBeCloseTo(7.5, 6);
@@ -230,9 +230,10 @@ describe('camouflage and ambush', () => {
     const a = spawnUnit(ctx, 'player', 'inf', { x: 9.5, y: 7.5 });
     const b = spawnUnit(ctx, 'player', 'inf', { x: 3.5, y: 9.5 });
     const c = spawnUnit(ctx, 'player', 'inf', { x: 4.5, y: 9.5 }); // another group
-    order(sim, [a.id, b.id], { type: 'ambush', x: 6.5, y: 8.5, trigger: {} });
-    order(sim, [c.id], { type: 'ambush', x: 6.5, y: 8.5, trigger: { unitIds: ['tank'] } });
-    expect(a.x).toBe(9.5); // radius 0: digs in where it stands
+    // 13d: no clamp to entrenchRadius any more — a digs in at its own spot, b drives there
+    order(sim, [a.id, b.id], { type: 'ambush', x: 9.5, y: 7.5, trigger: {} });
+    order(sim, [c.id], { type: 'ambush', x: 4.5, y: 9.5, trigger: { unitIds: ['tank'] } });
+    expect(a.x).toBe(9.5);
     spawnUnit(ctx, 'enemy', 'soldier', { x: 13.5, y: 5.5 });
     const ev = runUntil(sim, 10, (e) => e.some((x) => x.type === 'ambushSprung'));
     const sp = ofType(ev, 'ambushSprung');

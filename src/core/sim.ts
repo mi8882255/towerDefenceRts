@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands (sides in coinSide order) → queues (same order) → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
+ * commands (sides in coinSide order) → queues (same order) → production (same order) → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -8,7 +8,7 @@ import { buildDefIndex } from './defs';
 import { createGrid, occupy } from './grid';
 import { makeRng } from './rng';
 import { SpatialHash } from './spatial';
-import { applyCommand, placeStructure, updateEconomy, updateQueue } from './economy';
+import { applyCommand, placeStructure, updateEconomy, updateProduction, updateQueue } from './economy';
 import { updateConstruction } from './construction';
 import { updateUpkeep } from './upkeep';
 import { updateWaves, wavesExhausted } from './waves';
@@ -153,6 +153,9 @@ export class Simulation {
     // Phase 12: each side's queue (commands waiting for money), same order.
     updateQueue(ctx, first);
     updateQueue(ctx, first === 'player' ? 'enemy' : 'player');
+    // Phase 13b: timed unit production (units appear in the same coin order).
+    updateProduction(ctx, first);
+    updateProduction(ctx, first === 'player' ? 'enemy' : 'player');
 
     updateEconomy(ctx);
     updateConstruction(ctx);

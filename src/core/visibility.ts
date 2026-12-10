@@ -7,7 +7,7 @@
  * 'territory'). Own entities always mark the tile(s) they stand on (also structures under
  * construction, which are not observers).
  * Entities: own — always. Enemy — when one of its tiles is visible and, if its effective stealth
- * is > 0 (stealthy unit, camouflaged ambush), an own completed observer detects it
+ * is > 0 (stealthy unit, camouflaged ambush, hidden camouflaged structure — 13c), an own completed observer detects it
  * (`effectiveStealth <= detectionAccuracy` within `detectionRange`, as in combat).
  */
 import type { Fog, Side } from './schema';

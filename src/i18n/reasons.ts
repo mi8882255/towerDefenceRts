@@ -55,6 +55,16 @@ const STATIC: Record<string, Tr> = {
   'structure is under construction': { en: 'the structure is still under construction', ru: 'постройка ещё строится', uk: 'споруда ще будується' },
   'cannot guard': { en: 'this unit cannot guard', ru: 'этот юнит не может охранять', uk: 'цей юніт не може охороняти' },
   'too many guards': { en: 'guard limit reached', ru: 'лимит охраны достигнут', uk: 'ліміт охорони досягнуто' },
+  // phase 13a/13b: construction crews, timed production
+  'crews are disabled': { en: 'construction crews are disabled', ru: 'строительные бригады отключены', uk: 'будівельні бригади вимкнено' },
+  'invalid construction site': { en: 'only your own structure under construction', ru: 'только своя строящаяся постройка', uk: 'лише власна споруда, що будується' },
+  'cannot build': { en: 'none of these units can build', ru: 'эти юниты не умеют строить', uk: 'ці юніти не вміють будувати' },
+  'production queue is full': { en: 'the production queue is full', ru: 'очередь производства заполнена', uk: 'черга виробництва заповнена' },
+  'invalid production index': { en: 'no such unit in production', ru: 'нет такого юнита в производстве', uk: 'немає такого юніта у виробництві' },
+  // phase 13d: attack a target
+  'invalid attack target': { en: 'only a living enemy can be attacked', ru: 'атаковать можно только живого противника', uk: 'атакувати можна лише живого супротивника' },
+  'target is not visible': { en: 'the target is not visible', ru: 'цель не видна', uk: 'ціль не видно' },
+  'cannot attack this target': { en: 'these units cannot hit this target', ru: 'эти юниты не могут поразить эту цель', uk: 'ці юніти не можуть уразити цю ціль' },
   // ui/mock-sim.ts (offline UI mock)
   'unknown def': { en: 'unknown object', ru: 'неизвестный объект', uk: 'невідомий об’єкт' },
   'cannot sell': { en: 'cannot be sold', ru: 'нельзя продать', uk: 'не можна продати' },

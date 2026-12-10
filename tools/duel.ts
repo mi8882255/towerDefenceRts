@@ -106,11 +106,17 @@ function saveGame(g: Game): void {
 
 // ---------------------------------------------------------------- running
 
-/** Advances `seconds`; the AI side thinks on schedule. Returns all events. */
-function advance(g: Game, seconds: number): GameEvent[] {
+/**
+ * Advances `seconds`; the AI side thinks on schedule. Returns all events. `mine` = my commands enqueued for
+ * the first tick (already counted in stats.spent at their list price): their rejections are refunded here.
+ * 13d: `spent` also follows my queue (a queued command is paid when it runs) and production (refunds of
+ * units cancelled / whose launch building was lost).
+ */
+function advance(g: Game, seconds: number, mine: Command[] = []): GameEvent[] {
   const { sim, world, meta } = g;
   const aiSide = opponentOf(meta.side);
   const n = Math.round(seconds * world.rules.tickRate);
+  const dt = 1 / world.rules.tickRate;
   const out: GameEvent[] = [];
   for (let i = 0; i < n && sim.state.outcome === 'playing'; i++) {
     // think before the step, so no command is left in the sim queue at save time (the queue is not part of GameState; see Simulation.pendingCommands)
@@ -118,9 +124,41 @@ function advance(g: Game, seconds: number): GameEvent[] {
       meta.nextThinkAt = sim.state.time + world.ai.thinkInterval;
       for (const c of g.ai.decide(buildAiView(sim, aiSide)).commands) { sim.enqueue(c); meta.stats.aiCommands++; }
     }
-    out.push(...sim.step());
+    const pending = i === 0 ? mine : [];
+    const side = sim.state.sides[meta.side];
+    const queueBefore = [...(side.queue ?? [])];
+    const prodBefore = (side.production ?? []).map((it) => ({ it, left: it.left }));
+    const events = sim.step();
+    meta.stats.spent += spentDelta(g, pending, queueBefore, prodBefore, events, dt);
+    out.push(...events);
   }
   return out;
+}
+
+/** 13d: change of my `spent` tally over one tick (see advance). */
+function spentDelta(g: Game, pending: Command[], queueBefore: Command[],
+  prodBefore: { it: { unitId: string; left: number }; left: number }[], events: GameEvent[], dt: number): number {
+  const side = g.sim.state.sides[g.meta.side];
+  const rejected = new Set<Command>();
+  for (const ev of events) if (ev.type === 'commandRejected' && ev.command.side === g.meta.side) rejected.add(ev.command);
+  let d = 0;
+  // my direct commands rejected: refund their list price
+  for (const c of pending) if (rejected.has(c)) d -= costOf(g, c);
+  // my queue after this tick's commands (pushes / unqueues of mine), then updateQueue: k rejections from the head + ≤ 1 run
+  const q: Command[] = [...queueBefore];
+  for (const c of pending) {
+    if (rejected.has(c)) continue;
+    if (c.type === 'queue') q.push(c.cmd);
+    else if (c.type === 'unqueue') q.splice(c.index, 1);
+  }
+  let k = 0;
+  for (const ev of events) if (ev.type === 'commandRejected' && ev.command.side === g.meta.side && !pending.includes(ev.command)) k++;
+  const removed = q.length - (side.queue?.length ?? 0);
+  if (removed === k + 1) d += costOf(g, q[k]);
+  // production: an item gone before its countdown could end was refunded (cancelled / launch building lost)
+  const now = new Set(side.production ?? []);
+  for (const p of prodBefore) if (!now.has(p.it as never) && p.left > dt + 1e-9) d -= g.sim.defs.units.get(p.it.unitId)?.cost ?? 0;
+  return d;
 }
 
 // ---------------------------------------------------------------- command validation
@@ -144,6 +182,18 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
     case 'research':
       if (!defs.upgrades.has(String(c.upgradeId))) return { err: `unknown upgrade ${c.upgradeId}` };
       break;
+    case 'queue': {
+      // phase 12: the inner command (build / research / spawnUnit / upgradeEntity) is checked the same way
+      const inner = c.cmd as { type?: string } | undefined;
+      if (!inner || !['build', 'research', 'spawnUnit', 'upgradeEntity'].includes(String(inner.type))) return { err: 'queue: cmd must be build/research/spawnUnit/upgradeEntity' };
+      const r = checkCommand(g, inner);
+      if (!r.cmd) return { err: `queue: ${r.err}` };
+      c.cmd = r.cmd;
+      break;
+    }
+    case 'unqueue': case 'cancelProduction':
+      if (!Number.isInteger(c.index) || (c.index as number) < 0) return { err: 'index must be a non-negative integer' };
+      break;
     case 'spawnUnit':
       if (!defs.units.has(String(c.unitId))) return { err: `unknown unit ${c.unitId}` };
       if (c.fromId !== undefined && !mineId(c.fromId)) return { err: `fromId ${c.fromId} is not mine` };
@@ -157,10 +207,19 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       if (!Array.isArray(c.ids) || !c.ids.length) return { err: 'ids must be a non-empty array' };
       const bad = (c.ids as unknown[]).filter((id) => !mineId(id));
       if (bad.length) return { err: `ids not mine/alive: ${bad.join(',')}` };
-      const o = c.order as { type?: string } | undefined;
-      if (!o || !['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume'].includes(String(o.type))) return { err: 'bad order type' };
-      if (o.type === 'ambush') (o as { trigger?: unknown }).trigger ??= {};
-      if (o.type === 'speed') (o as { limit?: unknown }).limit ??= null;
+      const o = c.order as Record<string, unknown> | undefined;
+      const types = ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'move', 'hold', 'resupply', 'attack', 'construct', 'resume'];
+      if (!o || !types.includes(String(o.type))) return { err: `bad order type (${types.join('/')})` };
+      if (o.type === 'ambush') o.trigger ??= {};
+      if (o.type === 'speed') o.limit ??= null;
+      if ((o.type === 'move' || o.type === 'entrench' || o.type === 'ambush') && (typeof o.x !== 'number' || typeof o.y !== 'number')) return { err: `${o.type}: x/y must be numbers` };
+      if (o.type === 'move') o.attack = o.attack === true;
+      if (o.type === 'guard' && !mineId(o.targetId)) return { err: `guard target ${o.targetId} is not mine` };
+      if (o.type === 'construct' && !mineId(o.siteId)) return { err: `construction site ${o.siteId} is not mine` };
+      if (o.type === 'attack') {
+        const t = typeof o.targetId === 'number' ? state.entities[o.targetId] : undefined;
+        if (!t || t.side === g.meta.side) return { err: `attack target ${o.targetId} is not an enemy entity` };
+      }
       break;
     }
     case 'setRally': case 'releaseSquad':
@@ -386,6 +445,7 @@ function main(): void {
     const g = openGame(args[1]);
     const cmdsPath = strOpt('--cmds');
     const pre: string[] = [];
+    const mineQueued: Command[] = [];
     if (cmdsPath) {
       const inline = /^\s*[[{]/.test(cmdsPath);
       const text = inline ? cmdsPath : readFileSync(cmdsPath, 'utf8');
@@ -394,6 +454,7 @@ function main(): void {
         const { cmd: c, err } = checkCommand(g, r);
         if (!c) { pre.push(`${JSON.stringify(r)} → (duel) ${err}`); continue; }
         g.sim.enqueue(c);
+        mineQueued.push(c);
         g.meta.log.push({ tick: g.sim.state.tick, cmd: c });
         g.meta.stats.spent += costOf(g, c);
       }
@@ -401,9 +462,7 @@ function main(): void {
       else copyFileSync(cmdsPath, join(g.dir, `cmds-${g.sim.state.tick}.json`));
     }
     const before = snapshot(g.sim);
-    const events = advance(g, numOpt('--sec', 30));
-    // refund the list price of rejected commands from the "spent" tally
-    for (const ev of events) if (ev.type === 'commandRejected' && ev.command.side === g.meta.side) g.meta.stats.spent -= costOf(g, ev.command);
+    const events = advance(g, numOpt('--sec', 30), mineQueued);
     const text = report(g, events, before, pre, args.includes('--full'));
     saveGame(g);
     console.log(text);

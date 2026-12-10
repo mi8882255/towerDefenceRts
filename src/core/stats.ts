@@ -150,16 +150,25 @@ export function entityAbilities(ctx: SimContext, e: Entity): UnitAbility[] {
 }
 
 /**
- * Stealth as seen by observers (units only; structures 0). Phase 9: a camouflaged unit dug in on an
- * ambush order and not revealed (by firing) has max(stealth, rules.orders.camoStealth).
+ * Stealth as seen by observers. Phase 9: a camouflaged unit dug in on an ambush order and not revealed
+ * (by firing) has max(stealth, rules.orders.camoStealth). Phase 13c: a camouflaged structure
+ * (def.camouflage) has rules.orders.camoStealth unless revealed (fired within revealTime, or an enemy
+ * unit within rules.construction.camoRevealRange — orders.updateAmbushes keeps `revealed`); other structures 0.
  */
 export function effectiveStealth(ctx: SimContext, e: Entity): number {
-  if (e.kind !== 'unit') return 0;
+  if (e.kind !== 'unit') return camoHidden(ctx, e) ? ctx.world.rules.orders.camoStealth : 0;
   const s = entityStat(ctx, e, 'stealth');
   const o = e.order;
   if (o?.type !== 'ambush' || !o.dug || (e.revealed ?? 0) > 0) return s;
   if (!entityAbilities(ctx, e).includes('camouflage')) return s;
   return Math.max(s, ctx.world.rules.orders.camoStealth);
+}
+
+/** Phase 13c: a camouflaged structure (def.camouflage) currently hidden from the enemy (not revealed). */
+export function camoHidden(ctx: SimContext, e: Entity): boolean {
+  if (e.kind === 'unit' || (e.revealed ?? 0) > 0) return false;
+  const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
+  return d?.camouflage === true;
 }
 
 /** Not locked, or unlocked by a researched global upgrade of this side. */

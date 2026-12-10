@@ -1,9 +1,13 @@
 /**
  * Economy: income, research, player/AI commands, entity creation/removal
  * (construction progress: construction.ts).
+ * Phase 13b (rules.production): spawnUnit of a unit with produceTime > 0 pays up front and adds a ProductionItem
+ * to SideState.production (≤ maxQueue); each launch site (building id / spawn id) counts down its first item
+ * only; at 0 the unit appears (spawnUnit.hold / guardId as an instant spawn). Site gone → its items are
+ * refunded; cancelProduction refunds. updateProduction runs from sim.step after the queues (coinSide order).
  */
 import type { Role, Side } from './schema';
-import type { Command, Entity, EntityId, SimContext, Vec2, WeaponState } from './types';
+import type { Command, Entity, EntityId, ProductionItem, SimContext, Vec2, WeaponState } from './types';
 import { footprint } from './defs';
 import { canPlace, occupy, release } from './grid';
 import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, weaponAmmoTypes } from './stats';
@@ -273,18 +277,36 @@ function check(ctx: SimContext, cmd: Command): string | null {
         at = { x: sp.x, y: sp.y };
       }
       if (cmd.guardId !== undefined) { const g = guardRequestError(ctx, cmd.side, cmd.guardId, def); if (g) return g; }
+      // Phase 13b: timed production (paid now, the unit appears at its launch site after produceTime).
+      const prod = ctx.world.rules.production;
+      const timed = prod.enabled && def.produceTime > 0;
+      if (timed && (side.production?.length ?? 0) >= prod.maxQueue) return 'production queue is full';
       if (side.money < def.cost) return 'not enough money';
       side.money -= def.cost;
-      const u = spawnUnit(ctx, cmd.side, cmd.unitId, at);
-      // rules.squads: gather at the rally point (up to maxHolding units wait there).
-      const sq = ctx.world.rules.squads;
-      if (sq.enabled && side.rally && def.behavior !== 'supply' && def.behavior !== 'engineer' &&
-          holdingCount(ctx, cmd.side) < sq.maxHolding) {
-        u.state = 'holding';
+      if (timed) {
+        const item: ProductionItem = { unitId: cmd.unitId, site: '', left: def.produceTime };
+        if (def.requiresBuilding) {
+          const b = launchBuilding(ctx, cmd.side, def.requiresBuilding, cmd.fromId) as Entity;
+          item.site = String(b.id);
+          item.fromId = b.id;
+        } else {
+          item.site = cmd.spawnId!;
+          item.spawnId = cmd.spawnId;
+        }
+        if (cmd.guardId !== undefined) item.guardId = cmd.guardId;
+        if (cmd.hold === true) item.hold = true;
+        (side.production ??= []).push(item);
+        return null;
       }
-      if (cmd.guardId !== undefined) assignGuard(u, cmd.guardId); // phase 9b: guard request (orders.ts)
-      // Phase 12: hold where it appears (a guard request wins).
-      else if (cmd.hold === true && def.behavior !== 'supply' && def.behavior !== 'engineer') holdHere(u);
+      launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true);
+      return null;
+    }
+    case 'cancelProduction': {
+      const list = side.production ?? [];
+      if (!Number.isInteger(cmd.index) || cmd.index < 0 || cmd.index >= list.length) return 'invalid production index';
+      const [it] = list.splice(cmd.index, 1);
+      side.money += ctx.defs.units.get(it.unitId)?.cost ?? 0;
+      if (!list.length) delete side.production;
       return null;
     }
     case 'orderUnits': return applyOrderCommand(ctx, cmd);
@@ -334,6 +356,63 @@ function check(ctx: SimContext, cmd: Command): string | null {
   return 'unknown command';
 }
 
+/** Spawns a paid-for unit at `at` with the spawnUnit follow-ups: squad rally, guard request, hold (phase 12). */
+function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean): Entity {
+  const def = ctx.defs.units.get(unitId)!;
+  const side = ctx.state.sides[s];
+  const u = spawnUnit(ctx, s, unitId, at);
+  // rules.squads: gather at the rally point (up to maxHolding units wait there).
+  const sq = ctx.world.rules.squads;
+  const combat = def.behavior !== 'supply' && def.behavior !== 'engineer';
+  if (sq.enabled && side.rally && combat && holdingCount(ctx, s) < sq.maxHolding) {
+    u.state = 'holding';
+  }
+  if (guardId !== undefined) assignGuard(u, guardId); // phase 9b: guard request (orders.ts)
+  // Phase 12: hold where it appears (a guard request wins).
+  else if (hold && combat) holdHere(u);
+  return u;
+}
+
+/** Launch building of a production item if it is still an own completed living building. */
+function itemBuilding(ctx: SimContext, s: Side, it: ProductionItem): Entity | null {
+  const b = it.fromId !== undefined ? ctx.state.entities[it.fromId] : undefined;
+  return b && b.side === s && b.kind === 'building' && b.hp > 0 && b.buildRemaining <= 0 ? b : null;
+}
+
+/**
+ * Phase 13b: production of one side (sim.step, after the queues, sides in coinSide order). Items whose launch
+ * building is gone are refunded; the first item of every site counts down and, at 0, the unit appears there
+ * (a guard request that is no longer valid → it holds at the exit instead).
+ */
+export function updateProduction(ctx: SimContext, s: Side): void {
+  const side = ctx.state.sides[s];
+  const list = side.production;
+  if (!list?.length) { delete side.production; return; }
+  const keep: ProductionItem[] = [];
+  const busy = new Set<string>();
+  for (const it of list) {
+    const def = ctx.defs.units.get(it.unitId);
+    const b = it.fromId !== undefined ? itemBuilding(ctx, s, it) : null;
+    if (!def || (it.fromId !== undefined && !b)) { side.money += def?.cost ?? 0; continue; }
+    if (busy.has(it.site)) { keep.push(it); continue; }
+    busy.add(it.site);
+    it.left -= ctx.dt;
+    if (it.left > EPS) { keep.push(it); continue; }
+    let at: Vec2;
+    if (b) at = launchPoint(ctx, def.movement, b);
+    else {
+      const sp = ctx.world.map.spawns.find((p) => p.id === it.spawnId);
+      if (!sp) { side.money += def.cost; continue; }
+      at = { x: sp.x, y: sp.y };
+    }
+    let guardId = it.guardId, hold = it.hold === true;
+    if (guardId !== undefined && guardRequestError(ctx, s, guardId, def)) { guardId = undefined; hold = true; }
+    launchUnit(ctx, s, it.unitId, at, guardId, hold);
+  }
+  if (keep.length) side.production = keep;
+  else delete side.production;
+}
+
 // ---------------------------------------------------------------- per tick
 
 /**
@@ -350,11 +429,19 @@ export function updateQueue(ctx: SimContext, s: Side): void {
     const c = q[0];
     const reason = role && !roleAllows(c, role) ? 'role' : check(ctx, c);
     if (reason === 'not enough money') break;
+    // 13d (fix 6): research waits while the side's lab is still being built (dropped only with no lab site at all).
+    if (reason === 'requires a lab' && labSite(ctx, s)) break;
     q.shift();
     if (!reason) break;
     ctx.events.push({ type: 'commandRejected', command: c, reason });
   }
   if (!q.length) delete side.queue;
+}
+
+/** 13d: the side has a living lab (completed or under construction). */
+function labSite(ctx: SimContext, s: Side): boolean {
+  return Object.values(ctx.state.entities).some((e) => e.side === s && e.kind === 'building' && e.hp > 0 &&
+    ctx.defs.buildings.get(e.defId)?.kind === 'lab');
 }
 
 export function updateEconomy(ctx: SimContext): void {

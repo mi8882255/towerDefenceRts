@@ -22,7 +22,8 @@
  *             → 'rearmed', state 'moving'.
  *   give up   rearmIdle counts seconds with nothing received and no own truck assigned;
  *             ≥ maxWait: has ammo → back to battle (the retreat reason stays in retreatReason and
- *             suppresses that trigger until its condition clears — no bouncing), dry → leave the map.
+ *             suppresses that trigger until its condition clears — no bouncing); dry → keeps waiting
+ *             (13d; leaving the map only when the side has no base at all).
  * A base that is gone is replaced by the next nearest one (or none → leave the map).
  * Phase 12: resupply order (beginResupply, retreatReason 'order', also with rules.retreat off): same
  * trip, but refills to 100 % (hp too if baseRepairRate > 0), never leaves the map (no base / give-up →
@@ -155,9 +156,16 @@ function retreatTrigger(ctx: SimContext, e: Entity, def: UnitDef): Reason | null
     if (r !== e.retreatReason) return r;
     // A give-up with some ammo left suppresses the ammo trigger, but not once every weapon is dry:
     // otherwise a dry unit would idle in the field for good (and block the waves-cleared win).
-    if (r === 'ammo' && !e.weapons.some((ws) => weaponHasAmmo(ctx, e, ws.weaponId))) return r;
+    // 13d: a retreat called off by a move / attack / hold order stays suppressed (the order wins).
+    if (r === 'ammo' && !commanded(e) && !e.weapons.some((ws) => weaponHasAmmo(ctx, e, ws.weaponId))) return r;
   }
   return null;
+}
+
+/** 13d: has a move / attack / hold order (it may have called off a retreat, orders.ts). */
+function commanded(e: Entity): boolean {
+  const t = e.order?.type;
+  return t === 'move' || t === 'hold' || t === 'attack';
 }
 
 function startRetreat(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason): void {
@@ -168,9 +176,9 @@ function startRetreat(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason):
   delete e.rearmIdle;
   delete e.entrenchIdle;
   // Phase 9: retreating drops a dig-in order (entrench / ambush); the speed limit stays.
-  // Phase 12: move / hold orders are kept and resumed after rearming.
+  // Phase 12: move / hold orders are kept and resumed after rearming (13d: attack too).
   if (e.order?.type === 'move') e.order.arrived = false;
-  else if (e.order?.type !== 'hold') delete e.order;
+  else if (e.order?.type !== 'hold' && e.order?.type !== 'attack') delete e.order;
   delete e.revealed;
   clearNav(e);
 }
@@ -362,18 +370,16 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   // Aircraft short of fuel never give up: taking off would only end in a crash. They stay grounded
   // (out of battle) until fuel arrives.
   if (e.layer === 'air' && e.fuel !== undefined && def.fuel > 0 && e.fuel <= def.retreatFuel * def.fuel + EPS) return;
+  // 13d (fix 1): a dry unit at a base doesn't leave the map either — it waits for a truck / stock (an
+  // ordered resupply still goes back to its order). Leaving the map is only for a side with no base at all.
+  if (e.retreatReason !== 'order' && !hasAmmo(ctx, e, def)) return;
   // Give up waiting.
   delete e.rearmIdle;
   clearNav(e);
   if (e.retreatReason === 'order') { endResupply(e); return; } // back to its order with what it got
-  if (hasAmmo(ctx, e, def)) {
-    e.state = 'moving';
-    delete e.rearmAtId; // retreatReason stays: suppresses that trigger until it clears
-  } else {
-    e.state = 'retreating';
-    e.rearmAtId = null;
-    updateRetreating(ctx, e, def);
-  }
+  // Has ammo: back to battle.
+  e.state = 'moving';
+  delete e.rearmAtId; // retreatReason stays: suppresses that trigger until it clears
 }
 
 /**

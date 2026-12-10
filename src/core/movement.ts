@@ -15,9 +15,10 @@ import type { SpatialHash } from './spatial';
 import { findPath } from './pathfinding';
 import { isRoad } from './grid';
 import { type PathMode, moveCostAt, pathMode, scalesWithTerrain } from './terrain';
-import { entityStat } from './stats';
+import { camoHidden, entityStat } from './stats';
 import { acquireTarget, canShoot, engageableTarget, weaponHasAmmo } from './combat';
-import { updateGuard, updateOrderedUnit } from './orders';
+import { updateGuard, updateOrderedUnit, updateSpeedGroups } from './orders';
+import { updateBuilder } from './construction';
 
 const REPATH_RETRY = 1;
 const AIR_OVERSHOOT = 3;
@@ -134,6 +135,7 @@ function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
   let log: Entity | null = null, logD = Infinity;
   for (const t of Object.values(ctx.state.entities)) {
     if (t.side === e.side || t.kind === 'unit') continue;
+    if (camoHidden(ctx, t)) continue; // phase 13c: a hidden structure is not a known goal
     const d = Math.hypot(t.x - e.x, t.y - e.y);
     if (d < anyD) { any = t; anyD = d; }
     if (t.kind !== 'building') continue;
@@ -224,6 +226,7 @@ function entrenchRelease(ctx: SimContext, spatial: SpatialHash, e: Entity, relea
  */
 export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
   const moved: [Entity, number, number][] = [];
+  updateSpeedGroups(ctx); // phase 13d: matchSpeed released when the group's slow units are gone
   for (const e of Object.values(ctx.state.entities)) {
     if (e.kind !== 'unit') continue;
     const x = e.x, y = e.y;
@@ -244,6 +247,8 @@ function updateUnit(ctx: SimContext, spatial: SpatialHash, e: Entity): void {
   // Phase 9: standing orders (entrench / ambush) are driven by orders.ts.
   if (e.order) { updateOrderedUnit(ctx, e, spatial); return; }
   if (e.guardOf !== undefined && updateGuard(ctx, spatial, e)) return;
+  // Phase 13a: construction crew member (construction.ts).
+  if (e.buildingAt !== undefined && updateBuilder(ctx, e)) return;
   if (e.state === 'holding') { updateHolding(ctx, e, def.movement === 'air'); return; }
 
   if (e.state === 'entrenched') {

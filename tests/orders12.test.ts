@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import type { WorldInput } from '../src/core/schema';
 import type { Command, Entity, GameEvent, GameState } from '../src/core/types';
 import { Simulation } from '../src/core/sim';
-import { placeStructure, spawnUnit } from '../src/core/economy';
+import { placeStructure, removeEntity, spawnUnit } from '../src/core/economy';
 import { outOfBattle } from '../src/core/sustain';
 import { ctxOf, quietWorld, runUntil } from './helpers/sim-helpers';
 
@@ -84,14 +84,15 @@ describe('move / attack-move / hold', () => {
     expect(t.state).toBe('idle');
   });
 
-  it('rejects a point off the map and units that are retreating', () => {
-    const sim = new Simulation(world());
+  it('rejects a point off the map and units retreating for fuel (13d: other retreats are called off)', () => {
+    const sim = new Simulation(world(fuelOn));
     const t = spawnUnit(ctxOf(sim), 'player', 'tank', { x: 3.5, y: 8.5 });
     order(sim, [t.id], { type: 'move', x: 99, y: 3, attack: false });
     expect(ofType(sim.step(), 'commandRejected')[0]?.reason).toBe('point is outside the map');
-    t.ammo = {}; // dry → retreats
+    t.fuel = 1; // low fuel → retreats for fuel
     sim.step();
     expect(t.state).toBe('retreating');
+    expect(t.retreatReason).toBe('fuel');
     order(sim, [t.id], { type: 'hold' });
     expect(ofType(sim.step(), 'commandRejected')[0]?.reason).toBe('units are retreating');
   });
@@ -254,11 +255,13 @@ describe('logistics (phase 12)', () => {
     stock(sim);
     const mg = placeStructure(ctxOf(sim), 'player', 'mg', 7, 9, true);
     mg.ammo = {};
-    sim.state.danger!.player.push({ x: 7.5, y: 9.5, until: 1000 });
+    // 13d: a remembered spot inside the own base no longer blocks short runs — use a visible enemy tower (dry, so it can't fire)
+    const foe = placeStructure(ctxOf(sim), 'enemy', 'mg', 10, 9, true);
+    foe.ammo = {};
     sim.run(3);
     expect(mg.supplyBlocked).toBe(true);
     expect(byDef(sim, 'truck')[0].deliverToId ?? null).toBeNull();
-    sim.state.danger!.player = [];
+    removeEntity(ctxOf(sim), foe.id);
     sim.run(1);
     expect(mg.supplyBlocked).toBeUndefined();
     const ev = runUntil(sim, 15, (e) => e.some((x) => x.type === 'delivered'));

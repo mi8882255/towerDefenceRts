@@ -361,22 +361,22 @@ describe('truck safety (rules.logistics)', () => {
     const copy = Simulation.fromState(sim.world, JSON.parse(JSON.stringify(sim.state)));
     expect(copy.state.danger).toEqual(sim.state.danger);
 
-    // Replacement truck comes after 5 s but stays home while the spot is remembered.
-    const ev = runUntil(sim, 19, () => sim.state.time >= t0 + 19);
+    // 13d (fix 3): the spot lies in the own base (next to the factory) and the run is short — the
+    // replacement truck (after 5 s) delivers although the spot is remembered (out-of-base: tests/fixes13).
+    const ev = runUntil(sim, 19, (e) => deliveredTo(e, tower.id).length > 0);
     expect(byDef(sim, 'truck')).toHaveLength(1);
-    expect(deliveredTo(ev, tower.id)).toHaveLength(0);
-    expect(one(sim, 'truck').state).toBe('idle');
-    // Expired: the road is used again.
-    const ev2 = runUntil(sim, 20, (e) => deliveredTo(e, tower.id).length > 0);
+    expect(deliveredTo(ev, tower.id)).toHaveLength(1);
+    expect(sim.state.danger!.player).toHaveLength(1);
+    const ev2 = runUntil(sim, 20, () => sim.state.danger!.player.length === 0);
+    expect(ev2.length).toBeGreaterThanOrEqual(0);
     expect(sim.state.danger!.player).toHaveLength(0);
-    expect(deliveredTo(ev2, tower.id)).toHaveLength(1);
 
     // The copy behaves identically.
     copy.run(sim.state.time - copy.state.time);
     expect(JSON.stringify(copy.state)).toBe(JSON.stringify(sim.state));
   });
 
-  it('a delivering truck turns back when its route becomes dangerous', () => {
+  it('13d: a remembered spot inside the own base does not turn back a short delivery (out-of-base: tests/fixes13)', () => {
     const sim = new Simulation(logiWorld({
       structures: [{ defId: 'factory', side: 'player', x: 0, y: 6 }, { defId: 'mg', side: 'player', x: 7, y: 3 }],
     }));
@@ -385,8 +385,8 @@ describe('truck safety (rules.logistics)', () => {
     const truck = one(sim, 'truck');
     markDanger(ctxOf(sim), 'player', 6.5, 5.5);
     sim.step();
-    expect(truck.state).toBe('returning');
-    expect(deliveredTo(sim.run(10), tower.id)).toHaveLength(0);
+    expect(truck.state).toBe('delivering');
+    expect(deliveredTo(sim.run(10), tower.id).length).toBeGreaterThan(0);
   });
 
   it('visible enemy towers: trucks do not drive into their range', () => {
