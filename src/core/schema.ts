@@ -387,6 +387,11 @@ export const ConstructionRulesSchema = z.object({
     guardAfter: z.boolean().default(true).describe('Builders become the guard detachment of the finished structure (up to rules.guards.maxPerStructure), the rest go back to idle'),
   }).default({ enabled: false, recruit: true, guardAfter: true }).describe('Construction crews (phase 13)'),
   camoRevealRange: z.number().nonnegative().default(3).describe('Phase 13: an enemy unit within this many tiles sees a camouflaged structure'),
+  plans: z.object({
+    enabled: z.boolean().default(false).describe('Phase 14: a build order only marks a plan (no hp, not targetable, hidden from the enemy, does not block movement); construction starts when a builder is at the site and (with materials) the first materials arrived; money is charged at plan time and fully refunded if the plan is cancelled (sell) or cannot start'),
+    maxPlans: z.number().int().positive().default(4).describe('Max not-yet-started plans per side (anti-spam)'),
+  }).default({ enabled: false, maxPlans: 4 }).describe('Construction plans (phase 14)'),
+  guardKeepBuilders: z.number().int().nonnegative().default(1).describe('Phase 14: with crews.guardAfter, at least this many builders of the crew stay free (not turned into guards)'),
 });
 export type ConstructionRules = z.infer<typeof ConstructionRulesSchema>;
 
@@ -409,6 +414,7 @@ export type FuelRules = z.infer<typeof FuelRulesSchema>;
 export const RetreatRulesSchema = z.object({
   enabled: z.boolean().default(true).describe('Units retreat to rearm / refuel / repair by their retreatAmmo / retreatFuel / retreatHp thresholds'),
   resumeFraction: Prob.default(0.9).describe('A retreated unit returns to battle when ammo and fuel are back to this fraction of capacity (and hp above its retreatHp)'),
+  resumeFuelFraction: Prob.optional().describe('Phase 14: fuel fraction needed to return to battle; missing = resumeFraction'),
   maxWait: z.number().nonnegative().default(30).describe('Seconds a unit waits at a base without receiving anything (and with no truck coming) before giving up: it goes back to battle if it has ammo, otherwise leaves the map at an own spawn point'),
   baseRepairRate: z.number().nonnegative().default(0).describe('Fraction of max hp per second a retreated unit heals at a base (0 = no healing)'),
 });

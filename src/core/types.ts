@@ -126,6 +126,10 @@ export interface Entity {
   // ---- phase 13
   /** units: construction site it works on as a crew member (rules.construction.crews) */
   buildingAt?: EntityId;
+
+  // ---- phase 14
+  /** structures: only a construction plan (rules.construction.plans) — no hp, not targetable, hidden from the enemy, not blocking */
+  planned?: boolean;
   /** 13d: units speed-limited by one matchSpeed command (id from state.nextId, tick it was given); released when no slow member is left */
   speedGroup?: { id: number; tick: number };
   /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
@@ -281,6 +285,8 @@ export type GameEvent =
   | { type: 'delivered'; truckId: EntityId; toId: EntityId; rounds: number }
   | { type: 'repaired'; entityId: EntityId; hp: number }
   | { type: 'constructionStalled'; entityId: EntityId; reason: 'materials' | 'engineer' }
+  /** phase 14: a plan became a real construction site (rules.construction.plans) */
+  | { type: 'constructionStarted'; entityId: EntityId }
   | { type: 'retreat'; entityId: EntityId; reason: 'ammo' | 'fuel' | 'hp' }
   | { type: 'rearmed'; entityId: EntityId }
   | { type: 'departed'; entityId: EntityId; defId: string; side: Side }
