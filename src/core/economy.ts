@@ -75,15 +75,23 @@ export function spawnUnit(ctx: SimContext, side: Side, unitId: string, at: Vec2)
   return e;
 }
 
+/** Own living building (a plan or a site under construction included), not necessarily completed. */
+function ownSite(b: Entity | undefined, side: Side): b is Entity {
+  return !!b && b.side === side && b.kind === 'building' && (b.hp > 0 || !!b.planned);
+}
+
 /**
  * Launch building for a unit with def.requiresBuilding: `fromId` (must be an own completed building
  * of that def) or the side's first such building by id. Returns a rejection reason if there is none.
+ * `waitSite` (phase 14a.5, timed production): a `fromId` still under construction (or a plan) is accepted too —
+ * the item waits in production until it is finished.
  */
-function launchBuilding(ctx: SimContext, side: Side, defId: string, fromId: EntityId | undefined): Entity | string {
+function launchBuilding(ctx: SimContext, side: Side, defId: string, fromId: EntityId | undefined, waitSite = false): Entity | string {
   const ok = (b: Entity | undefined): b is Entity =>
     !!b && b.side === side && b.kind === 'building' && b.defId === defId && b.buildRemaining <= 0 && b.hp > 0;
   if (fromId !== undefined) {
     const b = ctx.state.entities[fromId];
+    if (waitSite && ownSite(b, side) && b.defId === defId && b.buildRemaining > 0) return b;
     return ok(b) ? b : 'invalid launch building';
   }
   for (const b of Object.values(ctx.state.entities)) if (ok(b)) return b;
@@ -114,8 +122,11 @@ function resetHolders(ctx: SimContext, side: Side, release: boolean): void {
   }
 }
 
-/** Creates a tower/building with top-left tile (x, y). Does not check placement or money. */
-export function placeStructure(ctx: SimContext, side: Side, defId: string, x: number, y: number, instant: boolean): Entity {
+/**
+ * Creates a tower/building with top-left tile (x, y). Does not check placement or money.
+ * `planned` (phase 14a, rules.construction.plans): only a plan — hp 0, no ammo, tiles not occupied (startPlan makes it real).
+ */
+export function placeStructure(ctx: SimContext, side: Side, defId: string, x: number, y: number, instant: boolean, planned = false): Entity {
   const fp = footprint(ctx.defs, defId);
   if (!fp) throw new Error(`placeStructure: unknown structure '${defId}'`);
   const isTower = ctx.defs.towers.has(defId);
@@ -140,9 +151,55 @@ export function placeStructure(ctx: SimContext, side: Side, defId: string, x: nu
     // e.trucks stays undefined until logistics spawns the initial trucks (on completion).
     e.truckRebuild = 0;
   }
+  if (planned && !instant) {
+    e.planned = true;
+    e.hp = 0;
+    e.ammo = {};
+    ctx.state.entities[e.id] = e;
+    return e;
+  }
   ctx.state.entities[e.id] = e;
   occupy(ctx.grid, e.id, x, y, fp.w, fp.h);
   return e;
+}
+
+/**
+ * Phase 14a: a plan becomes a real construction site — hp at hpStartFraction, starting ammo (builtStructures),
+ * its tiles occupied (blocks movement from now on), 'constructionStarted'. Called by construction.ts.
+ */
+export function startPlan(ctx: SimContext, e: Entity): void {
+  delete e.planned;
+  e.hp = startingHp(ctx, entityStat(ctx, e, 'hp'));
+  e.ammo = initialAmmo(ctx, e, ctx.world.rules.startAmmo.builtStructures);
+  const t = e.tile!;
+  occupy(ctx.grid, e.id, t.x, t.y, t.w, t.h);
+  ctx.events.push({ type: 'constructionStarted', entityId: e.id });
+}
+
+/** Phase 14a: a plan is dropped (sold, or its spot got built over): everything paid for it comes back. */
+export function cancelPlan(ctx: SimContext, e: Entity): void {
+  ctx.state.sides[e.side].money += getDef(ctx, e).cost + localUpgradeCost(ctx, e);
+  removeEntity(ctx, e.id);
+}
+
+/** Phase 14a: the side's not-yet-started construction plans. */
+export function planCount(ctx: SimContext, side: Side): number {
+  let n = 0;
+  for (const e of Object.values(ctx.state.entities)) if (e.planned && e.side === side) n++;
+  return n;
+}
+
+/**
+ * Phase 14a: an own plan of `side` overlaps the w×h footprint at (x, y) (plans are not in the grid, so canPlace
+ * doesn't see them). Only own plans reserve: an enemy plan is unknown to the side and does not block it.
+ */
+export function ownPlanAt(ctx: SimContext, side: Side, x: number, y: number, w: number, h: number): Entity | null {
+  for (const e of Object.values(ctx.state.entities)) {
+    if (!e.planned || e.side !== side || !e.tile) continue;
+    const t = e.tile;
+    if (x < t.x + t.w && t.x < x + w && y < t.y + t.h && t.y < y + h) return e;
+  }
+  return null;
 }
 
 /** Removes an entity, frees its tiles and clears every reference to it. */
@@ -151,7 +208,7 @@ export function removeEntity(ctx: SimContext, id: EntityId): void {
   const gone = st.entities[id];
   if (!gone) return;
   delete st.entities[id];
-  if (gone.tile) release(ctx.grid, id);
+  if (gone.tile && !gone.planned) release(ctx.grid, id); // a plan never occupied its tiles
   for (const e of Object.values(st.entities)) {
     for (const w of e.weapons) if (w.targetId === id) w.targetId = null;
     if (e.trucks && e.trucks.includes(id)) e.trucks = e.trucks.filter((t) => t !== id);
@@ -214,8 +271,12 @@ function check(ctx: SimContext, cmd: Command): string | null {
       if (side.money < def.cost) return 'not enough money';
       const fp = footprint(ctx.defs, cmd.defId)!;
       if (!canPlace(ctx.grid, ctx.defs, ctx.world, cmd.side, cmd.x, cmd.y, fp.w, fp.h, cmd.defId)) return 'cannot place here';
+      // Phase 14a: own plans reserve their footprint; the build only marks a plan (up to maxPlans).
+      if (ownPlanAt(ctx, cmd.side, cmd.x, cmd.y, fp.w, fp.h)) return 'cannot place here';
+      const plans = ctx.world.rules.construction.plans;
+      if (plans.enabled && planCount(ctx, cmd.side) >= plans.maxPlans) return 'too many plans';
       side.money -= def.cost;
-      placeStructure(ctx, cmd.side, cmd.defId, cmd.x, cmd.y, false);
+      placeStructure(ctx, cmd.side, cmd.defId, cmd.x, cmd.y, false, plans.enabled);
       return null;
     }
     case 'sell': {
@@ -224,6 +285,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
       if (e.kind === 'unit') return 'units cannot be sold';
       if (ctx.defs.buildings.get(e.defId)?.kind === 'hq') return 'cannot sell HQ';
       const def = getDef(ctx, e);
+      if (e.planned) { cancelPlan(ctx, e); return null; }
       side.money += ctx.world.rules.sellRefund * (def.cost + localUpgradeCost(ctx, e));
       removeEntity(ctx, e.id);
       return null;
@@ -265,11 +327,22 @@ function check(ctx: SimContext, cmd: Command): string | null {
       const def = ctx.defs.units.get(cmd.unitId);
       if (!def) return 'unknown unit';
       if (!isUnlocked(ctx, cmd.side, cmd.unitId)) return 'locked';
+      const prod = ctx.world.rules.production;
+      const timed = prod.enabled && def.produceTime > 0;
       let at: Vec2;
+      let from: Entity | null = null;
       if (def.requiresBuilding) {
-        const b = launchBuilding(ctx, cmd.side, def.requiresBuilding, cmd.fromId);
+        const b = launchBuilding(ctx, cmd.side, def.requiresBuilding, cmd.fromId, timed);
         if (typeof b === 'string') return b;
+        from = b;
         at = launchPoint(ctx, def.movement, b);
+      } else if (def.behavior === 'supply' && cmd.fromId !== undefined) {
+        // Phase 14a.5: a truck bought at an own factory drives out of it (and calls it home).
+        const f = ctx.state.entities[cmd.fromId];
+        if (!ownSite(f, cmd.side) || ctx.defs.buildings.get(f.defId)?.kind !== 'factory' ||
+            (f.buildRemaining > 0 && !timed)) return 'invalid launch building';
+        from = f;
+        at = launchPoint(ctx, def.movement, f);
       } else {
         const sp = ctx.world.map.spawns.find((s) => s.id === cmd.spawnId);
         if (!sp) return 'unknown spawn';
@@ -278,17 +351,14 @@ function check(ctx: SimContext, cmd: Command): string | null {
       }
       if (cmd.guardId !== undefined) { const g = guardRequestError(ctx, cmd.side, cmd.guardId, def); if (g) return g; }
       // Phase 13b: timed production (paid now, the unit appears at its launch site after produceTime).
-      const prod = ctx.world.rules.production;
-      const timed = prod.enabled && def.produceTime > 0;
       if (timed && (side.production?.length ?? 0) >= prod.maxQueue) return 'production queue is full';
       if (side.money < def.cost) return 'not enough money';
       side.money -= def.cost;
       if (timed) {
         const item: ProductionItem = { unitId: cmd.unitId, site: '', left: def.produceTime };
-        if (def.requiresBuilding) {
-          const b = launchBuilding(ctx, cmd.side, def.requiresBuilding, cmd.fromId) as Entity;
-          item.site = String(b.id);
-          item.fromId = b.id;
+        if (from) {
+          item.site = String(from.id);
+          item.fromId = from.id;
         } else {
           item.site = cmd.spawnId!;
           item.spawnId = cmd.spawnId;
@@ -298,7 +368,8 @@ function check(ctx: SimContext, cmd: Command): string | null {
         (side.production ??= []).push(item);
         return null;
       }
-      launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true);
+      const u = launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true);
+      truckHome(ctx, u, from);
       return null;
     }
     case 'cancelProduction': {
@@ -373,10 +444,17 @@ function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId:
   return u;
 }
 
-/** Launch building of a production item if it is still an own completed living building. */
+/** Phase 14a.5: a truck launched from a factory takes it as its home. */
+function truckHome(ctx: SimContext, u: Entity, from: Entity | null): void {
+  if (from && ctx.defs.units.get(u.defId)?.behavior === 'supply' && ctx.defs.buildings.get(from.defId)?.kind === 'factory') {
+    u.homeId = from.id;
+  }
+}
+
+/** Launch building of a production item if it is still an own living building (14a.5: possibly still under construction). */
 function itemBuilding(ctx: SimContext, s: Side, it: ProductionItem): Entity | null {
   const b = it.fromId !== undefined ? ctx.state.entities[it.fromId] : undefined;
-  return b && b.side === s && b.kind === 'building' && b.hp > 0 && b.buildRemaining <= 0 ? b : null;
+  return ownSite(b, s) ? b : null;
 }
 
 /**
@@ -396,6 +474,8 @@ export function updateProduction(ctx: SimContext, s: Side): void {
     if (!def || (it.fromId !== undefined && !b)) { side.money += def?.cost ?? 0; continue; }
     if (busy.has(it.site)) { keep.push(it); continue; }
     busy.add(it.site);
+    // 14a.5: the launch building is still being built (or only planned) — the item waits, the clock doesn't run.
+    if (b && b.buildRemaining > 0) { keep.push(it); continue; }
     it.left -= ctx.dt;
     if (it.left > EPS) { keep.push(it); continue; }
     let at: Vec2;
@@ -407,7 +487,7 @@ export function updateProduction(ctx: SimContext, s: Side): void {
     }
     let guardId = it.guardId, hold = it.hold === true;
     if (guardId !== undefined && guardRequestError(ctx, s, guardId, def)) { guardId = undefined; hold = true; }
-    launchUnit(ctx, s, it.unitId, at, guardId, hold);
+    truckHome(ctx, launchUnit(ctx, s, it.unitId, at, guardId, hold), b);
   }
   if (keep.length) side.production = keep;
   else delete side.production;
@@ -431,6 +511,8 @@ export function updateQueue(ctx: SimContext, s: Side): void {
     if (reason === 'not enough money') break;
     // 13d (fix 6): research waits while the side's lab is still being built (dropped only with no lab site at all).
     if (reason === 'requires a lab' && labSite(ctx, s)) break;
+    // 14a: a build waits while the side is at its plan limit (plans start, the slot frees up).
+    if (reason === 'too many plans') break;
     q.shift();
     if (!reason) break;
     ctx.events.push({ type: 'commandRejected', command: c, reason });
@@ -440,7 +522,7 @@ export function updateQueue(ctx: SimContext, s: Side): void {
 
 /** 13d: the side has a living lab (completed or under construction). */
 function labSite(ctx: SimContext, s: Side): boolean {
-  return Object.values(ctx.state.entities).some((e) => e.side === s && e.kind === 'building' && e.hp > 0 &&
+  return Object.values(ctx.state.entities).some((e) => e.side === s && e.kind === 'building' && (e.hp > 0 || !!e.planned) &&
     ctx.defs.buildings.get(e.defId)?.kind === 'lab');
 }
 

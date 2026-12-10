@@ -61,6 +61,8 @@ const STATIC: Record<string, Tr> = {
   'cannot build': { en: 'none of these units can build', ru: 'эти юниты не умеют строить', uk: 'ці юніти не вміють будувати' },
   'production queue is full': { en: 'the production queue is full', ru: 'очередь производства заполнена', uk: 'черга виробництва заповнена' },
   'invalid production index': { en: 'no such unit in production', ru: 'нет такого юнита в производстве', uk: 'немає такого юніта у виробництві' },
+  // phase 14a: construction plans
+  'too many plans': { en: 'too many construction plans waiting to start', ru: 'слишком много планов стройки ждут начала', uk: 'забагато планів будівництва чекають початку' },
   // phase 13d: attack a target
   'invalid attack target': { en: 'only a living enemy can be attacked', ru: 'атаковать можно только живого противника', uk: 'атакувати можна лише живого супротивника' },
   'target is not visible': { en: 'the target is not visible', ru: 'цель не видна', uk: 'ціль не видно' },

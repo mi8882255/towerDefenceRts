@@ -137,7 +137,7 @@ function movementOf(ctx: SimContext, e: Entity): PathMode {
 function alive(ctx: SimContext, id: EntityId | null | undefined): Entity | null {
   if (id === null || id === undefined) return null;
   const e = ctx.state.entities[id];
-  return e && e.hp > 0 ? e : null;
+  return e && (e.hp > 0 || e.planned) ? e : null; // 14a: a construction plan takes materials like a site
 }
 
 /**
@@ -279,7 +279,11 @@ function setPath(ctx: SimContext, truck: Entity, path: Vec2[]): void {
  * (entity.materials, entity.ammo or entity.fuel) and the dispatch tier (2 construction, 1 repair,
  * 0 ammo / fuel).
  */
-interface Need { lists: string[][]; room: number; into: 'materials' | 'ammo' | 'fuel'; tier: number }
+interface Need {
+  lists: string[][]; room: number; into: 'materials' | 'ammo' | 'fuel' | 'stock'; tier: number;
+  /** 14a.2 depot stock request ('stock', tier −1): per type (one single-type list each) how much it still takes */
+  caps?: Record<string, number>;
+}
 
 /** Unit leaving the map (retreat with no base): not served any more. */
 function departing(e: Entity): boolean {
@@ -380,7 +384,133 @@ function needs(ctx: SimContext, e: Entity, dispatch: boolean): Need[] {
       else out.push(n);
     }
   }
+  const st = depotNeed(ctx, e, dispatch);
+  if (st) out.push(st);
   return out;
+}
+
+// ---------------------------------------------------------------- depots as consumers (14a.2)
+
+/** 14a.2: a depot stocks the types used within this many tiles of its footprint edge... */
+export const DEPOT_NEED_RADIUS = 12;
+/** ...and requests a delivery when one of them is below this fraction of its per-type share. */
+export const DEPOT_REQUEST_FILL = 0.6;
+
+/** Pure per-tick memo of depotUsedTypes (depot id → types). Never affects outcomes. */
+const depotMemo = new WeakMap<object, { tick: number; used: Map<EntityId, string[]> }>();
+
+/** A completed living depot (field depot / cache included; not an airfield, not a plan). */
+function liveDepot(ctx: SimContext, d: Entity): boolean {
+  return buildingKind(ctx, d) === 'depot' && d.buildRemaining <= 0 && d.hp > 0 && !d.planned;
+}
+
+/**
+ * 14a.2: types used near depot d (≤ DEPOT_NEED_RADIUS from its edge), sorted: weapon ammo of own entities
+ * that hold ammo, fuel (rules.fuel) of own units with a tank, materials while an own site / plan is near.
+ */
+export function depotUsedTypes(ctx: SimContext, d: Entity): string[] {
+  let m = depotMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, used: new Map() }; depotMemo.set(ctx.state, m); }
+  const hit = m.used.get(d.id);
+  if (hit) return hit;
+  const out = new Set<string>();
+  const ft = fuelType(ctx);
+  const mat = materialsType(ctx);
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e === d || e.side !== d.side || (e.hp <= 0 && !e.planned) || distTo(e.x, e.y, d) > DEPOT_NEED_RADIUS + EPS) continue;
+    if (holdsAmmo(ctx, e)) for (const list of needLists(ctx, e)) for (const t of list) out.add(t);
+    if (ft && fuelCapacity(ctx, e) > 0 && !departing(e)) out.add(ft);
+    if (mat && e.kind !== 'unit' && (e.planned || e.buildRemaining > 0)) out.add(mat);
+  }
+  const used = [...out].sort();
+  m.used.set(d.id, used);
+  return used;
+}
+
+/**
+ * 14a.2: stock request of depot d. Each used type's share is storage / number of used types; the depot
+ * asks (dispatch) when some type is below DEPOT_REQUEST_FILL of its share and takes every used type up to
+ * its share (the emptiest first, bounded by free space). Non-dispatch (unloading): anything below share.
+ */
+function depotNeed(ctx: SimContext, d: Entity, dispatch: boolean): Need | null {
+  if (!liveDepot(ctx, d)) return null;
+  const types = depotUsedTypes(ctx, d);
+  const cap = capacityOf(ctx, d);
+  if (!types.length || cap <= 0) return null;
+  const share = cap / types.length;
+  const stock = (t: string) => d.ammo[t] ?? 0;
+  if (dispatch && !types.some((t) => stock(t) < DEPOT_REQUEST_FILL * share - EPS)) return null;
+  const order = [...types].sort((a, b) => stock(a) - stock(b) || (a < b ? -1 : 1));
+  let free = freeSpace(ctx, d);
+  const caps: Record<string, number> = {};
+  const lists: string[][] = [];
+  let room = 0;
+  for (const t of order) {
+    const k = Math.min(free, Math.floor(share - stock(t) + EPS));
+    if (k <= 0) continue;
+    caps[t] = k;
+    lists.push([t]);
+    room += k;
+    free -= k;
+  }
+  return room > 0 ? { lists, room, into: 'stock', tier: -1, caps } : null;
+}
+
+/**
+ * 14a.2: rounds of type t source s may give to a depot stock request. A factory: all. A depot: only above its
+ * own share of t if it uses t itself (so feeding one depot never makes another one ask — no ping-pong), else all.
+ */
+function spareFor(ctx: SimContext, s: Entity, t: string): number {
+  const have = Math.floor((s.ammo[t] ?? 0) + EPS);
+  if (buildingKind(ctx, s) !== 'depot') return have;
+  const used = depotUsedTypes(ctx, s);
+  if (!used.includes(t)) return have;
+  return Math.max(0, Math.floor(have - capacityOf(ctx, s) / used.length + EPS));
+}
+
+/** How much source s can give to need n (stock requests: capped per type, see spareFor). */
+function availFor(ctx: SimContext, s: Entity, n: Need): number {
+  if (!n.caps) return compatible(s.ammo, n.lists);
+  let k = 0;
+  for (const [t] of n.lists) k += Math.min(n.caps[t], spareFor(ctx, s, t));
+  return k;
+}
+
+/** What a truck with `room` free cargo loads from s for need n. */
+function loadFor(ctx: SimContext, s: Entity, n: Need, room: number): Record<string, number> {
+  if (!n.caps) return allocate(s.ammo, n.lists, room);
+  const out: Record<string, number> = {};
+  let left = Math.floor(room);
+  for (const [t] of n.lists) {
+    if (left <= 0) break;
+    const k = Math.min(left, n.caps[t], spareFor(ctx, s, t));
+    if (k > 0) { out[t] = k; left -= k; }
+  }
+  return out;
+}
+
+/**
+ * 14a.2: a depot completed this tick ('built' event) gets rules.startAmmo.builtStructures of its storage,
+ * split evenly between the types used near it (none near: the side's weapon types + fuel).
+ */
+function stockNewDepots(ctx: SimContext): void {
+  for (const ev of ctx.events) {
+    if (ev.type !== 'built') continue;
+    const d = ctx.state.entities[ev.entityId];
+    if (!d || !liveDepot(ctx, d)) continue;
+    let types = depotUsedTypes(ctx, d);
+    if (!types.length) {
+      const mat = materialsType(ctx);
+      types = [...usedTypes(ctx, d.side)].filter((t) => t !== mat).sort();
+    }
+    if (!types.length) continue;
+    const each = Math.floor(ctx.world.rules.startAmmo.builtStructures * capacityOf(ctx, d) / types.length + EPS);
+    let free = freeSpace(ctx, d);
+    for (const t of types) {
+      const k = Math.min(each, free);
+      if (k > 0) { add(d.ammo, t, k); free -= k; }
+    }
+  }
 }
 
 /**
@@ -473,6 +603,7 @@ export function updateLogistics(ctx: SimContext): void {
     if (!u) { u = usedTypes(ctx, side); used.set(side, u); }
     return u;
   };
+  stockNewDepots(ctx);
   for (const f of ents) {
     if (f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
     produce(ctx, f, demandOf, usedOf);
@@ -491,7 +622,7 @@ export function updateLogistics(ctx: SimContext): void {
 function sideDemand(ctx: SimContext, side: Side): Need[] {
   const out: Need[] = [];
   for (const e of Object.values(ctx.state.entities)) {
-    if (e.side !== side || e.hp <= 0) continue;
+    if (e.side !== side || (e.hp <= 0 && !e.planned)) continue;
     out.push(...needs(ctx, e, true));
   }
   return out;
@@ -667,8 +798,8 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         }
       }
       const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
-      const need = needs(ctx, target, true).find((n) => compatible(src.ammo, n.lists) > 0);
-      if (need) transfer(src.ammo, truck.ammo, allocate(src.ammo, need.lists, room));
+      const need = needs(ctx, target, true).find((n) => availFor(ctx, src, n) > 0);
+      if (need) transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, room));
       const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
       if (!route || (!starving(ctx, target) && routeDangerous(dv(truck.side), truck.layer, truck, route))) {
         if (route) blockSupply(ctx, target);
@@ -853,7 +984,8 @@ function inServiceRange(ctx: SimContext, truck: Entity, c: Entity): boolean {
   const home = alive(ctx, truck.homeId);
   if (home) srcs.push(home);
   for (const e of Object.values(ctx.state.entities)) {
-    if (e.side === truck.side && e.buildRemaining <= 0 && e.hp > 0 && buildingKind(ctx, e) === 'depot') srcs.push(e);
+    // 14a.2: a depot asking for stock is not its own supply source.
+    if (e.side === truck.side && e.buildRemaining <= 0 && e.hp > 0 && buildingKind(ctx, e) === 'depot' && e !== c) srcs.push(e);
   }
   // 12a: the limit is in path cost (time at road speed: length × terrain cost; legacy modes: length).
   const minCost = Math.min(1, minTerrainCost(ctx.defs, mv));
@@ -902,34 +1034,37 @@ function tryNeed(
   allowLoad: boolean, claimed: Set<EntityId>, dv: DangerViews,
 ): 'sent' | 'skip' | 'unreachable' {
   const lists = need.lists;
+  const stock = need.into === 'stock';
+  // 14a.2: depot stock is only loaded fresh from a source (no leftovers carried from depot to depot).
+  if (stock && !allowLoad) return 'skip';
   const onBoard = compatible(truck.ammo, lists);
   // Source candidates with compatible stock, closest to the consumer first.
   let src: Entity | null = null;
   if (cargoRoom > 0) {
     let bd = Infinity;
     for (const s of srcs) {
-      if (compatible(s.ammo, lists) <= 0) continue;
+      if (s === c || availFor(ctx, s, need) <= 0) continue;
       const d = Math.hypot(s.x - c.x, s.y - c.y);
       if (d < bd - EPS) { bd = d; src = s; }
     }
   }
   if (!src && onBoard <= 0) return 'skip';
   if (allowLoad) {
-    const avail = onBoard + (src ? Math.min(cargoRoom, compatible(src.ammo, lists)) : 0);
+    const avail = onBoard + (src ? Math.min(cargoRoom, availFor(ctx, src, need)) : 0);
     if (avail < Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), need.room) - EPS) return 'skip';
   }
   const route = routeTo(ctx, truck, c);
   if (!route || !inServiceRange(ctx, truck, c)) return 'unreachable';
   const view = dv(truck.side);
-  const forced = starving(ctx, c);
-  if (!forced && routeDangerous(view, truck.layer, truck, route)) { blockSupply(ctx, c); return 'unreachable'; }
+  const forced = !stock && starving(ctx, c);
+  if (!forced && routeDangerous(view, truck.layer, truck, route)) { if (!stock) blockSupply(ctx, c); return 'unreachable'; }
 
   truck.deliverToId = c.id;
   delete c.supplyBlocked;
   if (need.into !== 'materials') claimed.add(c.id);
   const atSrc = src !== null && (src.id === truck.homeId || near(truck, src));
   if (src && atSrc) {
-    transfer(src.ammo, truck.ammo, allocate(src.ammo, lists, cargoRoom));
+    transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, cargoRoom));
   } else if (src && onBoard <= 0) {
     const toSrc = routeTo(ctx, truck, src);
     if (toSrc && (forced || !routeDangerous(view, truck.layer, truck, toSrc))) {

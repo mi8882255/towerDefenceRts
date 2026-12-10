@@ -34,6 +34,8 @@ export interface AiStructure {
   /** under construction: % built; with rules.construction.crews also "builders at the site/crew", e.g. "1/3" */
   done?: number;
   crew?: string;
+  /** phase 14a: only a construction plan (not started; hp left out): waits for "builder" / "materials" / "units" off its footprint */
+  plan?: string[];
   /** an opponent weapon is aiming at it */
   attacked?: true;
   /** factory: ammo type in production (null = off) and stock, % of storage */

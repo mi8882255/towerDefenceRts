@@ -33,6 +33,11 @@
  * Completion: guardAfter → builders (by id) become guards up to rules.guards.maxPerStructure; the rest hold
  * where they stand (free to be recruited again).
  *
+ * Plans (phase 14a, rules.construction.plans): `build` only marks a plan (Entity.planned, hp 0, not in the grid, hidden
+ * from the enemy). Each tick a plan starts (economy.startPlan: hp, grid, 'constructionStarted') once planWaits() is
+ * empty: a builder of its crew present (crews), some materials delivered (materials), no ground unit on the footprint.
+ * Recruit / construct / trucks treat a plan as a site. A plan whose spot got built over (by an enemy) is refunded.
+ *
  * All bookkeeping lives on entities (stalled, repairedHp, materials, engineers, buildingAt...), so saves are exact.
  */
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
@@ -40,7 +45,8 @@ import { findPath, nearestRoadTile } from './pathfinding';
 import { type PathMode, pathMode } from './terrain';
 import { distTo } from './combat';
 import { computePath, moveAlongPath, takePathRequest } from './movement';
-import { spawnUnit } from './economy';
+import { cancelPlan, spawnUnit, startPlan } from './economy';
+import { groundCost } from './grid';
 import { entityAbilities, entityStat } from './stats';
 import { assignGuard, holdHere } from './orders';
 
@@ -93,7 +99,7 @@ export function isEngineer(ctx: SimContext, e: Entity): boolean {
  * 'repair'    — completed, damaged, repair on.
  */
 export function materialsNeed(ctx: SimContext, e: Entity): { kind: 'construct' | 'repair'; units: number } | null {
-  if (e.kind === 'unit' || e.hp <= 0 || !materialsType(ctx)) return null;
+  if (e.kind === 'unit' || (e.hp <= 0 && !e.planned) || !materialsType(ctx)) return null;
   const have = e.materials ?? 0;
   if (e.buildRemaining > 0) {
     const def = structureDef(ctx, e);
@@ -134,10 +140,58 @@ export function updateConstruction(ctx: SimContext): void {
     builders = builderCrews(ctx);
   }
   for (const e of Object.values(ctx.state.entities)) {
+    if (e.planned) { tryStartPlan(ctx, e); continue; }
     if (e.kind === 'unit' || e.hp <= 0) continue;
     if (e.buildRemaining > 0) progress(ctx, e, crews, builders);
     else if ((e.materials ?? 0) > 0) repair(ctx, e);
   }
+}
+
+// ---------------------------------------------------------------- plans (phase 14a)
+
+/** What a plan still waits for: a builder at the site (crews), the first materials, units out of its footprint. */
+export type PlanWait = 'builder' | 'materials' | 'units';
+
+/** The plan's footprint is (partly) taken by a structure (an enemy built there, unaware of it). */
+function planSpotTaken(ctx: SimContext, e: Entity): boolean {
+  const t = e.tile!, g = ctx.grid;
+  for (let y = Math.max(0, t.y); y < Math.min(g.height, t.y + t.h); y++) {
+    for (let x = Math.max(0, t.x); x < Math.min(g.width, t.x + t.w); x++) if (g.occupancy[y * g.width + x] !== 0) return true;
+  }
+  return false;
+}
+
+function inFootprint(e: Entity, x: number, y: number): boolean {
+  const t = e.tile;
+  return !!t && x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h;
+}
+
+/**
+ * Phase 14a: start conditions of a plan not met yet (empty = it starts). Crews on: ≥ 1 builder of its crew present;
+ * materials on (def.materials > 0): some materials delivered; no living ground unit (either side) in the footprint.
+ */
+export function planWaits(ctx: SimContext, e: Entity): PlanWait[] {
+  const out: PlanWait[] = [];
+  if (ctx.world.rules.construction.crews.enabled) {
+    let present = false;
+    for (const u of Object.values(ctx.state.entities)) {
+      if (u.buildingAt === e.id && u.side === e.side && isBuilder(ctx, u) && !rearming(u) &&
+          distTo(u.x, u.y, e) <= CREW_RADIUS + EPS) { present = true; break; }
+    }
+    if (!present) out.push('builder');
+  }
+  if (materialsRequired(ctx, e) > 0 && (e.materials ?? 0) <= MAT_EPS) out.push('materials');
+  for (const u of Object.values(ctx.state.entities)) {
+    if (u.kind === 'unit' && u.layer === 'ground' && u.hp > 0 && inFootprint(e, u.x, u.y)) { out.push('units'); break; }
+  }
+  return out;
+}
+
+/** A plan whose conditions are met becomes a construction site (progress from the next tick); built over → refunded. */
+function tryStartPlan(ctx: SimContext, e: Entity): void {
+  if (planSpotTaken(ctx, e)) { cancelPlan(ctx, e); return; }
+  if (planWaits(ctx, e).length) return;
+  startPlan(ctx, e);
 }
 
 function stall(ctx: SimContext, e: Entity, reason: 'materials' | 'engineer'): void {
@@ -318,7 +372,7 @@ function goIdle(eng: Entity): void {
 function siteAlive(ctx: SimContext, id: EntityId | null | undefined): Entity | null {
   if (id == null) return null;
   const e = ctx.state.entities[id];
-  return e && e.hp > 0 && e.buildRemaining > 0 ? e : null;
+  return e && (e.hp > 0 || !!e.planned) && e.buildRemaining > 0 ? e : null;
 }
 
 function updateEngineer(ctx: SimContext, eng: Entity): void {
@@ -439,7 +493,7 @@ function clearNav(e: Entity): void {
 /** Sites (by id) short of their crew take the nearest free own builders (ties by id). Deterministic. */
 function recruitCrews(ctx: SimContext): void {
   const ents = Object.values(ctx.state.entities);
-  const sites = ents.filter((e) => e.kind !== 'unit' && e.hp > 0 && e.buildRemaining > 0);
+  const sites = ents.filter((e) => e.kind !== 'unit' && (e.hp > 0 || e.planned) && e.buildRemaining > 0);
   if (!sites.length) return;
   const assigned = new Map<EntityId, number>();
   for (const e of ents) {
@@ -458,21 +512,42 @@ function recruitCrews(ctx: SimContext): void {
   }
 }
 
-/** Completion: builders become guards (guardAfter, up to maxPerStructure), the rest hold where they stand. */
+/**
+ * Completion: builders become guards (guardAfter, up to maxPerStructure), the rest hold where they stand.
+ * 14a.4: at least guardKeepBuilders of the crew (the highest ids) stay free for the next site.
+ */
 function releaseCrew(ctx: SimContext, site: Entity): void {
   const rules = ctx.world.rules;
   const ents = Object.values(ctx.state.entities);
   let guards = 0;
   for (const e of ents) if (e.kind === 'unit' && e.guardOf === site.id) guards++;
   const canGuard = rules.construction.crews.guardAfter && rules.guards.enabled;
+  let crew = 0;
+  for (const e of ents) if (e.kind === 'unit' && e.buildingAt === site.id && e.hp > 0) crew++;
+  let toGuard = Math.max(0, crew - rules.construction.guardKeepBuilders);
   for (const e of ents) {
     if (e.kind !== 'unit' || e.buildingAt !== site.id) continue;
     delete e.buildingAt;
     if (e.hp <= 0) continue;
-    if (canGuard && guards < rules.guards.maxPerStructure) { assignGuard(e, site.id); guards++; continue; }
+    if (canGuard && toGuard > 0 && guards < rules.guards.maxPerStructure) { assignGuard(e, site.id); guards++; toGuard--; continue; }
     if (rearming(e)) continue; // keeps retreating, then back to its behavior
     holdHere(e);
   }
+}
+
+/** Nearest passable tile centre just outside the plan's footprint, straight out of one of its sides (ties: W, E, N, S). */
+function planExit(ctx: SimContext, site: Entity, e: Entity): Vec2 | null {
+  const t = site.tile!;
+  const cx = Math.min(t.x + t.w - 0.5, Math.max(t.x + 0.5, Math.floor(e.x) + 0.5));
+  const cy = Math.min(t.y + t.h - 0.5, Math.max(t.y + 0.5, Math.floor(e.y) + 0.5));
+  const opts: Vec2[] = [{ x: t.x - 0.5, y: cy }, { x: t.x + t.w + 0.5, y: cy }, { x: cx, y: t.y - 0.5 }, { x: cx, y: t.y + t.h + 0.5 }];
+  let best: Vec2 | null = null, bd = Infinity;
+  for (const p of opts) {
+    if (groundCost(ctx.grid, ctx.defs, p.x, p.y) === null) continue;
+    const d = Math.hypot(p.x - e.x, p.y - e.y);
+    if (d < bd - EPS) { best = p; bd = d; }
+  }
+  return best;
 }
 
 /**
@@ -487,6 +562,16 @@ export function updateBuilder(ctx: SimContext, e: Entity): boolean {
     e.state = 'moving';
     clearNav(e);
     return false;
+  }
+  // 14a: a builder standing on its own plan steps out of the footprint (the plan can't start with units on it).
+  if (site.planned && e.layer === 'ground' && inFootprint(site, e.x, e.y)) {
+    const exit = planExit(ctx, site, e);
+    if (exit) {
+      e.state = 'moving';
+      e.path = [exit]; e.pathIndex = 0; e.pathVersion = ctx.grid.version; e.goalId = site.id;
+      moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
+      return true;
+    }
   }
   if (distTo(e.x, e.y, site) <= CREW_RADIUS + EPS) {
     if (e.state !== 'building') { clearNav(e); e.state = 'building'; }

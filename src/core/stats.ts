@@ -156,7 +156,8 @@ export function entityAbilities(ctx: SimContext, e: Entity): UnitAbility[] {
  * unit within rules.construction.camoRevealRange — orders.updateAmbushes keeps `revealed`); other structures 0.
  */
 export function effectiveStealth(ctx: SimContext, e: Entity): number {
-  if (e.kind !== 'unit') return camoHidden(ctx, e) ? ctx.world.rules.orders.camoStealth : 0;
+  // Phase 14a: a construction plan is never seen by the enemy (no detector finds it).
+  if (e.kind !== 'unit') return e.planned ? Infinity : camoHidden(ctx, e) ? ctx.world.rules.orders.camoStealth : 0;
   const s = entityStat(ctx, e, 'stealth');
   const o = e.order;
   if (o?.type !== 'ambush' || !o.dug || (e.revealed ?? 0) > 0) return s;
@@ -166,7 +167,9 @@ export function effectiveStealth(ctx: SimContext, e: Entity): number {
 
 /** Phase 13c: a camouflaged structure (def.camouflage) currently hidden from the enemy (not revealed). */
 export function camoHidden(ctx: SimContext, e: Entity): boolean {
-  if (e.kind === 'unit' || (e.revealed ?? 0) > 0) return false;
+  if (e.kind === 'unit') return false;
+  if (e.planned) return true; // phase 14a: a plan is hidden from the enemy like a camouflaged position, always
+  if ((e.revealed ?? 0) > 0) return false;
   const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
   return d?.camouflage === true;
 }

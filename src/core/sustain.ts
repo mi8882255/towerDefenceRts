@@ -18,7 +18,8 @@
  *   rearm     factory / depot / airfield hand over up to def.rearmRate units/s from their storage
  *             (ammo of the accepted types and fuel, the scarcer as a fraction first); any base heals
  *             rules.retreat.baseRepairRate × max hp per s. Trucks serve the unit as a normal consumer.
- *   resume    ammo (if it holds ammo) and fuel ≥ resumeFraction of capacity, hp > retreatHp
+ *   resume    ammo (if it holds ammo) ≥ resumeFraction and fuel ≥ resumeFuelFraction (14a.6; missing =
+ *             resumeFraction) of capacity, hp > retreatHp
  *             → 'rearmed', state 'moving'.
  *   give up   rearmIdle counts seconds with nothing received and no own truck assigned;
  *             ≥ maxWait: has ammo → back to battle (the retreat reason stays in retreatReason and
@@ -323,10 +324,12 @@ function resumeReady(ctx: SimContext, e: Entity, def: UnitDef): boolean {
     if (e.fuel !== undefined && def.fuel > 0 && e.fuel < def.fuel - 1e-6) return false;
     return !(ctx.world.rules.retreat.baseRepairRate > 0 && e.hp < entityStat(ctx, e, 'hp') - 1e-6);
   }
-  const f = ctx.world.rules.retreat.resumeFraction;
+  const r = ctx.world.rules.retreat;
+  const f = r.resumeFraction;
+  const ff = r.resumeFuelFraction ?? f; // 14a.6: own fuel fraction (missing = resumeFraction)
   const cap = ammoCap(ctx, e, def);
   if (cap > 0 && total(e.ammo) < f * cap - EPS) return false;
-  if (e.fuel !== undefined && def.fuel > 0 && e.fuel < f * def.fuel - EPS) return false;
+  if (e.fuel !== undefined && def.fuel > 0 && e.fuel < ff * def.fuel - EPS) return false;
   if (def.retreatHp !== null && e.hp <= def.retreatHp * entityStat(ctx, e, 'hp') + EPS) return false;
   return true;
 }

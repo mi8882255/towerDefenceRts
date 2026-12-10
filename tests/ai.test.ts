@@ -705,6 +705,7 @@ describe('ScriptedAi strike plan (phase 11e)', () => {
       if (i > 0 && i % (every * tr) === 0) {
         const v = buildAiView(sim, 'enemy');
         v.lanes = lanes;
+        v.enemy.trucks = []; // no truck hunts (14a.3: a hunt is a lasting attack order now) — keep the reserve whole
         const cmds = ai.decide(v).commands;
         for (const c of cmds) sim.enqueue(c);
         const go = ordersOf(cmds).find((c) => c.order.type === 'resume' || (c.order.type === 'move' && c.order.attack && c.order.x === 48));

@@ -1,6 +1,8 @@
 /**
  * Phase 10a: fog of war — what one side can see. Pure function of the state, no memory, never
  * read by the simulation itself (the core is unchanged): UI (renderer / picking) and AI views use it.
+ * Exception (14a.3): orders.attackVisible reads rules.fog through entityInVision (deterministic: rules.fog is
+ * fixed in network games; single-player may toggle it).
  *
  * Tiles: a tile is visible when its centre is within `detectionRange + 1` of an own completed
  * entity (edge of a building footprint, else centre), or lies in an own build zone (fog
@@ -43,7 +45,8 @@ export function computeVisibility(src: VisibilitySource, side: Side, fog: Fog): 
 
   if (fog === 'off') {
     tiles.fill(1);
-    for (const e of all) entities.add(e.id);
+    // Phase 14a: enemy construction plans stay unknown even without fog.
+    for (const e of all) if (e.side === side || !e.planned) entities.add(e.id);
     return { tiles, entities };
   }
 
@@ -127,4 +130,63 @@ function onVisibleTile(tiles: Uint8Array, W: number, H: number, e: Entity): bool
 export function visibleAt(vis: Visibility, grid: { width: number; height: number }, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= grid.width || y >= grid.height) return false;
   return vis.tiles[Math.floor(y) * grid.width + Math.floor(x)] === 1;
+}
+
+/**
+ * 14a.3: does `side` see enemy entity t under `fog` — the same rule as computeVisibility, for one entity
+ * (no full tile map): fog 'off' = always; otherwise one of t's tiles is in an own build zone ('territory'),
+ * under an own entity, or within detectionRange + VISION_MARGIN of an own completed observer. Stealth is
+ * NOT checked here (callers add detection when effectiveStealth > 0). A plan (phase 14) is never seen.
+ */
+export function entityInVision(src: VisibilitySource, side: Side, fog: Fog, t: Entity): boolean {
+  if (t.planned && t.side !== side) return false;
+  if (fog === 'off' || t.side === side) return true;
+  const { grid, state, world } = src;
+  const W = grid.width, H = grid.height;
+  const tiles: number[] = [];
+  if (t.tile) {
+    for (let y = Math.max(0, t.tile.y); y < Math.min(H, t.tile.y + t.tile.h); y++) {
+      for (let x = Math.max(0, t.tile.x); x < Math.min(W, t.tile.x + t.tile.w); x++) tiles.push(y * W + x);
+    }
+  } else tiles.push(tileIndex(W, H, t.x, t.y));
+  if (fog === 'territory') {
+    for (const z of world.map.buildZones) {
+      if (z.side !== side) continue;
+      for (const i of tiles) {
+        const x = i % W, y = (i - x) / W;
+        if (x >= z.rect.x && x < z.rect.x + z.rect.w && y >= z.rect.y && y < z.rect.y + z.rect.h) return true;
+      }
+    }
+  }
+  const ctx = makeStatContext(src.world, src.defs, grid, state);
+  for (const k in state.entities) {
+    const o = state.entities[k];
+    if (o.side !== side) continue;
+    for (const i of tiles) {
+      const x = i % W, y = (i - x) / W;
+      if (onOwnTile(o, x, y)) return true;
+    }
+    if (o.buildRemaining > 0) continue;
+    const r = entityStat(ctx, o, 'detectionRange') + VISION_MARGIN;
+    for (const i of tiles) {
+      const x = i % W, y = (i - x) / W;
+      if (shapeDist2(o, x + 0.5, y + 0.5) <= r * r) return true;
+    }
+  }
+  return false;
+}
+
+/** Tile (x, y) is under o (its footprint, else its centre tile). */
+function onOwnTile(o: Entity, x: number, y: number): boolean {
+  if (!o.tile) return Math.floor(o.x) === x && Math.floor(o.y) === y;
+  return x >= o.tile.x && x < o.tile.x + o.tile.w && y >= o.tile.y && y < o.tile.y + o.tile.h;
+}
+
+/** Squared distance from point (cx, cy) to o's shape (footprint rectangle or centre point), as markCircle. */
+function shapeDist2(o: Entity, cx: number, cy: number): number {
+  const bx0 = o.tile ? o.tile.x : o.x, by0 = o.tile ? o.tile.y : o.y;
+  const bx1 = o.tile ? o.tile.x + o.tile.w : o.x, by1 = o.tile ? o.tile.y + o.tile.h : o.y;
+  const dx = cx < bx0 ? bx0 - cx : cx > bx1 ? cx - bx1 : 0;
+  const dy = cy < by0 ? by0 - cy : cy > by1 ? cy - by1 : 0;
+  return dx * dx + dy * dy;
 }

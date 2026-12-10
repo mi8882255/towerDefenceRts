@@ -93,7 +93,7 @@ export class Simulation {
     this.state = st;
     this.grid.occupancy.fill(0);
     for (const e of Object.values(st.entities)) {
-      if (e.tile) occupy(this.grid, e.id, e.tile.x, e.tile.y, e.tile.w, e.tile.h);
+      if (e.tile && !e.planned) occupy(this.grid, e.id, e.tile.x, e.tile.y, e.tile.w, e.tile.h); // 14a: plans don't block
     }
     // Paths remember the grid version they were computed for, so the version must survive too.
     if (typeof st.gridVersion === 'number') {
@@ -135,7 +135,7 @@ export class Simulation {
 
   private hasHq(side: Side): boolean {
     return Object.values(this.state.entities).some((e) =>
-      e.side === side && e.kind === 'building' && this.defs.buildings.get(e.defId)?.kind === 'hq');
+      e.side === side && e.kind === 'building' && !e.planned && this.defs.buildings.get(e.defId)?.kind === 'hq');
   }
 
   step(): GameEvent[] {

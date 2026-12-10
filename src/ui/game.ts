@@ -635,7 +635,7 @@ export class Game {
   private camoHidden(e: Entity): boolean {
     if (!this.localSide || e.side === this.localSide || e.kind === 'unit') return false;
     const d = e.kind === 'tower' ? this.sim.defs.towers.get(e.defId) : this.sim.defs.buildings.get(e.defId);
-    if (!d?.camouflage) return false;
+    if (!d?.camouflage && !e.planned) return false; // 14a: enemy plans are hidden too
     return hiddenFromViewer(makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state), this.localSide, e);
   }
 

@@ -160,7 +160,8 @@ describe('13d attack-target order', () => {
   });
 
   it('drives to a target out of range; a target that leaves sight → attack-move to its last known spot, then holds', () => {
-    const sim = new Simulation(attackWorld());
+    // 14a.3: "sight" of a stealth-0 target is the side's vision — only with fog on (fog off = always seen).
+    const sim = new Simulation(attackWorld((w) => { w.rules!.fog = 'vision'; }));
     const ctx = ctxOf(sim);
     const s = spawnUnit(ctx, 'player', 'stabber', { x: 2.5, y: 8.5 });
     const t = spawnUnit(ctx, 'enemy', 'soldier', { x: 6.5, y: 8.5 });

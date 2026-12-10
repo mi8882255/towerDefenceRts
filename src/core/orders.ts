@@ -21,7 +21,8 @@
  *                engage; plain move never stops (weapons still fire at what is in range). Arrived (or
  *                the path ends) → holds there (air circles). Retreating units are skipped.
  *     hold       (phase 12) stay where it stands and fight what comes in range (air circles).
- *     attack     (13d) a living enemy entity, visible (stealth 0, or detected by an own entity): drive to it,
+ *     attack     (13d) a living enemy entity, visible (14a.3: stealth > 0 → detected by an own entity; else by
+ *                the side's visibility, rules.fog off = always — attackVisible): drive to it,
  *                weapons that can reach it fire only at it (combat.acquireTarget); dead → hold there;
  *                out of sight → attack-move to where it was last seen. Units that can't hit its layer
  *                are skipped. move / attack / hold call off a retreat / rearm (not one for fuel); the
@@ -50,6 +51,7 @@ import { canEngage, canShoot, distTo, engageableTarget, entityDist } from './com
 import { computePath, moveAlongPath } from './movement';
 import { beginResupply } from './sustain';
 import { joinCrew } from './construction';
+import { entityInVision } from './visibility';
 
 const EPS = 1e-9;
 /** Phase 12: a unit driving to a move / hold spot retries an unreachable route this often (s). */
@@ -237,7 +239,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
     case 'attack': {
       const t = typeof o.targetId === 'number' ? ctx.state.entities[o.targetId] : undefined;
       if (!t || t.side === cmd.side || t.hp <= 0) return 'invalid attack target';
-      if (effectiveStealth(ctx, t) > 0 && !detected(ctx, cmd.side, t)) return 'target is not visible';
+      if (!attackVisible(ctx, cmd.side, t)) return 'target is not visible';
       const movers = units.filter(movable);
       if (!movers.length) return 'units are retreating';
       const able = movers.filter((e) => canHitLayer(ctx, e, t));
@@ -273,7 +275,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       // Phase 13a: builders join the crew of an own site under construction (volunteers beyond crew don't speed it up).
       if (!ctx.world.rules.construction.crews.enabled) return 'crews are disabled';
       const site = ctx.state.entities[o.siteId];
-      if (!site || site.kind === 'unit' || site.side !== cmd.side || site.hp <= 0 || !(site.buildRemaining > 0)) {
+      if (!site || site.kind === 'unit' || site.side !== cmd.side || (site.hp <= 0 && !site.planned) || !(site.buildRemaining > 0)) {
         return 'invalid construction site';
       }
       const builders = units.filter((e) => entityAbilities(ctx, e).includes('build'));
@@ -448,6 +450,26 @@ export function detected(ctx: SimContext, side: Side, t: Entity): boolean {
   return seen;
 }
 
+/**
+ * 14a.3: `side` may attack (keep attacking) t: a stealthy target (effectiveStealth > 0) must be detected;
+ * any other is seen by the side's visibility rules (rules.fog 'off' = always, else in the side's vision,
+ * visibility.entityInVision). An enemy plan is never visible.
+ */
+export function attackVisible(ctx: SimContext, side: Side, t: Entity): boolean {
+  if (t.planned) return false;
+  if (effectiveStealth(ctx, t) > 0) return detected(ctx, side, t);
+  const fog = ctx.world.rules.fog;
+  if (fog === 'off') return true;
+  let m = detectMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, seen: new Map() }; detectMemo.set(ctx.state, m); }
+  const key = `v|${side}|${t.id}`;
+  const hit = m.seen.get(key);
+  if (hit !== undefined) return hit;
+  const seen = entityInVision(ctx, side, fog, t);
+  m.seen.set(key, seen);
+  return seen;
+}
+
 /** e has a weapon that can hit t's layer at all. */
 function canHitLayer(ctx: SimContext, e: Entity, t: Entity): boolean {
   return canShoot(ctx, e) && e.weapons.some((w) => weaponTargets(ctx, e, w.weaponId).includes(t.layer));
@@ -457,12 +479,12 @@ function canHitLayer(ctx: SimContext, e: Entity, t: Entity): boolean {
  * Attack order: drive toward the target (re-path every REPATH_RETRY s, it may move) until a weapon can
  * engage it, then stand and fire (combat.acquireTarget puts it first; other targets only for weapons
  * that can't reach it). Air units fly at it and circle over it. Target dead / gone → hold where it
- * stands; target out of sight (no own entity detects it) → attack-move to where it was last seen, then hold.
+ * stands; target out of sight (attackVisible, 14a.3) → attack-move to where it was last seen, then hold.
  */
 function updateAttack(ctx: SimContext, e: Entity, o: AttackOrder): void {
   const t = ctx.state.entities[o.targetId];
   if (!t || t.hp <= 0 || t.side === e.side) { holdHere(e); return; }
-  if (!detected(ctx, e.side, t)) {
+  if (!attackVisible(ctx, e.side, t)) {
     setStandingOrder(e, { type: 'move', x: t.x, y: t.y, attack: true, arrived: false });
     return;
   }

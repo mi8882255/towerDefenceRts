@@ -8,7 +8,7 @@
  * 'commandRejected' event carrying a synthetic 'build' command.
  */
 import type { Command, SimContext } from './types';
-import { placeStructure, spawnUnit } from './economy';
+import { ownPlanAt, placeStructure, spawnUnit } from './economy';
 import { footprint } from './defs';
 import { canPlace } from './grid';
 
@@ -43,7 +43,8 @@ function placeBuilds(ctx: SimContext, wi: number): void {
     const command: Command = { type: 'build', side: wave.side, defId: b.defId, x: b.x, y: b.y };
     const fp = footprint(ctx.defs, b.defId);
     if (!fp) { ctx.events.push({ type: 'commandRejected', command, reason: 'unknown structure' }); continue; }
-    if (!canPlace(ctx.grid, ctx.defs, ctx.world, wave.side, b.x, b.y, fp.w, fp.h, b.defId)) {
+    if (!canPlace(ctx.grid, ctx.defs, ctx.world, wave.side, b.x, b.y, fp.w, fp.h, b.defId) ||
+        ownPlanAt(ctx, wave.side, b.x, b.y, fp.w, fp.h)) { // 14a: own plans reserve their spot
       ctx.events.push({ type: 'commandRejected', command, reason: 'cannot place here' });
       continue;
     }

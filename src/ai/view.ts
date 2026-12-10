@@ -8,7 +8,7 @@ import { canPlace } from '../core/grid';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
 import { computeVisibility } from '../core/visibility';
 import { distTo, entityDist } from '../core/combat';
-import { CREW_RADIUS } from '../core/construction';
+import { CREW_RADIUS, planWaits } from '../core/construction';
 import { attackLanes, routePath } from './lanes';
 import {
   effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
@@ -263,6 +263,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       const cap = entityStat(ctx, e, 'ammoCapacity');
       if (cap > 0) s.ammo = r0((100 * ammo) / cap);
     }
+    if (e.planned) { delete s.hp; s.plan = planWaits(ctx, e); } // 14a: own plan, what it waits for
     if (e.buildRemaining > 0) {
       s.building = true;
       const bt = (def as { buildTime?: number }).buildTime ?? 0;
