@@ -13,11 +13,22 @@ export const RTS_PRODUCE = {
   infantry: 2.5, buggy: 12, apc: 15, supply_truck: 10, tank: 28, attack_plane: 45, bomber: 45, stealth_drone: 45, supply_heli: 30,
 };
 
+/** Phase 14b: factory throughput (rounds / fuel per second) of RTS worlds — delivery, not production, should be the limit. TD values: 4 / 3 / 2 */
+export const RTS_RATES = { ammo_factory: 6, refinery: 5, munitions_plant: 3 };
+/** Phase 14b: the production research of RTS worlds (replaces the single TD research_fast_factory). Defined in demo-defs.json. */
+export const RTS_FAST_RESEARCH = ['research_fast_production_1', 'research_fast_production_2'];
+
 /** Re-times towers / buildings / units of a defs object ({ towers, buildings, units, ammoTypes }) in place. Idempotent. */
-export function rtsDefs(defs, materialsAmmo) {
+export function rtsDefs(defs, materialsAmmo, all) {
   for (const coll of ['towers', 'buildings']) for (const d of defs[coll]) {
     const t = RTS_STRUCTURES[d.id];
     if (t) [d.buildTime, d.crew, d.materials] = t;
+    if (RTS_RATES[d.id] !== undefined) d.productionRate = RTS_RATES[d.id];
+  }
+  // the TD research_fast_factory (+50 % ammo factories) is replaced by the I/II pair (taken from `all` = the full upgrade list, when given)
+  if (all && defs.upgrades.some((u) => u.id === 'research_fast_factory')) {
+    defs.upgrades = defs.upgrades.filter((u) => u.id !== 'research_fast_factory');
+    for (const id of RTS_FAST_RESEARCH) if (!defs.upgrades.some((u) => u.id === id)) defs.upgrades.push(structuredClone(all.find((u) => u.id === id)));
   }
   for (const u of defs.units) {
     if (RTS_PRODUCE[u.id] !== undefined) u.produceTime = RTS_PRODUCE[u.id];
@@ -34,6 +45,9 @@ export function rtsRules(rules) {
     ...(rules.construction ?? {}), materials: true, materialsAmmoType: 'materials', repair: false,
     crews: { enabled: true, recruit: true, guardAfter: true },
   };
+  rules.construction.plans = { enabled: true, maxPlans: 4 };
+  rules.construction.guardKeepBuilders = 1;
+  if (rules.retreat) rules.retreat.resumeFuelFraction = 0.7;
   rules.production = { enabled: true, maxQueue: 20 };
   return rules;
 }

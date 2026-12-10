@@ -37,7 +37,8 @@
       "enabled": true,
       "resumeFraction": 0.9,
       "maxWait": 30,
-      "baseRepairRate": 0.01
+      "baseRepairRate": 0.01,
+      "resumeFuelFraction": 0.7
     },
     "squads": {
       "enabled": false
@@ -69,7 +70,12 @@
         "enabled": true,
         "recruit": true,
         "guardAfter": true
-      }
+      },
+      "plans": {
+        "enabled": true,
+        "maxPlans": 4
+      },
+      "guardKeepBuilders": 1
     },
     "production": {
       "enabled": true,
@@ -844,7 +850,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 4,
+      "productionRate": 6,
       "produces": [
         "rifle_rounds",
         "ap_shells",
@@ -884,7 +890,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 3,
+      "productionRate": 5,
       "produces": [
         "fuel",
         "materials"
@@ -1000,7 +1006,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 2,
+      "productionRate": 3,
       "produces": [
         "he_shells",
         "ap_shells",

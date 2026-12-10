@@ -1627,6 +1627,77 @@
       }
     },
     {
+      "id": "research_fast_production_1",
+      "name": "Fast Production I",
+      "scope": "global",
+      "cost": 500,
+      "researchTime": 45,
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "ammo_factory",
+          "munitions_plant",
+          "refinery"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "productionRate",
+          "op": "mul",
+          "value": 1.4
+        }
+      ],
+      "description": "Ammo factories, shell works and refineries produce 40% faster.",
+      "loc": {
+        "ru": {
+          "name": "Ускоренное производство I",
+          "description": "Заводы, снарядные цеха и НПЗ производят на 40% быстрее."
+        },
+        "uk": {
+          "name": "Прискорене виробництво I",
+          "description": "Заводи, снарядні цехи й НПЗ виробляють на 40% швидше."
+        }
+      }
+    },
+    {
+      "id": "research_fast_production_2",
+      "name": "Fast Production II",
+      "scope": "global",
+      "cost": 900,
+      "researchTime": 70,
+      "requires": [
+        "research_fast_production_1"
+      ],
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "ammo_factory",
+          "munitions_plant",
+          "refinery"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "productionRate",
+          "op": "mul",
+          "value": 1.4
+        }
+      ],
+      "description": "Ammo factories, shell works and refineries produce 40% faster.",
+      "loc": {
+        "ru": {
+          "name": "Ускоренное производство II",
+          "description": "Заводы, снарядные цеха и НПЗ производят на 40% быстрее."
+        },
+        "uk": {
+          "name": "Прискорене виробництво II",
+          "description": "Заводи, снарядні цехи й НПЗ виробляють на 40% швидше."
+        }
+      }
+    },
+    {
       "id": "research_camouflage",
       "name": "Camouflage",
       "scope": "global",

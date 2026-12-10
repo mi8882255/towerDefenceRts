@@ -1,6 +1,6 @@
 // Generates src/content/duel/01-crossroads.json: a symmetric duel map from the demo's definitions
 // (src/content/default-world.json) with fixed generator options. Not edited by hand.
-// Usage: npx tsx tools/gen-duel.ts [--waves 0.4] [--out path]   (re-run after the demo defs change; --waves scales every wave's unit counts)
+// Usage: npx tsx tools/gen-duel.ts [--waves 0.4] [--out path] [--base world.json]   (re-run after the demo defs change; --waves scales every wave's unit counts)
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -10,8 +10,8 @@ import { generateWorld } from '../src/mapgen';
 const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const argOf = (name: string): string | undefined => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
-const waveScale = Number(argOf('--waves') ?? 1);
-const base = validateWorld(JSON.parse(readFileSync(resolve(here, '../src/content/default-world.json'), 'utf8')));
+const waveScale = Number(argOf('--waves') ?? 0.5);
+const base = validateWorld(JSON.parse(readFileSync(argOf('--base') ?? resolve(here, '../src/content/default-world.json'), 'utf8')));
 if (!base.world) throw new Error(base.errors.join('\n'));
 
 const world = generateWorld(base.world, {

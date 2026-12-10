@@ -37,7 +37,8 @@
       "enabled": true,
       "resumeFraction": 0.9,
       "maxWait": 30,
-      "baseRepairRate": 0.01
+      "baseRepairRate": 0.01,
+      "resumeFuelFraction": 0.7
     },
     "squads": {
       "enabled": false
@@ -69,7 +70,12 @@
         "enabled": true,
         "recruit": true,
         "guardAfter": true
-      }
+      },
+      "plans": {
+        "enabled": true,
+        "maxPlans": 4
+      },
+      "guardKeepBuilders": 1
     },
     "production": {
       "enabled": true,
@@ -1108,7 +1114,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 4,
+      "productionRate": 6,
       "produces": [
         "rifle_rounds",
         "ap_shells",
@@ -1280,7 +1286,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 2,
+      "productionRate": 3,
       "produces": [
         "he_shells",
         "ap_shells",
@@ -1318,7 +1324,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 3,
+      "productionRate": 5,
       "produces": [
         "fuel",
         "materials"
@@ -1724,15 +1730,17 @@
       "requires": []
     },
     {
-      "id": "research_fast_factory",
-      "name": "Fast Production",
+      "id": "research_fast_production_1",
+      "name": "Fast Production I",
       "scope": "global",
-      "cost": 600,
-      "researchTime": 60,
+      "cost": 500,
+      "researchTime": 45,
       "appliesTo": {
         "kind": "building",
         "ids": [
-          "ammo_factory"
+          "ammo_factory",
+          "munitions_plant",
+          "refinery"
         ]
       },
       "effects": [
@@ -1740,21 +1748,58 @@
           "type": "stat",
           "stat": "productionRate",
           "op": "mul",
-          "value": 1.5
+          "value": 1.4
         }
       ],
-      "description": "Ammo factories produce 50% faster.",
+      "description": "Ammo factories, shell works and refineries produce 40% faster.",
       "loc": {
         "ru": {
-          "name": "Ускоренное производство",
-          "description": "Оружейные заводы производят на 50% быстрее."
+          "name": "Ускоренное производство I",
+          "description": "Заводы, снарядные цеха и НПЗ производят на 40% быстрее."
         },
         "uk": {
-          "name": "Прискорене виробництво",
-          "description": "Збройові заводи виробляють на 50% швидше."
+          "name": "Прискорене виробництво I",
+          "description": "Заводи, снарядні цехи й НПЗ виробляють на 40% швидше."
         }
       },
       "requires": []
+    },
+    {
+      "id": "research_fast_production_2",
+      "name": "Fast Production II",
+      "scope": "global",
+      "cost": 900,
+      "researchTime": 70,
+      "requires": [
+        "research_fast_production_1"
+      ],
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "ammo_factory",
+          "munitions_plant",
+          "refinery"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "productionRate",
+          "op": "mul",
+          "value": 1.4
+        }
+      ],
+      "description": "Ammo factories, shell works and refineries produce 40% faster.",
+      "loc": {
+        "ru": {
+          "name": "Ускоренное производство II",
+          "description": "Заводы, снарядные цеха и НПЗ производят на 40% быстрее."
+        },
+        "uk": {
+          "name": "Прискорене виробництво II",
+          "description": "Заводи, снарядні цехи й НПЗ виробляють на 40% швидше."
+        }
+      }
     },
     {
       "id": "research_camouflage",

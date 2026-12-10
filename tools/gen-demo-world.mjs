@@ -1,16 +1,21 @@
 // Generates src/content/default-world.json from tools/demo-defs.json + a procedurally drawn map.
 // Usage: node tools/gen-demo-world.mjs [--waves 0.4] [--out path]
-//   --waves S  multiplies the unit counts of every wave (default 1 = the shipped waves); --out writes elsewhere (e.g. for probes).
+//   --waves S  multiplies the unit counts of every wave (default 0.5, 14b; 1 = full waves); --out writes elsewhere (e.g. for probes).
 import fs from 'node:fs';
 import { rtsDefs, rtsRules, startBuildersWave, scaleWaves } from './rts-overlay.mjs';
 const root = new URL('..', import.meta.url).pathname;
 const defs = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
 const argv = process.argv.slice(2);
 const argOf = (name, def) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : def);
-const WAVE_SCALE = Number(argOf('--waves', 1));
+const WAVE_SCALE = Number(argOf('--waves', 0.5));
+// phase 14b: HQ variants (probed): `hp` = 2500 hp, `at` = +tank gun, `both`, `none` = TD's 1500 hp, mg only
+const HQ_MODE = argOf('--hq', 'at');
 const OUT = argOf('--out', root + 'src/content/default-world.json');
 // phase 13e: the demo is an RTS world: crews, materials, timed production (the structures' / units' times re-set from the TD values)
-rtsDefs(defs, defs.ammoTypes.find((a) => a.id === 'materials'));
+rtsDefs(defs, defs.ammoTypes.find((a) => a.id === 'materials'), defs.upgrades);
+const hq = defs.buildings.find((b) => b.id === 'hq');
+if (HQ_MODE === 'hp' || HQ_MODE === 'both') hq.hp = 2500;
+if (HQ_MODE === 'at' || HQ_MODE === 'both') hq.weapons = [...hq.weapons, 'tank_gun'];
 
 const W = 96, H = 64;
 const g = Array.from({ length: H }, () => Array(W).fill('.'));

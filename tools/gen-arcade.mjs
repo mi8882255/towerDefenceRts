@@ -497,7 +497,7 @@ export function writeLevels(dir, levels) {
   for (const L of levels) {
     const crew = CREW_LEVELS[L.slug];
     if (crew) {
-      rtsDefs(L.defs, DEFS.ammoTypes.find((a) => a.id === 'materials'));
+      rtsDefs(L.defs, DEFS.ammoTypes.find((a) => a.id === 'materials'), DEFS.upgrades);
       rtsRules(L.rules);
       L.map.buildZones = []; // build anywhere
       for (const [defId, x, y] of crew.placed ?? []) L.map.structures.push({ defId, side: 'player', x, y });

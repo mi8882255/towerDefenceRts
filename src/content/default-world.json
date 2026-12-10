@@ -51,7 +51,8 @@
       "enabled": true,
       "resumeFraction": 0.9,
       "maxWait": 30,
-      "baseRepairRate": 0.01
+      "baseRepairRate": 0.01,
+      "resumeFuelFraction": 0.7
     },
     "squads": {
       "enabled": false
@@ -70,7 +71,12 @@
         "enabled": true,
         "recruit": true,
         "guardAfter": true
-      }
+      },
+      "plans": {
+        "enabled": true,
+        "maxPlans": 4
+      },
+      "guardKeepBuilders": 1
     },
     "production": {
       "enabled": true,
@@ -1081,7 +1087,8 @@
       "armorClass": "structure",
       "detectionRange": 5,
       "weapons": [
-        "mg"
+        "mg",
+        "tank_gun"
       ],
       "ammoCapacity": 0,
       "infiniteAmmo": true,
@@ -1108,7 +1115,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 4,
+      "productionRate": 6,
       "produces": [
         "rifle_rounds",
         "ap_shells",
@@ -1280,7 +1287,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 2,
+      "productionRate": 3,
       "produces": [
         "he_shells",
         "ap_shells",
@@ -1318,7 +1325,7 @@
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
-      "productionRate": 3,
+      "productionRate": 5,
       "produces": [
         "fuel",
         "materials"
@@ -1717,15 +1724,17 @@
       }
     },
     {
-      "id": "research_fast_factory",
-      "name": "Fast Production",
+      "id": "research_fast_production_1",
+      "name": "Fast Production I",
       "scope": "global",
-      "cost": 600,
-      "researchTime": 60,
+      "cost": 500,
+      "researchTime": 45,
       "appliesTo": {
         "kind": "building",
         "ids": [
-          "ammo_factory"
+          "ammo_factory",
+          "munitions_plant",
+          "refinery"
         ]
       },
       "effects": [
@@ -1733,18 +1742,55 @@
           "type": "stat",
           "stat": "productionRate",
           "op": "mul",
-          "value": 1.5
+          "value": 1.4
         }
       ],
-      "description": "Ammo factories produce 50% faster.",
+      "description": "Ammo factories, shell works and refineries produce 40% faster.",
       "loc": {
         "ru": {
-          "name": "Ускоренное производство",
-          "description": "Оружейные заводы производят на 50% быстрее."
+          "name": "Ускоренное производство I",
+          "description": "Заводы, снарядные цеха и НПЗ производят на 40% быстрее."
         },
         "uk": {
-          "name": "Прискорене виробництво",
-          "description": "Збройові заводи виробляють на 50% швидше."
+          "name": "Прискорене виробництво I",
+          "description": "Заводи, снарядні цехи й НПЗ виробляють на 40% швидше."
+        }
+      }
+    },
+    {
+      "id": "research_fast_production_2",
+      "name": "Fast Production II",
+      "scope": "global",
+      "cost": 900,
+      "researchTime": 70,
+      "requires": [
+        "research_fast_production_1"
+      ],
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "ammo_factory",
+          "munitions_plant",
+          "refinery"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "productionRate",
+          "op": "mul",
+          "value": 1.4
+        }
+      ],
+      "description": "Ammo factories, shell works and refineries produce 40% faster.",
+      "loc": {
+        "ru": {
+          "name": "Ускоренное производство II",
+          "description": "Заводы, снарядные цеха и НПЗ производят на 40% быстрее."
+        },
+        "uk": {
+          "name": "Прискорене виробництво II",
+          "description": "Заводи, снарядні цехи й НПЗ виробляють на 40% швидше."
         }
       }
     },
@@ -2292,7 +2338,7 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 5,
+          "count": 3,
           "interval": 1.5
         }
       ]
@@ -2303,7 +2349,7 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 5,
+          "count": 3,
           "interval": 1.5
         }
       ],
@@ -2315,7 +2361,7 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 6,
+          "count": 3,
           "interval": 1.2
         },
         {
@@ -2331,7 +2377,7 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 6,
+          "count": 3,
           "interval": 1.2
         },
         {
@@ -2348,7 +2394,7 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 8,
+          "count": 4,
           "interval": 1
         },
         {
@@ -2364,7 +2410,7 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 8,
+          "count": 4,
           "interval": 1
         },
         {
@@ -2381,7 +2427,7 @@
       "groups": [
         {
           "unitId": "attack_plane",
-          "count": 2,
+          "count": 1,
           "interval": 4
         }
       ]
@@ -2392,7 +2438,7 @@
       "groups": [
         {
           "unitId": "attack_plane",
-          "count": 2,
+          "count": 1,
           "interval": 4
         }
       ],
@@ -2404,7 +2450,7 @@
       "groups": [
         {
           "unitId": "buggy",
-          "count": 3,
+          "count": 2,
           "interval": 2
         }
       ]
@@ -2415,7 +2461,7 @@
       "groups": [
         {
           "unitId": "buggy",
-          "count": 3,
+          "count": 2,
           "interval": 2
         }
       ],
@@ -2427,12 +2473,12 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 2,
+          "count": 1,
           "interval": 4
         },
         {
           "unitId": "infantry",
-          "count": 10,
+          "count": 5,
           "interval": 1
         },
         {
@@ -2448,12 +2494,12 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 2,
+          "count": 1,
           "interval": 4
         },
         {
           "unitId": "infantry",
-          "count": 10,
+          "count": 5,
           "interval": 1
         },
         {
@@ -2470,17 +2516,17 @@
       "groups": [
         {
           "unitId": "apc",
-          "count": 4,
+          "count": 2,
           "interval": 2.5
         },
         {
           "unitId": "buggy",
-          "count": 3,
+          "count": 2,
           "interval": 1.5
         },
         {
           "unitId": "tank",
-          "count": 2,
+          "count": 1,
           "interval": 4
         }
       ]
@@ -2491,17 +2537,17 @@
       "groups": [
         {
           "unitId": "apc",
-          "count": 4,
+          "count": 2,
           "interval": 2.5
         },
         {
           "unitId": "buggy",
-          "count": 3,
+          "count": 2,
           "interval": 1.5
         },
         {
           "unitId": "tank",
-          "count": 2,
+          "count": 1,
           "interval": 4
         }
       ],
@@ -2513,7 +2559,7 @@
       "groups": [
         {
           "unitId": "stealth_drone",
-          "count": 2,
+          "count": 1,
           "interval": 2
         },
         {
@@ -2529,7 +2575,7 @@
       "groups": [
         {
           "unitId": "stealth_drone",
-          "count": 2,
+          "count": 1,
           "interval": 2
         },
         {
@@ -2546,17 +2592,17 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 3,
+          "count": 2,
           "interval": 3
         },
         {
           "unitId": "apc",
-          "count": 3,
+          "count": 2,
           "interval": 2
         },
         {
           "unitId": "infantry",
-          "count": 8,
+          "count": 4,
           "interval": 1
         }
       ]
@@ -2567,17 +2613,17 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 3,
+          "count": 2,
           "interval": 3
         },
         {
           "unitId": "apc",
-          "count": 3,
+          "count": 2,
           "interval": 2
         },
         {
           "unitId": "infantry",
-          "count": 8,
+          "count": 4,
           "interval": 1
         }
       ],
@@ -2589,12 +2635,12 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 14,
+          "count": 7,
           "interval": 0.6
         },
         {
           "unitId": "tank",
-          "count": 2,
+          "count": 1,
           "interval": 3
         }
       ]
@@ -2605,12 +2651,12 @@
       "groups": [
         {
           "unitId": "infantry",
-          "count": 14,
+          "count": 7,
           "interval": 0.6
         },
         {
           "unitId": "tank",
-          "count": 2,
+          "count": 1,
           "interval": 3
         }
       ],
@@ -2622,12 +2668,12 @@
       "groups": [
         {
           "unitId": "buggy",
-          "count": 5,
+          "count": 3,
           "interval": 1
         },
         {
           "unitId": "apc",
-          "count": 3,
+          "count": 2,
           "interval": 2
         }
       ]
@@ -2638,12 +2684,12 @@
       "groups": [
         {
           "unitId": "buggy",
-          "count": 5,
+          "count": 3,
           "interval": 1
         },
         {
           "unitId": "apc",
-          "count": 3,
+          "count": 2,
           "interval": 2
         }
       ],
@@ -2655,12 +2701,12 @@
       "groups": [
         {
           "unitId": "bomber",
-          "count": 2,
+          "count": 1,
           "interval": 3
         },
         {
           "unitId": "attack_plane",
-          "count": 2,
+          "count": 1,
           "interval": 2
         }
       ]
@@ -2671,12 +2717,12 @@
       "groups": [
         {
           "unitId": "bomber",
-          "count": 2,
+          "count": 1,
           "interval": 3
         },
         {
           "unitId": "attack_plane",
-          "count": 2,
+          "count": 1,
           "interval": 2
         }
       ],
@@ -2688,17 +2734,17 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 4,
+          "count": 2,
           "interval": 2
         },
         {
           "unitId": "infantry",
-          "count": 20,
+          "count": 10,
           "interval": 0.5
         },
         {
           "unitId": "apc",
-          "count": 4,
+          "count": 2,
           "interval": 2
         }
       ]
@@ -2709,17 +2755,17 @@
       "groups": [
         {
           "unitId": "tank",
-          "count": 4,
+          "count": 2,
           "interval": 2
         },
         {
           "unitId": "infantry",
-          "count": 20,
+          "count": 10,
           "interval": 0.5
         },
         {
           "unitId": "apc",
-          "count": 4,
+          "count": 2,
           "interval": 2
         }
       ],

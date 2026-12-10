@@ -171,4 +171,16 @@ describe('default world', () => {
     expect(sig('enemy').length).toBeGreaterThan(0);
     expect(w.rules.winOnWavesCleared).toBe(false);
   });
+
+  it('phase 14b: faster factories, production research I/II, plans and resume-fuel rules', () => {
+    const b = (id: string) => w.buildings.find((x) => x.id === id)!;
+    expect([b('refinery').productionRate, b('ammo_factory').productionRate, b('munitions_plant').productionRate]).toEqual([5, 6, 3]);
+    const r1 = w.upgrades.find((u) => u.id === 'research_fast_production_1')!;
+    const r2 = w.upgrades.find((u) => u.id === 'research_fast_production_2')!;
+    expect(r2.requires).toEqual([r1.id]);
+    expect(w.upgrades.some((u) => u.id === 'research_fast_factory')).toBe(false);
+    expect(w.rules.construction.plans).toEqual({ enabled: true, maxPlans: 4 });
+    expect(w.rules.construction.guardKeepBuilders).toBe(1);
+    expect(w.rules.retreat.resumeFuelFraction).toBe(0.7);
+  });
 });
