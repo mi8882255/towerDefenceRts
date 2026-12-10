@@ -23,6 +23,8 @@
  *         airfield and aircraft, an airfield, then strike aircraft launched from it (spawnUnit fromId).
  * A world with ai.enemy != 'none' runs the enemy ScriptedAi every ai.thinkInterval s (--no-ai: waves only;
  * --ai: run it even when the world says 'none'; --ai-player: the player side is a ScriptedAi too, computer vs computer).
+ * --order alternate | player-first | enemy-first: whose AI commands are enqueued first on a shared think tick
+ *         (default alternate; the fixed orders measure order fairness, cf. ARCHITECTURE 11f).
  * --log   prints structure/truck/allied losses (with the enemies nearby), builds, research.
  * Roles (phase 10b): the bot obeys the player's rules.roles from the world (--role full|structures|units overrides it,
  *         --infinite sets rules.infiniteAmmo; --enemy-role X the enemy's role): 'structures' = towers / upgrades / research only,
@@ -56,7 +58,7 @@ const opt = (name: string, def: number): number => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] !== undefined ? Number(args[i + 1]) : def;
 };
-const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role'].includes(args[i - 1] ?? ''));
+const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order'].includes(args[i - 1] ?? ''));
 const worldPath = positional.find((a) => a.endsWith('.json')) ?? resolve(here, '../src/content/default-world.json');
 const seconds = Number(positional.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 600);
 const air = flags.has('--air'); // bot variant: lean defence, then lab → airfield/aviation research → air strikes
@@ -66,6 +68,8 @@ const PUSH_UNIT = process.env.PUSH_UNIT ?? 'armor';
 const seed = opt('--seed', 1);
 const every = opt('--every', 30);
 const log = flags.has('--log');
+const orderOpt = args.includes('--order') ? args[args.indexOf('--order') + 1] ?? '' : 'alternate';
+if (!['alternate', 'player-first', 'enemy-first'].includes(orderOpt)) throw new Error(`--order: alternate | player-first | enemy-first, got ${orderOpt}`);
 const trace = process.env.TRACE ? process.env.TRACE.split('-').map(Number) : null;
 
 const parsed = validateWorld(JSON.parse(readFileSync(worldPath, 'utf8')));
@@ -913,8 +917,9 @@ let aiCmds = 0;
 for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   if (bot && i % botEvery === 0) { botProduction(); botColumnOrders(); botBuild(); }
   if (bot && i % tickRate === 0 && ambushMode()) ambushArrivals();
-  // Both AIs think on the same tick: the side whose commands are enqueued first gets the lower entity ids, which is a
-  // measurable edge in the core's update order, so the order alternates (keeps computer-vs-computer games fair).
+  // Both AIs think on the same tick. Before ARCHITECTURE 11f the side enqueued first got the lower entity ids and an
+  // edge; the core now applies the sides in a per-tick seeded order, so --order player-first / enemy-first give the
+  // same game (a regression check for 11f).
   const thinkEnemy = () => {
     if (enemyAi && i > 0 && i % aiEvery === 0) for (const c of enemyAi.decide(buildAiView(sim, 'enemy')).commands) {
     sim.enqueue(c); aiCmds++;
@@ -927,7 +932,9 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
     if (log) console.log(`  ${sim.state.time.toFixed(1)} pai ${JSON.stringify(c)}  (money ${sim.state.sides.player.money.toFixed(0)})`);
   }
   };
-  if ((i / aiEvery) % 2 < 1) { thinkEnemy(); thinkPlayer(); } else { thinkPlayer(); thinkEnemy(); }
+  // --order player-first | enemy-first fixes the order (fairness measurements); default alternates.
+  const enemyFirst = orderOpt === 'enemy-first' || (orderOpt !== 'player-first' && (i / aiEvery) % 2 < 1);
+  if (enemyFirst) { thinkEnemy(); thinkPlayer(); } else { thinkPlayer(); thinkEnemy(); }
   record(sim.step());
   if (i % tickRate === 0) trackHeat();
   if ((i + 1) % printEvery === 0) timeline();

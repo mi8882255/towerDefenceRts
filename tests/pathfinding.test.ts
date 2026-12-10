@@ -22,14 +22,22 @@ function setup(rows?: string[]) {
 
 const tile = (p: Vec2) => `${Math.floor(p.x)},${Math.floor(p.y)}`;
 
-/** Each step moves to an adjacent (8-neighbour) tile. */
+/**
+ * Each step moves to an adjacent (8-neighbour) tile. The final exact point may lie on a tile border
+ * (a footprint centre, approached from the near side): it is at most 1.5 tiles per axis from the last centre.
+ */
 function expectContiguous(path: Vec2[], from: Vec2) {
   let prev = from;
-  for (const p of path) {
+  path.forEach((p, i) => {
+    if (i === path.length - 1 && (Number.isInteger(p.x) || Number.isInteger(p.y))) {
+      expect(Math.abs(p.x - prev.x)).toBeLessThanOrEqual(1.5);
+      expect(Math.abs(p.y - prev.y)).toBeLessThanOrEqual(1.5);
+      return;
+    }
     expect(Math.abs(Math.floor(p.x) - Math.floor(prev.x))).toBeLessThanOrEqual(1);
     expect(Math.abs(Math.floor(p.y) - Math.floor(prev.y))).toBeLessThanOrEqual(1);
     prev = p;
-  }
+  });
 }
 
 describe('nearestRoadTile', () => {
@@ -61,9 +69,10 @@ describe('findPath', () => {
     expect(p).not.toBeNull();
     expect(p[p.length - 1]).toEqual(to);
     const roadPart = p.slice(0, -1);
-    expect(roadPart.length).toBe(15); // tiles 1..15 of row 5
+    // `to` lies on a tile corner: its tile is taken on the mover's side (14,6), whose nearest road tile is (14,5)
+    expect(roadPart.length).toBe(14); // tiles 1..14 of row 5
     for (const q of roadPart) expect(q.y).toBe(5.5);
-    expect(roadPart[roadPart.length - 1]).toEqual({ x: 15.5, y: 5.5 });
+    expect(roadPart[roadPart.length - 1]).toEqual({ x: 14.5, y: 5.5 });
   });
 
   it('road snaps an off-road start onto the road', () => {

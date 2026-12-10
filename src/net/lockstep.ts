@@ -4,7 +4,8 @@
  * Before stepping tick T a client sends its input for tick T + inputDelay (even when empty), so
  * every tick has exactly one input packet per side. Tick T executes only when both packets for T
  * are present (ticks < inputDelay are implicitly empty); commands are enqueued player first,
- * then enemy. Every `hashInterval` ticks both sides exchange stateHash() to detect desyncs.
+ * then enemy (the core applies the two sides in a per-tick seeded order, so this gives no edge;
+ * ARCHITECTURE 11f). Every `hashInterval` ticks both sides exchange stateHash() to detect desyncs.
  * Transport-agnostic: `send` and `receive` carry protocol messages (see protocol.ts).
  */
 import type { Side } from '../core/schema';

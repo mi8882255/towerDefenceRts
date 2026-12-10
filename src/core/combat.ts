@@ -174,11 +174,19 @@ export function engageableTarget(ctx: SimContext, spatial: SpatialHash, e: Entit
   return null;
 }
 
+/**
+ * Effects of the combat pass that touch other entities, applied together at the end of the pass
+ * (ARCHITECTURE 11f): hitscan impacts (damage, kills, bounty) and ambush reveals. Every shooter
+ * thus sees the same world, whatever its id: a unit killed this tick still fires this tick.
+ */
+interface Deferred { hits: Projectile[]; fired: Entity[] }
+
 export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
   const dt = ctx.dt;
   updateAmbushes(ctx, spatial); // phase 9: reveal timers, ambush triggers (orders.ts)
+  const later: Deferred = { hits: [], fired: [] };
   for (const e of Object.values(ctx.state.entities)) {
-    if (!isAlive(ctx, e)) continue; // killed earlier this tick
+    if (!isAlive(ctx, e)) continue;
     syncWeaponStates(ctx, e);
     for (const ws of e.weapons) ws.cooldown = Math.max(0, ws.cooldown - dt);
     if (!canShoot(ctx, e)) continue;
@@ -206,10 +214,23 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
         if (!e.outOfAmmoReported.length) delete e.outOfAmmoReported;
       }
       if (!fuelForShot(ctx, e)) continue; // phase 9a: fuelPerShot
-      fire(ctx, spatial, e, ws, t, ammoId);
-      if (!isAlive(ctx, e)) break;
+      fire(ctx, e, ws, t, ammoId, later);
     }
   }
+  for (const e of later.fired) onFired(ctx, e);
+  impactAll(ctx, spatial, later.hits);
+}
+
+/**
+ * Lands a batch of projectiles together: damage first, then the kills (bounty, 'destroyed',
+ * removal), so no impact of the batch depends on which one came first (e.g. a shooter killed
+ * by an earlier impact still counts as the source of a later one).
+ */
+function impactAll(ctx: SimContext, spatial: SpatialHash, batch: Projectile[]): void {
+  if (!batch.length) return;
+  const dying: Dying[] = [];
+  for (const p of batch) impact(ctx, spatial, p, dying);
+  for (const d of dying) finishKill(ctx, d.target, d.side);
 }
 
 /** rules.fuel: fuel a shot of e burns (unit def fuelPerShot; 0 = none or e burns no fuel). */
@@ -235,7 +256,7 @@ function burnShotFuel(ctx: SimContext, e: Entity): void {
   }
 }
 
-function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState, t: Entity, ammoId: string): void {
+function fire(ctx: SimContext, e: Entity, ws: WeaponState, t: Entity, ammoId: string, later: Deferred): void {
   const wdef = ctx.defs.weapons.get(ws.weaponId)!;
   const ammo = ctx.defs.ammoTypes.get(ammoId)!;
   if (!hasInfiniteAmmo(ctx, e)) {
@@ -243,7 +264,7 @@ function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState,
   }
   ws.cooldown = weaponStat(ctx, e, ws.weaponId, 'reloadTime');
   burnShotFuel(ctx, e);
-  onFired(ctx, e);
+  later.fired.push(e);
 
   const accuracy = weaponStat(ctx, e, ws.weaponId, 'accuracy');
   const detAcc = entityStat(ctx, e, 'detectionAccuracy');
@@ -265,7 +286,7 @@ function fire(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState,
     x: e.x, y: e.y, tx, ty, speed: weaponStat(ctx, e, ws.weaponId, 'projectileSpeed'),
     hit, targetId: t.id, damage, layer: t.layer,
   };
-  if (proj.speed <= 0) impact(ctx, spatial, proj);
+  if (proj.speed <= 0) later.hits.push(proj); // hitscan: lands at the end of the pass (simultaneous fire)
   else ctx.state.projectiles.push(proj);
 }
 
@@ -291,10 +312,10 @@ export function updateProjectiles(ctx: SimContext, spatial: SpatialHash): void {
     }
   }
   st.projectiles = keep;
-  for (const p of arrived) impact(ctx, spatial, p);
+  impactAll(ctx, spatial, arrived);
 }
 
-function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
+function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile, dying: Dying[]): void {
   const ammo = ctx.defs.ammoTypes.get(p.ammoTypeId)!;
   ctx.events.push({ type: 'impact', x: p.tx, y: p.ty, radius: ammo.splashRadius, ammoTypeId: p.ammoTypeId });
   const target = p.targetId !== null ? ctx.state.entities[p.targetId] : undefined;
@@ -302,7 +323,7 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
   const vs = (t: Entity) => ammo.vsArmor[getDef(ctx, t).armorClass] ?? 1;
 
   if (p.hit && target && isAlive(ctx, target)) {
-    applyDamage(ctx, target, p.damage * vs(target), p.side, p.sourceId);
+    applyDamage(ctx, target, p.damage * vs(target), p.side, p.sourceId, dying);
   }
   const R = ammo.splashRadius;
   if (R <= 0) return;
@@ -312,15 +333,19 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile): void {
     const d = distTo(p.tx, p.ty, v);
     if (d >= R) continue;
     const amount = p.damage * vs(v) * (1 - d / R);
-    if (amount > 0) applyDamage(ctx, v, amount, p.side, p.sourceId);
+    if (amount > 0) applyDamage(ctx, v, amount, p.side, p.sourceId, dying);
   }
 }
+
+/** A target brought to 0 hp in a batch of impacts, finished at the end of the batch. */
+interface Dying { target: Entity; side: Side }
 
 /**
  * Applies damage (entrenched multiplier included); on death: bounty, 'destroyed', removal.
  * `sourceId` (optional) = the shooter, used for supply danger marks (air attackers leave none).
+ * With `dying`, a kill is only recorded there (hp 0: no longer a valid target) and finished by the caller.
  */
-export function applyDamage(ctx: SimContext, target: Entity, amount: number, sourceSide: Side, sourceId?: number): void {
+export function applyDamage(ctx: SimContext, target: Entity, amount: number, sourceSide: Side, sourceId?: number, dying?: Dying[]): void {
   if (ctx.state.entities[target.id] !== target || target.hp <= 0) return;
   if (target.kind === 'unit' && target.state === 'entrenched') {
     amount *= ctx.defs.units.get(target.defId)?.entrenchedDamageTaken ?? 1;
@@ -339,6 +364,12 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   }
   if (target.hp > 0) return;
   target.hp = 0;
+  if (dying) dying.push({ target, side: sourceSide });
+  else finishKill(ctx, target, sourceSide);
+}
+
+/** Death of a 0-hp target: bounty to the killer's side, 'destroyed', removal. */
+function finishKill(ctx: SimContext, target: Entity, sourceSide: Side): void {
   if (sourceSide !== target.side && target.kind === 'unit') {
     ctx.state.sides[sourceSide].money += ctx.defs.units.get(target.defId)?.bounty ?? 0;
   }

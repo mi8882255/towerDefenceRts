@@ -124,11 +124,20 @@ function astar(grid: Grid, start: number, goal: number, cost: CostFn, minCost: n
 
 // ---------------------------------------------------------------- helpers
 
-function clampTile(grid: Grid, p: Vec2): { x: number; y: number } {
+function clampTile(grid: Grid, p: Vec2, toward?: Vec2): { x: number; y: number } {
   return {
-    x: Math.min(grid.width - 1, Math.max(0, Math.floor(p.x))),
-    y: Math.min(grid.height - 1, Math.max(0, Math.floor(p.y))),
+    x: Math.min(grid.width - 1, Math.max(0, tileOf(p.x, toward?.x))),
+    y: Math.min(grid.height - 1, Math.max(0, tileOf(p.y, toward?.y))),
   };
+}
+
+/**
+ * Tile coordinate of v; a v exactly on a tile border (e.g. the centre of an even-sized footprint) takes the
+ * tile on the side of `toward`, so mirrored endpoints give mirrored tiles (floor alone favours one side).
+ */
+function tileOf(v: number, toward?: number): number {
+  const f = Math.floor(v);
+  return toward !== undefined && f === v && toward < v ? f - 1 : f;
 }
 
 function isFreeRoad(grid: Grid, defs: DefIndex, i: number): boolean {
@@ -189,8 +198,8 @@ function copyPath(p: Vec2[]): Vec2[] {
 export function findPath(grid: Grid, defs: DefIndex, movement: Movement, from: Vec2, to: Vec2): Vec2[] | null {
   if (movement === 'air') return [{ x: to.x, y: to.y }];
 
-  const ft = clampTile(grid, from);
-  const tt = clampTile(grid, to);
+  const ft = clampTile(grid, from, to);
+  const tt = clampTile(grid, to, from);
   const key = `${movement}|${ft.x},${ft.y}|${tt.x},${tt.y}`;
   const cache = cacheFor(grid);
   let centres: Vec2[] | null;

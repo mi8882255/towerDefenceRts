@@ -160,66 +160,79 @@ function entrenchRelease(ctx: SimContext, spatial: SpatialHash, e: Entity, relea
   return true;
 }
 
+/**
+ * Simultaneous movement (ARCHITECTURE 11f): every unit decides (engage / dig in / chase / move) against the
+ * positions at the start of the pass; each unit's new position is held back and committed after the loop.
+ * Otherwise a lower-id unit would move first and a higher-id enemy would see it already closer.
+ */
 export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
-  const st = ctx.state;
-  for (const e of Object.values(st.entities)) {
+  const moved: [Entity, number, number][] = [];
+  for (const e of Object.values(ctx.state.entities)) {
     if (e.kind !== 'unit') continue;
-    const def = ctx.defs.units.get(e.defId);
-    if (!def) continue;
-    // Supply units are driven by logistics.ts, engineers by construction.ts (via moveAlongPath).
-    if (def.behavior === 'supply' || def.behavior === 'engineer') continue;
-    // Retreating / rearming units are driven by sustain.ts.
-    if (e.state === 'retreating' || e.state === 'rearming') continue;
-    // Phase 9: standing orders (entrench / ambush) are driven by orders.ts.
-    if (e.order) { updateOrderedUnit(ctx, e); continue; }
-    if (e.guardOf !== undefined && updateGuard(ctx, spatial, e)) continue;
-    if (e.state === 'holding') { updateHolding(ctx, e, def.movement === 'air'); continue; }
+    const x = e.x, y = e.y;
+    updateUnit(ctx, spatial, e);
+    if (e.x !== x || e.y !== y) { moved.push([e, e.x, e.y]); e.x = x; e.y = y; }
+  }
+  for (const [e, x, y] of moved) { e.x = x; e.y = y; }
+}
 
-    if (e.state === 'entrenched') {
-      if (!entrenchRelease(ctx, spatial, e, def.entrenchReleaseTime)) continue;
-      // Dug out: back to 'moving' toward the goal (may dig in again at the next structure).
-      e.state = 'moving';
-    }
-    const air = def.movement === 'air';
+function updateUnit(ctx: SimContext, spatial: SpatialHash, e: Entity): void {
+  const st = ctx.state;
+  const def = ctx.defs.units.get(e.defId);
+  if (!def) return;
+  // Supply units are driven by logistics.ts, engineers by construction.ts (via moveAlongPath).
+  if (def.behavior === 'supply' || def.behavior === 'engineer') return;
+  // Retreating / rearming units are driven by sustain.ts.
+  if (e.state === 'retreating' || e.state === 'rearming') return;
+  // Phase 9: standing orders (entrench / ambush) are driven by orders.ts.
+  if (e.order) { updateOrderedUnit(ctx, e); return; }
+  if (e.guardOf !== undefined && updateGuard(ctx, spatial, e)) return;
+  if (e.state === 'holding') { updateHolding(ctx, e, def.movement === 'air'); return; }
 
-    if (!air) {
-      const t = engageableTarget(ctx, spatial, e);
-      if (t) {
-        if (def.behavior === 'entrench' && t.kind !== 'unit') e.state = 'entrenched';
-        else e.state = 'engaging';
-        continue;
-      }
-    }
-
-    const goal = findGoal(ctx, e, def.behavior === 'raider');
-    if (!goal) { e.state = 'idle'; continue; }
+  if (e.state === 'entrenched') {
+    if (!entrenchRelease(ctx, spatial, e, def.entrenchReleaseTime)) return;
+    // Dug out: back to 'moving' toward the goal (may dig in again at the next structure).
     e.state = 'moving';
+  }
+  const air = def.movement === 'air';
 
-    const needPath = e.pathVersion === undefined || e.goalId !== goal.id ||
-      (!air && e.pathVersion !== ctx.grid.version) ||
-      (!e.path && st.time >= (e.repathAt ?? 0));
-    if (needPath) {
-      e.path = computePath(ctx, e, { x: goal.x, y: goal.y }) ?? undefined;
-      e.pathIndex = 0;
-      e.pathVersion = ctx.grid.version;
-      e.goalId = goal.id;
-      e.repathAt = st.time + REPATH_RETRY;
+  if (!air) {
+    const t = engageableTarget(ctx, spatial, e);
+    if (t) {
+      if (def.behavior === 'entrench' && t.kind !== 'unit') e.state = 'entrenched';
+      else e.state = 'engaging';
+      return;
     }
-    if (!e.path) { e.state = 'idle'; continue; }
+  }
 
-    const speed = entityStat(ctx, e, 'speed');
-    const done = moveAlongPath(ctx, e, speed);
-    if (done) {
-      if (air) {
-        // Loop: fly past the goal, then come back. Whether we just reached the goal or the
-        // overshoot point is derived from the finished path, so no extra state is needed.
-        const last = e.path[e.path.length - 1];
-        const atGoal = last.x === goal.x && last.y === goal.y;
-        e.path = atGoal ? [overshootPoint(ctx, e)] : [{ x: goal.x, y: goal.y }];
-        e.pathIndex = 0;
-      } else {
-        e.state = 'idle';
-      }
+  const goal = findGoal(ctx, e, def.behavior === 'raider');
+  if (!goal) { e.state = 'idle'; return; }
+  e.state = 'moving';
+
+  const needPath = e.pathVersion === undefined || e.goalId !== goal.id ||
+    (!air && e.pathVersion !== ctx.grid.version) ||
+    (!e.path && st.time >= (e.repathAt ?? 0));
+  if (needPath) {
+    e.path = computePath(ctx, e, { x: goal.x, y: goal.y }) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.goalId = goal.id;
+    e.repathAt = st.time + REPATH_RETRY;
+  }
+  if (!e.path) { e.state = 'idle'; return; }
+
+  const speed = entityStat(ctx, e, 'speed');
+  const done = moveAlongPath(ctx, e, speed);
+  if (done) {
+    if (air) {
+      // Loop: fly past the goal, then come back. Whether we just reached the goal or the
+      // overshoot point is derived from the finished path, so no extra state is needed.
+      const last = e.path[e.path.length - 1];
+      const atGoal = last.x === goal.x && last.y === goal.y;
+      e.path = atGoal ? [overshootPoint(ctx, e)] : [{ x: goal.x, y: goal.y }];
+      e.pathIndex = 0;
+    } else {
+      e.state = 'idle';
     }
   }
 }

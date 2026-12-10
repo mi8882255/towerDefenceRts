@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
+ * commands (sides in coinSide order) → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -23,6 +23,18 @@ const NON_COMBAT = new Set(['supply', 'engineer']);
 
 /** GameState plus bookkeeping not yet in the contract (see syncGridVersion). */
 type SavedState = GameState & { gridVersion?: number };
+
+/**
+ * Per-tick fair coin from (rngState, tick), without advancing the RNG: the side that goes first where
+ * the two sides' actions are applied one after the other (ARCHITECTURE 11f).
+ */
+export function coinSide(st: GameState): Side {
+  let h = (st.rngState ^ Math.imul(st.tick + 1, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h & 1 ? 'enemy' : 'player';
+}
 
 export class Simulation {
   readonly world: World;
@@ -127,7 +139,11 @@ export class Simulation {
 
     const cmds = this.queue;
     this.queue = [];
-    for (const c of cmds) applyCommand(ctx, c);
+    // Commands of the two sides apply in a per-tick seeded order, not in enqueue order (lockstep always
+    // enqueues player first): whose command gets a contested build tile is a coin flip (ARCHITECTURE 11f).
+    const first = coinSide(this.state);
+    for (const c of cmds) if (c.side === first) applyCommand(ctx, c);
+    for (const c of cmds) if (c.side !== first) applyCommand(ctx, c);
 
     updateEconomy(ctx);
     updateConstruction(ctx);
@@ -150,8 +166,12 @@ export class Simulation {
 
   private checkOutcome(ctx: SimContext): void {
     let outcome: GameState['outcome'] = 'playing';
-    if (this.hadHq.player && !this.hasHq('player')) outcome = 'lost';
-    else if (this.hadHq.enemy && !this.hasHq('enemy')) outcome = 'won';
+    const lostHq = (side: Side) => this.hadHq[side] && !this.hasHq(side);
+    const pLost = lostHq('player'), eLost = lostHq('enemy');
+    // Both HQs fell on the same tick (simultaneous fire): the per-tick coin decides, not the side.
+    if (pLost && eLost) outcome = coinSide(this.state) === 'player' ? 'won' : 'lost';
+    else if (pLost) outcome = 'lost';
+    else if (eLost) outcome = 'won';
     else if (this.world.rules.winOnWavesCleared && this.world.waves.some((w) => w.side === 'enemy') &&
       wavesExhausted(ctx) &&
       // Retreating / rearming enemy units don't hold the win back.
