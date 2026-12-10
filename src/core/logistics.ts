@@ -683,10 +683,12 @@ function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[], u
   let space = Math.max(0, Math.floor(cap - total(f.ammo) + EPS));
   const side = ctx.state.sides[f.side];
   let progress = (f.productionProgress ?? 0) + rate * ctx.dt;
-  const whole = Math.floor(progress + EPS);
+  const work = (t: string): number => ctx.defs.ammoTypes.get(t)!.productionWork ?? 1;
   let target: number[] | null = null;
   let n = 0;
-  while (n < whole && space > 0) {
+  let blocked = false;
+  while (progress + EPS >= 1) {
+    if (space <= 0) { blocked = true; break; }
     let k = 0;
     if (types.length > 1) {
       target ??= autoTargets(ctx, f, types, demandOf(f.side), usedOf(f.side));
@@ -697,18 +699,21 @@ function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[], u
         const d = target![i] - (f.ammo[t] ?? 0);
         if (d > best + EPS) { best = d; k = i; }
       });
-      if (k < 0) break;
+      if (k < 0) { blocked = true; break; }
     }
+    const w = work(types[k]);
+    if (progress + EPS < w) break; // a slow round (productionWork > 1): keep accumulating
     const cost = ctx.defs.ammoTypes.get(types[k])!.cost;
-    if (cost > 0 && side.money + EPS < cost) break;
+    if (cost > 0 && side.money + EPS < cost) { blocked = true; break; }
     add(f.ammo, types[k], 1);
     side.money = Math.max(0, side.money - cost);
     space--;
     n++;
+    progress -= w;
   }
-  progress -= n;
-  // Blocked (full / broke): don't bank production for later.
-  if (n < whole) progress = Math.min(progress, 1);
+  // Blocked (full / broke / nothing wanted): don't bank production for later (a slow round may bank up to its work).
+  if (blocked) progress = Math.min(progress, 1);
+  else if (n === 0 && types.length) progress = Math.min(progress, Math.max(...types.map(work)));
   f.productionProgress = Math.max(0, progress);
 }
 

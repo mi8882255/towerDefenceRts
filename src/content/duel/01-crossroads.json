@@ -191,6 +191,7 @@
       },
       "splashRadius": 0,
       "cost": 0.1,
+      "productionWork": 1,
       "color": "#f2d16b",
       "loc": {
         "ru": {
@@ -214,6 +215,7 @@
       },
       "splashRadius": 0,
       "cost": 0.6,
+      "productionWork": 1,
       "color": "#c0c8d4",
       "loc": {
         "ru": {
@@ -237,6 +239,7 @@
       },
       "splashRadius": 1.2,
       "cost": 0.5,
+      "productionWork": 1,
       "color": "#ff8a3d",
       "loc": {
         "ru": {
@@ -260,6 +263,7 @@
       },
       "splashRadius": 0.8,
       "cost": 0.4,
+      "productionWork": 1,
       "color": "#7ee0ff",
       "loc": {
         "ru": {
@@ -283,6 +287,7 @@
       },
       "splashRadius": 0.3,
       "cost": 1.5,
+      "productionWork": 1,
       "color": "#ff4d6d",
       "loc": {
         "ru": {
@@ -300,6 +305,7 @@
       "vsArmor": {},
       "splashRadius": 0,
       "cost": 0.1,
+      "productionWork": 1,
       "color": "#d9a400",
       "loc": {
         "ru": {
@@ -317,6 +323,7 @@
       "vsArmor": {},
       "splashRadius": 0,
       "cost": 0.25,
+      "productionWork": 1,
       "color": "#a8957a",
       "loc": {
         "ru": {
@@ -340,6 +347,7 @@
       },
       "splashRadius": 1.5,
       "cost": 6,
+      "productionWork": 4,
       "color": "#ffb347",
       "loc": {
         "ru": {

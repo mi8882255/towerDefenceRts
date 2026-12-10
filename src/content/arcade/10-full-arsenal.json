@@ -302,7 +302,8 @@
         "uk": {
           "name": "Артилерійські снаряди"
         }
-      }
+      },
+      "productionWork": 4
     },
     {
       "id": "materials",

@@ -78,6 +78,7 @@ export const AmmoTypeSchema = z.object({
   splashRadius: z.number().nonnegative().default(0).describe('Area damage radius, tiles; 0 = single target'),
   /** money per round produced at a factory */
   cost: z.number().nonnegative().default(0).describe('Money per round produced at a factory'),
+  productionWork: z.number().positive().default(1).describe('Phase 15: factory work per round (a factory makes productionRate work/s); e.g. 4 = artillery shells come 4× slower'),
   color: z.string().default('#ffcc00').describe('Projectile / tracer color (#rrggbb)'),
   loc: LocSchema,
 });
