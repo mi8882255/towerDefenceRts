@@ -1645,6 +1645,48 @@
           "interval": 0.6
         }
       ]
+    },
+    {
+      "at": 415,
+      "spawnId": "e_north",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 5,
+          "interval": 3
+        },
+        {
+          "unitId": "apc",
+          "count": 4,
+          "interval": 2
+        },
+        {
+          "unitId": "infantry",
+          "count": 18,
+          "interval": 0.5
+        }
+      ]
+    },
+    {
+      "at": 420,
+      "spawnId": "e_south",
+      "groups": [
+        {
+          "unitId": "tank",
+          "count": 5,
+          "interval": 3
+        },
+        {
+          "unitId": "buggy",
+          "count": 4,
+          "interval": 1.5
+        },
+        {
+          "unitId": "infantry",
+          "count": 14,
+          "interval": 0.5
+        }
+      ]
     }
   ],
   "ai": {

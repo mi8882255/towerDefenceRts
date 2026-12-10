@@ -31,7 +31,9 @@ function defaultWorld(mod: (w: World) => void = () => {}): World {
     w.rules.construction.materials = false;
     w.rules.production.enabled = false;
     const z = (side: 'player' | 'enemy', x: number, y: number, ww: number, h: number) => ({ side, rect: { x, y, w: ww, h } });
-    w.map.buildZones = [z('player', 0, 0, 45, 64), z('enemy', 51, 0, 45, 64), z('player', 42, 0, 12, 5), z('enemy', 42, 0, 12, 5), z('player', 42, 59, 12, 5), z('enemy', 42, 59, 12, 5)];
+    // (phase 16: the demo is 72 wide: zones are taken from the width — the halves up to the river, the shared strips at its ends)
+    const half = w.map.width / 2, bank = Math.floor(half) - 3, hh = w.map.height;
+    w.map.buildZones = [z('player', 0, 0, bank, hh), z('enemy', w.map.width - bank, 0, bank, hh), z('player', bank - 3, 0, 12, 5), z('enemy', bank - 3, 0, 12, 5), z('player', bank - 3, hh - 5, 12, 5), z('enemy', bank - 3, hh - 5, 12, 5)];
     mod(w);
   });
 }
@@ -212,6 +214,7 @@ describe('launch buildings and fuel (AI)', () => {
 
   it('without barracks it sends nothing that needs them and builds barracks when it can afford them', async () => {
     const sim = new Simulation(defaultWorld((w) => { w.rules.income.enemy = 2; }));
+    for (const e of enemyOf(sim, 'extractor')) sell(sim, e.id); // (the demo starts with extractors: they would pay for a truck)
     sell(sim, enemyOf(sim, 'barracks')[0].id);
     sim.state.sides.enemy.money = 0;
     // poor: nothing sent, nothing rejected

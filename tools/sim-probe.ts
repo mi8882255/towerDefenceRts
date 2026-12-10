@@ -216,12 +216,20 @@ function zoneTiles(): Tile[] {
   // phase 13e: no zones (RTS worlds build anywhere) — the bot stays within a third of the map from its own HQ
   const hq0 = world.map.structures.find((s) => s.side === ME && world.buildings.find((b) => b.id === s.defId)?.kind === 'hq');
   const near = hq0 ? Math.round(world.map.width / 3) : world.map.width;
-  const rects = zones.length ? zones : [{ x: Math.max(0, (hq0?.x ?? 0) - near), y: 0, w: Math.min(world.map.width, near * 2 + 3), h: world.map.height }];
+  // (phase 16: the window is cut at the map edge, not slid forward: an HQ in the corner must not double the reach towards the enemy)
+  const x0 = Math.max(0, (hq0?.x ?? 0) - near), x1 = Math.min(world.map.width, (hq0?.x ?? 0) + near + 3);
+  const rects = zones.length ? zones : [{ x: x0, y: 0, w: x1 - x0, h: world.map.height }];
   const out: Tile[] = [];
   for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) out.push({ x, y });
   return out;
 }
 const myZone = zoneTiles();
+/** phase 16: a tile footprint already covered by one of our construction plans (the sim rejects a build there: 'cannot place here') */
+let planCache: { t: number; list: { x: number; y: number; w: number; h: number }[] } = { t: -1, list: [] };
+const planBlocked = (x: number, y: number, w: number, h: number): boolean => {
+  if (planCache.t !== sim.state.time) planCache = { t: sim.state.time, list: mine((e) => !!e.planned && !!e.tile).map((e) => e.tile!) };
+  return planCache.list.some((t) => x < t.x + t.w && t.x < x + w && y < t.y + t.h && t.y < y + h);
+};
 // Only a lost factory gets rebuilt (a map without one stays without: the logistics counterfactual).
 const startedWithFactory = world.map.structures.some((s) => s.side === ME && world.buildings.find((b) => b.id === s.defId)?.kind === 'factory');
 const inMyZone = new Set(myZone.map((t) => t.y * W + t.x));
@@ -295,7 +303,7 @@ function bestSpot(t: TowerDef): Tile | null {
     x: e.x, y: e.y, r: Math.max(0, ...e.weapons.map((w) => sim.defs.weapons.get(w.weaponId)?.range ?? 0)) }));
   let best: Tile | null = null, bs = 0;
   for (const c of myZone) {
-    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, 1, 1, t.id) || isResourceTile(c.x, c.y)) continue; // keep deposits for extractors
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, 1, 1, t.id) || isResourceTile(c.x, c.y) || planBlocked(c.x, c.y, 1, 1)) continue; // keep deposits for extractors
     const cx = c.x + 0.5, cy = c.y + 0.5;
     const road = INFINITE ? null : nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy }); // infinite ammo: no trucks to reach it
     if (!INFINITE && (!road || Math.hypot(road.x - cx, road.y - cy) > SUPPLY_RADIUS - 0.5)) continue;
@@ -363,7 +371,7 @@ function depotSpot(defId: string): Tile | null {
   const gx = (hq.x + fx) / 2 + (fx - hq.x) * 0.15, gy = (hq.y + fy) / 2;
   let best: Tile | null = null, bd = Infinity;
   for (const c of myZone) {
-    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, defId) || (!b.needsResource && coversDeposit(c, b))) continue;
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, defId) || (!b.needsResource && coversDeposit(c, b)) || planBlocked(c.x, c.y, b.w, b.h)) continue;
     const cx = c.x + b.w / 2, cy = c.y + b.h / 2;
     const road = nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy });
     if (!road || Math.hypot(road.x - cx, road.y - cy) > 2) continue;
@@ -380,7 +388,7 @@ function buildingSpot(defId: string): Tile | null {
   if (!hq) return null;
   let best: Tile | null = null, bd = Infinity;
   for (const c of myZone) {
-    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, defId) || (!b.needsResource && coversDeposit(c, b))) continue;
+    if (!canPlace(sim.grid, sim.defs, world, ME, c.x, c.y, b.w, b.h, defId) || (!b.needsResource && coversDeposit(c, b)) || planBlocked(c.x, c.y, b.w, b.h)) continue;
     const cx = c.x + b.w / 2, cy = c.y + b.h / 2;
     const road = nearestRoadTile(sim.grid, sim.defs, { x: cx, y: cy });
     if (!road || Math.hypot(road.x - cx, road.y - cy) > 2.5) continue;
@@ -495,8 +503,12 @@ function botBuild(): void {
   if (seen.stealth && botUpgrade(money(), 10)) { lastUpgradeAt = sim.state.time; return; }
 
   if (pick) {
-    if (money() >= pick.cost) build(pick.id, bestSpot(pick));
-    return; // save up for it
+    // phase 16: a tower with no place to stand (e.g. anti-air: only near the HQ) must not freeze the bot with a full purse: fall through
+    const spot = bestSpot(pick);
+    if (spot) {
+      if (money() >= pick.cost) build(pick.id, spot);
+      return; // save up for it
+    }
   }
 
   // Tanks dug in out of every tower's reach: save up and send units to dig them out.

@@ -446,6 +446,9 @@ LEVELS.push({
     wave(200, 'e_south', ['tank', 2, 3], ['buggy', 3, 1.5]),
     wave(250, 'e_north', ['tank', 2, 3], ['apc', 3, 2], ['infantry', 14, 0.6]),
     wave(290, 'e_main', ['tank', 4, 3], ['apc', 3, 2], ['infantry', 16, 0.6]),
+    // phase 16: the idle player again outlasted the waves on the ready towers: one more heavy wave from both roads
+    wave(295, 'e_north', ['tank', 5, 3], ['apc', 4, 2], ['infantry', 18, 0.5]),
+    wave(300, 'e_south', ['tank', 5, 3], ['buggy', 4, 1.5], ['infantry', 14, 0.5]),
   ],
 });
 
@@ -467,10 +470,12 @@ LEVELS.push({
       'Стежте, що він виставляє, і відповідайте: бронебійні проти броні, зенітки проти авіації, радар проти стелс-дронів, рейдери проти його вантажівок. ' +
       'Підказка: спершу міцний рубіж на обох дорогах, НПЗ — до власної бронетехніки, лабораторія — коли рубіж тримається; удар по його заводах залишить його вежі без набоїв.']),
   defs: FULL,
-  rules: rules({ startMoney: { player: 700, enemy: 600 }, income: { player: 5, enemy: 5 }, fuel: { enabled: true, ammoType: 'fuel' } }),
+  // phase 16: the enemy commander's economy is cut (money 600 -> 300, income 5 -> 3, no deposits on its side: its extractors and the bounty of a
+  // feeding player army made it unbeatable for the probe bot); the player keeps 700 / 5 (boosted x1.8 below)
+  rules: rules({ startMoney: { player: 700, enemy: 300 }, income: { player: 5, enemy: 3 }, fuel: { enabled: true, ammoType: 'fuel' } }),
   map: makeMap({ roads: [MAIN, NORTH, SOUTH, REAR, [[35, 9], [35, 13]]], river: 27, forests: [[14, 16, 2], [33, 17, 1]], rocks: [[18, 2, 1]],
     spawns: sp('p_main', 'e_main', 'e_north', 'e_south', 'e_air'), pz: 21, ez: 30,
-    deposits: [[3, 14], [4, 14], [15, 5], [16, 5], [19, 12], [20, 12], [37, 12], [38, 12], [31, 15], [32, 15]],
+    deposits: [[3, 14], [4, 14], [15, 5], [16, 5], [19, 12], [20, 12]],
     structures: [P_HQ, E_HQ, { defId: 'ammo_factory', side: 'player', x: 8, y: 2 }, { defId: 'barracks', side: 'player', x: 4, y: 10 },
       { defId: 'mg_nest', side: 'player', x: 17, y: 10 }, { defId: 'cannon_tower', side: 'player', x: 19, y: 7 },
       { defId: 'ammo_factory', side: 'enemy', x: 32, y: 1 }, { defId: 'refinery', side: 'enemy', x: 37, y: 1 },
