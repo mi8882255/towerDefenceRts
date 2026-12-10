@@ -67,6 +67,11 @@ const STATIC: Record<string, Tr> = {
   'invalid attack target': { en: 'only a living enemy can be attacked', ru: 'атаковать можно только живого противника', uk: 'атакувати можна лише живого супротивника' },
   'target is not visible': { en: 'the target is not visible', ru: 'цель не видна', uk: 'ціль не видно' },
   'cannot attack this target': { en: 'these units cannot hit this target', ru: 'эти юниты не могут поразить эту цель', uk: 'ці юніти не можуть уразити цю ціль' },
+  // phase 15: artillery (bombard order, setFireTarget)
+  'no artillery': { en: 'no indirect-fire weapon here', ru: 'здесь нет орудий навесного огня', uk: 'тут немає гармат навісного вогню' },
+  'point is out of range': { en: 'the point is out of range', ru: 'точка вне досягаемости', uk: 'точка поза досяжністю' },
+  'invalid watch radius': { en: 'invalid watch zone radius', ru: 'недопустимый радиус зоны наблюдения', uk: 'неприпустимий радіус зони спостереження' },
+  'blind fire not available': { en: 'nobody sees this point — blind fire needs research', ru: 'эту точку никто не видит — стрельба вслепую требует исследования', uk: 'цю точку ніхто не бачить — стрільба наосліп потребує дослідження' },
   // ui/mock-sim.ts (offline UI mock)
   'unknown def': { en: 'unknown object', ru: 'неизвестный объект', uk: 'невідомий об’єкт' },
   'cannot sell': { en: 'cannot be sold', ru: 'нельзя продать', uk: 'не можна продати' },

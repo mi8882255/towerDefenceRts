@@ -443,6 +443,7 @@ export const OrdersRulesSchema = z.object({
   digInTime: z.number().nonnegative().default(3).describe('Seconds to dig in after reaching the spot'),
   camoStealth: Prob.default(0.85).describe('Stealth of a dug-in camouflaged unit (seen only by observers with detectionAccuracy >= this)'),
   revealTime: z.number().nonnegative().default(4).describe('Seconds a camouflaged unit stays revealed after firing'),
+  camoDetectionMul: z.number().positive().default(1).describe('Phase 15: detectionRange multiplier of hidden (camouflaged, not revealed) units and structures — camouflage costs vision'),
 });
 export type OrdersRules = z.infer<typeof OrdersRulesSchema>;
 
@@ -486,7 +487,8 @@ export const RulesSchema = z.object({
     spotterScatterMul: z.number().positive().default(1.5).describe('Scatter multiplier when the target is seen only by other own entities (spotters)'),
     blindScatterMul: z.number().positive().default(3).describe('Scatter multiplier for bombarding a point nobody sees (needs the blindFire ability)'),
     autoTarget: z.boolean().default(true).describe('Indirect weapons pick spotted targets on their own; false = only on bombard orders and what they see themselves'),
-  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true }).describe('Artillery / indirect fire (phase 15)'),
+    maxWatchRadius: z.number().positive().default(4).describe('Phase 15: max radius of a watch zone (fire only at enemies detected inside it)'),
+  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true, maxWatchRadius: 4 }).describe('Artillery / indirect fire (phase 15)'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
   production: z.object({
     enabled: z.boolean().default(false).describe('Phase 13: units take produceTime to make; each launch site (building or spawn point) makes one at a time, in order'),

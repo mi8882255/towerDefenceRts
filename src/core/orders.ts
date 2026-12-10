@@ -31,6 +31,14 @@
  *     resupply   (phase 12) sustain.beginResupply: nearest base, refill ammo + fuel (+ heal) to full
  *                (retreatReason 'order'), then back to the order; an order-less unit gets an
  *                attack-move back to its spot. No base → skipped. A move / hold cancels the trip.
+ *     bombard    (phase 15) units with an indirect weapon (others are skipped) hold where they stand and fire
+ *                their indirect weapons only at (x, y) (combat), until another order / resume. Skipped: retreating
+ *                (fuel), the point out of reach of every indirect weapon (minRange..range from where it stands); a point
+ *                no own entity sees (combat.pointSight 'blind') only for units with the blindFire ability.
+ *                Towers: setFireTarget (fireTargetCommand), same checks; null = automatic again.
+ *     watch      (15d) same units / holding, but their indirect weapons fire only at enemies detected (by any own
+ *                entity) inside the circle (x, y, 0 < radius ≤ rules.artillery.maxWatchRadius); never blind — no
+ *                vision there = silent. Checks: in the map, the centre within reach. Towers: setFireTarget.watchRadius.
  *     construct  (phase 13a, rules.construction.crews) builders ('build' ability) join an own site under construction
  *                (Entity.buildingAt, driven by construction.updateBuilder); any other order / guard / resume drops it.
  *   Retreat (sustain.ts) drops entrench / ambush, keeps move / hold (resumed after rearming) and guardOf.
@@ -46,8 +54,8 @@
 import type { Side, UnitDef } from './schema';
 import type { AmbushTrigger, Command, Entity, EntityId, GameState, SimContext, UnitOrder, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
-import { entityAbilities, effectiveStealth, entityStat, weaponStat, weaponTargets } from './stats';
-import { canEngage, canShoot, distTo, engageableTarget, entityDist } from './combat';
+import { entityAbilities, effectiveStealth, entityStat, hasAbility, weaponStat, weaponTargets } from './stats';
+import { bombardReach, canEngage, canShoot, distTo, engageableTarget, entityDist, hasIndirect, pointSight, resetSpotting } from './combat';
 import { computePath, moveAlongPath } from './movement';
 import { beginResupply } from './sustain';
 import { joinCrew } from './construction';
@@ -271,6 +279,32 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       }
       return null;
     }
+    case 'bombard': {
+      if (!inMap(ctx, o.x, o.y)) return 'point is outside the map';
+      const art = units.filter((e) => canShoot(ctx, e) && hasIndirect(ctx, e));
+      if (!art.length) return 'no artillery';
+      const movers = art.filter(movable);
+      if (!movers.length) return 'units are retreating';
+      const reach = movers.filter((e) => bombardReach(ctx, e, o.x, o.y));
+      if (!reach.length) return 'point is out of range';
+      resetSpotting(ctx);
+      const able = reach.filter((e) => pointSight(ctx, e, o.x, o.y) !== 'blind' || hasAbility(ctx, e, 'blindFire'));
+      if (!able.length) return 'blind fire not available';
+      for (const e of able) setStandingOrder(e, { type: 'bombard', x: o.x, y: o.y });
+      return null;
+    }
+    case 'watch': {
+      if (!inMap(ctx, o.x, o.y)) return 'point is outside the map';
+      if (!validWatchRadius(ctx, o.radius)) return 'invalid watch radius';
+      const art = units.filter((e) => canShoot(ctx, e) && hasIndirect(ctx, e));
+      if (!art.length) return 'no artillery';
+      const movers = art.filter(movable);
+      if (!movers.length) return 'units are retreating';
+      const able = movers.filter((e) => bombardReach(ctx, e, o.x, o.y));
+      if (!able.length) return 'point is out of range';
+      for (const e of able) setStandingOrder(e, { type: 'watch', x: o.x, y: o.y, radius: o.radius });
+      return null;
+    }
     case 'construct': {
       // Phase 13a: builders join the crew of an own site under construction (volunteers beyond crew don't speed it up).
       if (!ctx.world.rules.construction.crews.enabled) return 'crews are disabled';
@@ -301,6 +335,34 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
   return 'unknown order';
 }
 
+/**
+ * Phase 15 'setFireTarget': an own tower with an indirect weapon fires them at the point (same checks as a
+ * bombard order: in the map, within reach, seen by the side or the tower has blindFire via grantAbility);
+ * null = automatic targeting again. Returns a rejection reason or null.
+ */
+export function fireTargetCommand(ctx: SimContext, cmd: Extract<Command, { type: 'setFireTarget' }>): string | null {
+  const e = ctx.state.entities[cmd.entityId];
+  if (!e || e.side !== cmd.side || e.hp <= 0) return 'not your entity';
+  if (e.kind !== 'tower' || !hasIndirect(ctx, e)) return 'no artillery';
+  const p = cmd.point;
+  if (p === null) { delete e.fireTarget; delete e.fireWatchRadius; return null; }
+  if (!p || !inMap(ctx, p.x, p.y)) return 'point is outside the map';
+  const watch = cmd.watchRadius !== undefined && cmd.watchRadius !== null;
+  if (watch && !validWatchRadius(ctx, cmd.watchRadius)) return 'invalid watch radius';
+  if (!bombardReach(ctx, e, p.x, p.y)) return 'point is out of range';
+  resetSpotting(ctx);
+  // 15d: a watch zone never fires blind, so it needs no blindFire.
+  if (!watch && pointSight(ctx, e, p.x, p.y) === 'blind' && !hasAbility(ctx, e, 'blindFire')) return 'blind fire not available';
+  e.fireTarget = { x: p.x, y: p.y };
+  if (watch) e.fireWatchRadius = cmd.watchRadius; else delete e.fireWatchRadius;
+  return null;
+}
+
+/** 15d: a watch zone radius: finite, > 0, ≤ rules.artillery.maxWatchRadius. */
+function validWatchRadius(ctx: SimContext, r: unknown): r is number {
+  return typeof r === 'number' && Number.isFinite(r) && r > 0 && r <= ctx.world.rules.artillery.maxWatchRadius + EPS;
+}
+
 // ---------------------------------------------------------------- per tick: movement (movement.updateUnits)
 
 /**
@@ -312,7 +374,8 @@ export function updateOrderedUnit(ctx: SimContext, e: Entity, spatial?: SpatialH
   if (o.type === 'move') { updateMove(ctx, e, o, spatial); return; }
   if (o.type === 'hold') { updateHold(ctx, e, o); return; }
   if (o.type === 'attack') { updateAttack(ctx, e, o); return; }
-  if (o.type === 'bombard') { updateHold(ctx, e, { type: 'hold', x: e.x, y: e.y }); return; } // phase 15 stub: firing logic lives in combat
+  // Phase 15: bombard / watch — stand where it is (air circles), combat fires the indirect weapons at the point / zone.
+  if (o.type === 'bombard' || o.type === 'watch') { updateHold(ctx, e, { type: 'hold', x: e.x, y: e.y }); return; }
   if (o.dug) { e.state = 'entrenched'; return; }
   if (e.state === 'moving') {
     let arrived = Math.hypot(o.x - e.x, o.y - e.y) <= EPS;

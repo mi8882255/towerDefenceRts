@@ -132,6 +132,8 @@ export interface Entity {
   planned?: boolean;
   /** phase 15: towers — point its indirect weapons bombard (setFireTarget); missing = automatic */
   fireTarget?: Vec2;
+  /** phase 15: towers — with fireTarget: watch zone radius (fire only at enemies detected inside) instead of bombarding the point */
+  fireWatchRadius?: number;
   /** 13d: units speed-limited by one matchSpeed command (id from state.nextId, tick it was given); released when no slow member is left */
   speedGroup?: { id: number; tick: number };
   /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
@@ -152,6 +154,8 @@ export type UnitOrder =
   | { type: 'hold'; x: number; y: number }
   /** phase 15: keep firing indirect weapons at (x, y) */
   | { type: 'bombard'; x: number; y: number }
+  /** phase 15: hold; indirect weapons fire only at enemies detected inside the circle */
+  | { type: 'watch'; x: number; y: number; radius: number }
   /** phase 13: attack this enemy entity (path to it, fire at it first, fight others only in self-defence); then hold where it died */
   | { type: 'attack'; targetId: EntityId }
   /** group = units ordered together spring together; sprung = fire freely (stays dug in) */
@@ -249,7 +253,7 @@ export type Command =
   /** phase 13: cancel a unit in production (index in SideState.production), full refund */
   | { type: 'cancelProduction'; side: Side; index: number }
   /** phase 15: a tower with an indirect weapon fires at point (x, y); null = back to automatic targeting */
-  | { type: 'setFireTarget'; side: Side; entityId: EntityId; point: Vec2 | null }
+  | { type: 'setFireTarget'; side: Side; entityId: EntityId; point: Vec2 | null; watchRadius?: number }
   /** rules.squads: set (point) or clear (null) the side's rally point */
   | { type: 'setRally'; side: Side; point: Vec2 | null }
   /** rules.squads: every unit holding at the rally point attacks */
@@ -274,6 +278,8 @@ export type Command =
       | { type: 'attack'; targetId: EntityId }
       /** phase 15: indirect weapons fire at point (x, y) until ordered otherwise (blind fire needs the blindFire ability); other units ignore */
       | { type: 'bombard'; x: number; y: number }
+      /** phase 15: indirect weapons fire only at enemies detected inside the circle (x, y, radius ≤ rules.artillery.maxWatchRadius); spotting never reveals a camouflaged spotter */
+      | { type: 'watch'; x: number; y: number; radius: number }
       /** phase 13: builders join the crew of an own construction site */
       | { type: 'construct'; siteId: EntityId }
       | { type: 'resume' } };

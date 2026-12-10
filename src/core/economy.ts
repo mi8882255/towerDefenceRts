@@ -13,7 +13,7 @@ import { canPlace, occupy, release } from './grid';
 import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
-import { applyOrderCommand, assignGuard, guardRequestError, holdHere } from './orders';
+import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere } from './orders';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -414,6 +414,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
       resetHolders(ctx, cmd.side, true);
       return null;
     }
+    case 'setFireTarget': return fireTargetCommand(ctx, cmd); // phase 15 (orders.ts)
     case 'setProduction': {
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side) return 'not your entity';

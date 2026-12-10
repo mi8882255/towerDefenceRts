@@ -7,9 +7,9 @@
  * is applied per victim at impact.
  */
 import type { Layer, Side } from './schema';
-import type { DefIndex, Entity, Projectile, SimContext, WeaponState } from './types';
+import type { DefIndex, Entity, GameState, Projectile, SimContext, Vec2, WeaponState } from './types';
 import type { SpatialHash } from './spatial';
-import { getDef, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
+import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
@@ -19,6 +19,8 @@ const MISS_MIN = 0.5;
 const MISS_MAX = 1.5;
 const HIT_MIN = 0.05;
 const HIT_MAX = 0.98;
+/** Phase 15: an indirect shell whose ammo has no splash hits the nearest entity within this distance of where it lands. */
+const SHELL_DIRECT = 0.5;
 
 /** Pure cache derived from defs (never affects outcomes, so it may live outside GameState). */
 const halfDiagCache = new WeakMap<DefIndex, number>();
@@ -92,16 +94,28 @@ export function canShoot(ctx: SimContext, e: Entity): boolean {
 
 interface WeaponCtx {
   range: number; minRange: number; layers: Layer[]; detRange: number; detAcc: number;
+  /** phase 15: indirect weapon; auto = may pick targets spotted by other own entities (rules.artillery.autoTarget) */
+  indirect: boolean; auto: boolean;
+  /** 15d: watch zone — only enemies detected inside it */
+  zone: { x: number; y: number; r: number } | null;
 }
 
 function weaponCtx(ctx: SimContext, e: Entity, weaponId: string): WeaponCtx {
+  const indirect = ctx.defs.weapons.get(weaponId)?.indirect === true;
   return {
     range: weaponStat(ctx, e, weaponId, 'range'),
     minRange: ctx.defs.weapons.get(weaponId)?.minRange ?? 0,
     layers: weaponTargets(ctx, e, weaponId),
     detRange: entityStat(ctx, e, 'detectionRange'),
     detAcc: entityStat(ctx, e, 'detectionAccuracy'),
+    indirect, auto: indirect && ctx.world.rules.artillery.autoTarget,
+    zone: indirect ? watchZone(e) : null,
   };
+}
+
+/** e itself sees t (its own detection; 13c camouflaged structures are hidden like camouflaged units). */
+function selfSees(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boolean {
+  return entityDist(e, t) <= w.detRange && !(effectiveStealth(ctx, t) > w.detAcc);
 }
 
 function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boolean {
@@ -109,9 +123,130 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
   if (!w.layers.includes(t.layer)) return false;
   const d = entityDist(e, t);
   if (d > w.range || d < w.minRange) return false;
-  // Phase 13c: camouflaged structures are hidden like camouflaged units (effectiveStealth).
-  const seen = d <= w.detRange && !(effectiveStealth(ctx, t) > w.detAcc);
-  return seen || guardSees(ctx, e, t); // phase 9b: guards also shoot what their structure sees
+  // 15d: a watch zone — any enemy detected by an own entity inside it, nothing else.
+  if (w.zone) return distTo(w.zone.x, w.zone.y, t) <= w.zone.r && (selfSees(ctx, e, t, w) || spotted(ctx, e.side, t));
+  if (selfSees(ctx, e, t, w) || guardSees(ctx, e, t)) return true; // phase 9b: guards also shoot what their structure sees
+  // Phase 15: indirect fire at what any own entity detects (spotters) — on its own only with autoTarget,
+  // an attack order's target always.
+  if (!w.indirect || !(w.auto || (e.order?.type === 'attack' && e.order.targetId === t.id))) return false;
+  return spotted(ctx, e.side, t);
+}
+
+// ---------------------------------------------------------------- phase 15: spotters, indirect fire
+
+interface Observer { e: Entity; detRange: number; detAcc: number }
+interface SpotMemo { tick: number; observers: Map<Side, Observer[]>; seen: Map<string, boolean> }
+/**
+ * Pure memo of spotted() / pointSight() (never affects outcomes): reset at the start of each pass whose
+ * positions stay fixed during it (movement, combat — resetSpotting) and before a command is checked.
+ */
+const spotMemos = new WeakMap<GameState, SpotMemo>();
+
+function spotMemo(ctx: SimContext, fresh = false): SpotMemo {
+  let m = spotMemos.get(ctx.state);
+  if (fresh || !m || m.tick !== ctx.state.tick) {
+    m = { tick: ctx.state.tick, observers: new Map(), seen: new Map() };
+    spotMemos.set(ctx.state, m);
+  }
+  return m;
+}
+
+/** Phase 15: drop the spotter memo (start of a movement / combat pass, a command check). */
+export function resetSpotting(ctx: SimContext): void {
+  spotMemo(ctx, true);
+}
+
+/** Own completed living entities of `side` with their detection stats. */
+function observers(ctx: SimContext, m: SpotMemo, side: Side): Observer[] {
+  let list = m.observers.get(side);
+  if (list) return list;
+  list = [];
+  for (const o of Object.values(ctx.state.entities)) {
+    if (o.side !== side || o.hp <= 0 || o.buildRemaining > 0) continue;
+    list.push({ e: o, detRange: entityStat(ctx, o, 'detectionRange'), detAcc: entityStat(ctx, o, 'detectionAccuracy') });
+  }
+  m.observers.set(side, list);
+  return list;
+}
+
+/**
+ * Phase 15: some own completed entity of `side` detects t (within its detectionRange, detectionAccuracy ≥
+ * t's effective stealth) — the combat notion of "seen", fog-independent (spotters for indirect fire).
+ */
+export function spotted(ctx: SimContext, side: Side, t: Entity): boolean {
+  const m = spotMemo(ctx);
+  const key = `${side}|${t.id}`;
+  const hit = m.seen.get(key);
+  if (hit !== undefined) return hit;
+  const stealth = effectiveStealth(ctx, t);
+  const seen = observers(ctx, m, side).some((o) => stealth <= o.detAcc && entityDist(o.e, t) <= o.detRange);
+  m.seen.set(key, seen);
+  return seen;
+}
+
+/**
+ * Phase 15: who of `e`'s side sees the point: 'own' = e itself (within its detectionRange), 'spotter' = another
+ * own completed entity, 'blind' = nobody (bombarding it needs the blindFire ability).
+ */
+export function pointSight(ctx: SimContext, e: Entity, x: number, y: number): 'own' | 'spotter' | 'blind' {
+  if (e.buildRemaining <= 0 && distTo(x, y, e) <= entityStat(ctx, e, 'detectionRange')) return 'own';
+  return observers(ctx, spotMemo(ctx), e.side).some((o) => distTo(x, y, o.e) <= o.detRange) ? 'spotter' : 'blind';
+}
+
+/** Phase 15: e has an indirect-fire weapon (incl. ones added by upgrades). */
+export function hasIndirect(ctx: SimContext, e: Entity): boolean {
+  return e.weapons.some((ws) => ctx.defs.weapons.get(ws.weaponId)?.indirect === true);
+}
+
+/** Phase 15: some indirect weapon of e reaches the point (minRange ≤ distance ≤ range). */
+export function bombardReach(ctx: SimContext, e: Entity, x: number, y: number): boolean {
+  const d = distTo(x, y, e);
+  return e.weapons.some((ws) => {
+    const w = ctx.defs.weapons.get(ws.weaponId);
+    return w?.indirect === true && d >= w.minRange && d <= weaponStat(ctx, e, ws.weaponId, 'range');
+  });
+}
+
+/** Phase 15: the point e's indirect weapons are ordered to fire at (unit bombard order / tower fireTarget), or null. */
+function fireAim(e: Entity): Vec2 | null {
+  if (e.kind === 'unit') return e.order?.type === 'bombard' ? e.order : null;
+  return e.fireTarget && e.fireWatchRadius === undefined ? e.fireTarget : null;
+}
+
+/** 15d: the zone e's indirect weapons watch (unit watch order / tower fireTarget + fireWatchRadius), or null. */
+function watchZone(e: Entity): { x: number; y: number; r: number } | null {
+  if (e.kind === 'unit') return e.order?.type === 'watch' ? { x: e.order.x, y: e.order.y, r: e.order.radius } : null;
+  return e.fireTarget && e.fireWatchRadius !== undefined ? { x: e.fireTarget.x, y: e.fireTarget.y, r: e.fireWatchRadius } : null;
+}
+
+/** Largest splash radius of the ammo types weapon `weaponId` of e can fire. */
+function weaponSplash(ctx: SimContext, e: Entity, weaponId: string): number {
+  let r = 0;
+  for (const a of weaponAmmoTypes(ctx, e, weaponId)) r = Math.max(r, ctx.defs.ammoTypes.get(a)?.splashRadius ?? 0);
+  return r;
+}
+
+/**
+ * Phase 15 autoTarget of an indirect weapon: the valid target with the most enemies (spotted by the side, same
+ * layer, itself included) within the weapon's splash radius of it; ties → lowest id.
+ */
+function clusterTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: WeaponState, w: WeaponCtx): Entity | null {
+  const R = weaponSplash(ctx, e, ws.weaponId);
+  const margin = structMargin(ctx.defs);
+  let best: Entity | null = null;
+  let bn = -1;
+  for (const t of spatial.queryRadius(e.x, e.y, w.range + margin * (e.kind === 'building' ? 2 : 1))) {
+    if (!validTarget(ctx, e, t, w)) continue;
+    let n = 1;
+    if (R > 0) {
+      for (const v of spatial.queryRadius(t.x, t.y, R + margin)) {
+        if (v === t || v.side === e.side || v.layer !== t.layer || !isAlive(ctx, v)) continue;
+        if (distTo(t.x, t.y, v) <= R && spotted(ctx, e.side, v)) n++;
+      }
+    }
+    if (n > bn) { best = t; bn = n; } // ascending id: a tie keeps the lower id
+  }
+  return best;
 }
 
 /**
@@ -125,6 +260,7 @@ export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, 
     const focus = ctx.state.entities[e.order.targetId];
     if (focus && validTarget(ctx, e, focus, w)) return focus;
   }
+  if (w.indirect) return clusterTarget(ctx, spatial, e, ws, w);
   if (ws.targetId !== null) {
     const cur = ctx.state.entities[ws.targetId];
     if (cur && validTarget(ctx, e, cur, w)) return cur;
@@ -146,17 +282,20 @@ export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, 
   return best;
 }
 
-/** Ammo type to fire at t (max vsArmor[target armor], ties: list order), or null if dry. Infinite ammo: every type is at hand. */
-function pickAmmo(ctx: SimContext, e: Entity, weaponId: string, t: Entity): string | null {
+/**
+ * Ammo type to fire at t (max vsArmor[target armor], ties: list order), or null if dry. Infinite ammo: every type is at hand.
+ * t null (phase 15, fire at a point): the first type at hand.
+ */
+function pickAmmo(ctx: SimContext, e: Entity, weaponId: string, t: Entity | null): string | null {
   const types = weaponAmmoTypes(ctx, e, weaponId);
   const infinite = hasInfiniteAmmo(ctx, e);
   const per = ctx.defs.weapons.get(weaponId)?.ammoPerShot ?? 1;
-  const armor = getDef(ctx, t).armorClass;
+  const armor = t ? getDef(ctx, t).armorClass : '';
   let best: string | null = null;
   let bm = -Infinity;
   for (const id of types) {
     if (!infinite && (e.ammo[id] ?? 0) < per) continue;
-    const m = ctx.defs.ammoTypes.get(id)?.vsArmor[armor] ?? 1;
+    const m = t ? ctx.defs.ammoTypes.get(id)?.vsArmor[armor] ?? 1 : 0;
     if (m > bm) { bm = m; best = id; }
   }
   return best;
@@ -196,6 +335,7 @@ interface Deferred { hits: Projectile[]; fired: Entity[] }
 export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
   const dt = ctx.dt;
   updateAmbushes(ctx, spatial); // phase 9: reveal timers, ambush triggers (orders.ts)
+  resetSpotting(ctx); // phase 15: spotters as of the start of the pass
   const later: Deferred = { hits: [], fired: [] };
   for (const e of Object.values(ctx.state.entities)) {
     if (!isAlive(ctx, e)) continue;
@@ -204,16 +344,21 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
     if (!canShoot(ctx, e)) continue;
     if (holdsFire(e)) { for (const ws of e.weapons) ws.targetId = null; continue; }
     const turnRate = entityStat(ctx, e, 'turnRate');
+    const aim = fireAim(e);
     for (let i = 0; i < e.weapons.length; i++) {
       const ws = e.weapons[i];
-      const t = acquireTarget(ctx, spatial, e, ws);
+      const wdef = ctx.defs.weapons.get(ws.weaponId)!;
+      // Phase 15: indirect weapons ordered to bombard a point fire only there (when in reach and allowed).
+      const point = wdef.indirect && aim ? aim : null;
+      const t = point ? null : acquireTarget(ctx, spatial, e, ws);
       ws.targetId = t ? t.id : null;
-      if (!t) continue;
-      const diff = angleDiff(ws.angle, bearing(e, t));
+      if (point && !canBombard(ctx, e, ws.weaponId, point)) continue;
+      const at = t ?? point;
+      if (!at) continue;
+      const diff = angleDiff(ws.angle, bearing(e, at));
       const step = turnRate * dt;
       ws.angle = normAngle(Math.abs(diff) <= step ? ws.angle + diff : ws.angle + Math.sign(diff) * step);
-      const wdef = ctx.defs.weapons.get(ws.weaponId)!;
-      if (Math.abs(angleDiff(ws.angle, bearing(e, t))) > wdef.fireArc || ws.cooldown > 0) continue;
+      if (Math.abs(angleDiff(ws.angle, bearing(e, at))) > wdef.fireArc || ws.cooldown > 0) continue;
 
       const ammoId = pickAmmo(ctx, e, ws.weaponId, t);
       if (ammoId === null) {
@@ -226,7 +371,8 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
         if (!e.outOfAmmoReported.length) delete e.outOfAmmoReported;
       }
       if (!fuelForShot(ctx, e)) continue; // phase 9a: fuelPerShot
-      fire(ctx, e, ws, t, ammoId, later);
+      if (wdef.indirect) fireIndirect(ctx, e, ws, t, point!, ammoId, later);
+      else fire(ctx, e, ws, t!, ammoId, later);
     }
   }
   for (const e of later.fired) onFired(ctx, e);
@@ -269,14 +415,8 @@ function burnShotFuel(ctx: SimContext, e: Entity): void {
 }
 
 function fire(ctx: SimContext, e: Entity, ws: WeaponState, t: Entity, ammoId: string, later: Deferred): void {
-  const wdef = ctx.defs.weapons.get(ws.weaponId)!;
   const ammo = ctx.defs.ammoTypes.get(ammoId)!;
-  if (!hasInfiniteAmmo(ctx, e)) {
-    e.ammo[ammoId] = (e.ammo[ammoId] ?? 0) - wdef.ammoPerShot;
-  }
-  ws.cooldown = weaponStat(ctx, e, ws.weaponId, 'reloadTime');
-  burnShotFuel(ctx, e);
-  later.fired.push(e);
+  spendShot(ctx, e, ws, ammoId, later);
 
   const accuracy = weaponStat(ctx, e, ws.weaponId, 'accuracy');
   const detAcc = entityStat(ctx, e, 'detectionAccuracy');
@@ -299,6 +439,62 @@ function fire(ctx: SimContext, e: Entity, ws: WeaponState, t: Entity, ammoId: st
     hit, targetId: t.id, damage, layer: t.layer,
   };
   if (proj.speed <= 0) later.hits.push(proj); // hitscan: lands at the end of the pass (simultaneous fire)
+  else ctx.state.projectiles.push(proj);
+}
+
+/**
+ * Phase 15: e's indirect weapon may fire at the bombard point now: within [minRange, range], and the point is
+ * seen by the side (own detection / spotters) or e has the blindFire ability.
+ */
+function canBombard(ctx: SimContext, e: Entity, weaponId: string, p: Vec2): boolean {
+  const d = distTo(p.x, p.y, e);
+  const w = ctx.defs.weapons.get(weaponId)!;
+  if (d < w.minRange || d > weaponStat(ctx, e, weaponId, 'range')) return false;
+  return pointSight(ctx, e, p.x, p.y) !== 'blind' || hasAbility(ctx, e, 'blindFire');
+}
+
+/** Consumes ammo / sets reload / burns fuel for one shot (shared by direct and indirect fire). */
+function spendShot(ctx: SimContext, e: Entity, ws: WeaponState, ammoId: string, later: Deferred): void {
+  const wdef = ctx.defs.weapons.get(ws.weaponId)!;
+  if (!hasInfiniteAmmo(ctx, e)) {
+    e.ammo[ammoId] = (e.ammo[ammoId] ?? 0) - wdef.ammoPerShot;
+  }
+  ws.cooldown = weaponStat(ctx, e, ws.weaponId, 'reloadTime');
+  burnShotFuel(ctx, e);
+  later.fired.push(e);
+}
+
+/**
+ * Phase 15 indirect fire: no hit roll — the shell lands uniformly within scatter × mul of the aim point
+ * (target's position at fire time, or the bombard point), mul = rules.artillery own / spotter / blind,
+ * and does its damage there (impact: splash, friendlyFire). A moving target can leave the spot meanwhile.
+ */
+function fireIndirect(ctx: SimContext, e: Entity, ws: WeaponState, t: Entity | null, point: Vec2 | null, ammoId: string, later: Deferred): void {
+  spendShot(ctx, e, ws, ammoId, later);
+  const art = ctx.world.rules.artillery;
+  const aim = t ?? point!;
+  let mul: number;
+  if (t) {
+    mul = selfSees(ctx, e, t, weaponCtx(ctx, e, ws.weaponId)) ? art.ownSightScatterMul : art.spotterScatterMul;
+  } else {
+    const s = pointSight(ctx, e, aim.x, aim.y);
+    mul = s === 'own' ? art.ownSightScatterMul : s === 'spotter' ? art.spotterScatterMul : art.blindScatterMul;
+  }
+  const R = weaponStat(ctx, e, ws.weaponId, 'scatter') * mul;
+  const a = ctx.rng() * Math.PI * 2;
+  const r = R * Math.sqrt(ctx.rng()); // uniform over the disc
+  const tx = aim.x + Math.cos(a) * r, ty = aim.y + Math.sin(a) * r;
+  const ammo = ctx.defs.ammoTypes.get(ammoId)!;
+  const damage = ammo.damage * weaponStat(ctx, e, ws.weaponId, 'damageMul');
+  ctx.events.push({ type: 'shot', sourceId: e.id, weaponId: ws.weaponId, x: e.x, y: e.y, tx, ty, hit: true, ammoTypeId: ammoId });
+  const targets = weaponTargets(ctx, e, ws.weaponId);
+  const proj: Projectile = {
+    id: ctx.state.nextId++, side: e.side, ammoTypeId: ammoId, weaponId: ws.weaponId, sourceId: e.id,
+    x: e.x, y: e.y, tx, ty, speed: weaponStat(ctx, e, ws.weaponId, 'projectileSpeed'),
+    hit: false, targetId: t ? t.id : null, damage,
+    layer: t ? t.layer : targets.includes('ground') ? 'ground' : targets[0],
+  };
+  if (proj.speed <= 0) later.hits.push(proj);
   else ctx.state.projectiles.push(proj);
 }
 
@@ -337,10 +533,24 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile, dying: Dyi
   if (p.hit && target && isAlive(ctx, target)) {
     applyDamage(ctx, target, p.damage * vs(target), p.side, p.sourceId, dying);
   }
+  // Phase 15: friendlyFire — the splash (and an indirect shell's direct hit) also hurts own entities.
+  const wdef = ctx.defs.weapons.get(p.weaponId);
+  const ff = wdef?.friendlyFire === true;
   const R = ammo.splashRadius;
-  if (R <= 0) return;
+  if (R <= 0) {
+    if (!wdef?.indirect) return;
+    // Phase 15: a shell without splash hits the nearest entity within SHELL_DIRECT of where it lands (ties: lowest id).
+    let best: Entity | null = null, bd = Infinity;
+    for (const v of spatial.queryRadius(p.tx, p.ty, SHELL_DIRECT + structMargin(ctx.defs))) {
+      if ((!ff && v.side === p.side) || v.layer !== layer || !isAlive(ctx, v)) continue;
+      const d = distTo(p.tx, p.ty, v);
+      if (d <= SHELL_DIRECT && d < bd) { best = v; bd = d; }
+    }
+    if (best) applyDamage(ctx, best, p.damage * vs(best), p.side, p.sourceId, dying);
+    return;
+  }
   for (const v of spatial.queryRadius(p.tx, p.ty, R + structMargin(ctx.defs))) {
-    if (v.side === p.side || v.layer !== layer || !isAlive(ctx, v)) continue;
+    if ((!ff && v.side === p.side) || v.layer !== layer || !isAlive(ctx, v)) continue;
     if (p.hit && v === target) continue;
     const d = distTo(p.tx, p.ty, v);
     if (d >= R) continue;

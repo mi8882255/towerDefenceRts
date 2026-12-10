@@ -16,7 +16,7 @@ import { findPath } from './pathfinding';
 import { isRoad } from './grid';
 import { type PathMode, moveCostAt, pathMode, scalesWithTerrain } from './terrain';
 import { camoHidden, entityStat } from './stats';
-import { acquireTarget, canShoot, engageableTarget, weaponHasAmmo } from './combat';
+import { acquireTarget, canShoot, engageableTarget, resetSpotting, weaponHasAmmo } from './combat';
 import { updateGuard, updateOrderedUnit, updateSpeedGroups } from './orders';
 import { updateBuilder } from './construction';
 
@@ -227,6 +227,7 @@ function entrenchRelease(ctx: SimContext, spatial: SpatialHash, e: Entity, relea
 export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
   const moved: [Entity, number, number][] = [];
   updateSpeedGroups(ctx); // phase 13d: matchSpeed released when the group's slow units are gone
+  resetSpotting(ctx); // phase 15: spotters as of the start of the pass (positions apply after it)
   for (const e of Object.values(ctx.state.entities)) {
     if (e.kind !== 'unit') continue;
     const x = e.x, y = e.y;

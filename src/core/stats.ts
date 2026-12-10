@@ -13,7 +13,7 @@ import type { DefIndex, Entity, GameState, Grid, SimContext } from './types';
 export type CombatantDef = TowerDef | UnitDef | BuildingDef;
 
 const PROB_STATS: ReadonlySet<StatName> = new Set<StatName>(['accuracy', 'detectionAccuracy', 'evasion', 'stealth']);
-const WEAPON_STATS: ReadonlySet<StatName> = new Set<StatName>(['range', 'reloadTime', 'accuracy', 'damageMul', 'projectileSpeed']);
+const WEAPON_STATS: ReadonlySet<StatName> = new Set<StatName>(['range', 'reloadTime', 'accuracy', 'damageMul', 'projectileSpeed', 'scatter']);
 const MIN_RELOAD = 0.01;
 
 interface Mods {
@@ -102,7 +102,22 @@ function baseEntityStat(def: CombatantDef, stat: StatName): number {
 
 /** Effective entity-level stat (weapon stats return 0 base; use weaponStat for those). */
 export function entityStat(ctx: SimContext, e: Entity, stat: StatName): number {
-  return finish(modsFor(ctx, e), stat, baseEntityStat(getDef(ctx, e), stat));
+  const v = finish(modsFor(ctx, e), stat, baseEntityStat(getDef(ctx, e), stat));
+  // 15d: camouflage costs vision — a hidden unit / structure sees camoDetectionMul × as far.
+  if (stat === 'detectionRange' && ctx.world.rules.orders.camoDetectionMul !== 1 && camoActive(ctx, e)) {
+    return v * ctx.world.rules.orders.camoDetectionMul;
+  }
+  return v;
+}
+
+/**
+ * 15d: e is hidden by its own camouflage right now: a dug-in ambush unit with the camouflage ability, not revealed;
+ * a camouflaged structure, not revealed (a plan is not counted — it sees nothing anyway).
+ */
+export function camoActive(ctx: SimContext, e: Entity): boolean {
+  if (e.kind !== 'unit') return !e.planned && camoHidden(ctx, e);
+  const o = e.order;
+  return o?.type === 'ambush' && o.dug && !((e.revealed ?? 0) > 0) && entityAbilities(ctx, e).includes('camouflage');
 }
 
 /** Effective weapon stat; non-weapon stats fall through to entityStat. */
@@ -147,6 +162,15 @@ export function entityAbilities(ctx: SimContext, e: Entity): UnitAbility[] {
   const out = [...base];
   for (const a of m.abilities) if (!out.includes(a)) out.push(a);
   return out;
+}
+
+/**
+ * Phase 15: e may use `ability`. Units: entityAbilities. Towers / buildings have no def abilities, but a
+ * matching upgrade's grantAbility applies to them too (e.g. blindFire researched for 'any' / 'tower').
+ */
+export function hasAbility(ctx: SimContext, e: Entity, ability: UnitAbility): boolean {
+  if (e.kind === 'unit') return entityAbilities(ctx, e).includes(ability);
+  return modsFor(ctx, e).abilities.includes(ability);
 }
 
 /**
