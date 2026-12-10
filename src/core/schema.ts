@@ -462,6 +462,7 @@ export const RulesSchema = z.object({
   orders: OrdersRulesSchema.default(OrdersRulesSchema.parse({})).describe('Unit orders: speed limit, entrench, ambush'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
   // ---- phase 10
+  offRoad: z.boolean().default(true).describe("Phase 12: land units may leave roads (terrain moveCost). Off = classic tower-defense pathing: units with movement 'road' stay on road tiles"),
   infiniteAmmo: z.boolean().default(false).describe('Simple mode: every weapon never runs dry (ammo logistics and the fuel rule are ignored)'),
   roles: z.object({
     player: RoleSchema.default('full'),
