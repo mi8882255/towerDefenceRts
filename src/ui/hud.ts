@@ -18,8 +18,9 @@ import { QUEUE_MAX } from '../core/economy';
 import { needsLab, queueItems, repairStatus } from './orders';
 import {
   check, groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
-  structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
+  productionList, refreshProduction, structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
 } from './hud-orders';
+import { productionEntries } from './site';
 
 export interface HudCallbacks {
   getBuild(): string | null;
@@ -234,7 +235,7 @@ export class Hud {
 
   private fillHelpLine(): void {
     this.helpEl.textContent = this.helpEl.title = this.side
-      ? t('hud.keys', { pause: this.opts.net ? '' : t('hud.keysPause') }) + t('hud.keys12')
+      ? t('hud.keys', { pause: this.opts.net ? '' : t('hud.keysPause') }) + t('hud.keys12') + t('hud.keys13')
       : t('hud.keysSpectator');
   }
 
@@ -353,6 +354,7 @@ export class Hud {
       this.renderQueue(me, side);
     }
     this.renderSelection(selection);
+    refreshProduction(this.selInfo, this.sim, side);
     if (side) this.checkRepairs(side);
     this.renderOutcome();
   }
@@ -370,6 +372,11 @@ export class Hud {
     if (ev.shiftKey) this.cb.issue({ type: 'queue', side, cmd });
     else if (poor) this.toast(t('queue.poor'), 'warn');
     else this.cb.issue(cmd);
+  }
+
+  /** "120$" or, with rules.production and a produce time, "120$ · 12s" */
+  private costLabel(u: UnitDef): string {
+    return this.sim.world.rules.production.enabled && u.produceTime > 0 ? `${u.cost}$ · ${u.produceTime}${t('unit.s')}` : `${u.cost}$`;
   }
 
   private holdBox(): HTMLElement {
@@ -495,7 +502,7 @@ export class Hud {
         h('span', { class: 'swatch round', style: `background:${u.color}` }),
         h('span', { class: 'grow', text: (unlocked ? '' : '🔒 ') + name, title: [name, req ? t('hud.launchFrom', { name: reqName }) : '', why].filter(Boolean).join('\n') }),
         this.helpBtn(u.id),
-        btn(`${u.cost}$`, send, { disabled, class: `small${poor ? ' poor' : ''}`, title: [why || (req ? t('hud.launchFrom', { name: reqName }) : ''), t('queue.shiftTip')].filter(Boolean).join('\n') }),
+        btn(this.costLabel(u), send, { disabled, class: `small${poor ? ' poor' : ''}`, title: [why || (req ? t('hud.launchFrom', { name: reqName }) : ''), t('queue.shiftTip')].filter(Boolean).join('\n') }),
       ));
     }
     if (squads) {
@@ -649,7 +656,7 @@ export class Hud {
       children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.state') }), h('span', { class: cls, text: st + where })));
     }
     if (e.kind === 'unit') children.push(...unitOrderInfo(this.sim, e));
-    else children.push(...structureInfo(this.sim, e));
+    else { children.push(...structureInfo(this.sim, e)); children.push(...productionList(this.ordersUi, e)); }
 
     children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: 'HP' }), bar(e.hp / maxHp, e.hp / maxHp > 0.3 ? '#5fd35f' : '#e5533d', 'grow'), h('span', { class: 'num', text: `${Math.ceil(e.hp)}/${maxHp}` })));
 
@@ -743,7 +750,7 @@ export class Hud {
           const unlocked = isDefUnlocked(defs, me, u);
           const poor = me.money < u.cost;
           const hold = this.holdAtExit ? { hold: true } : {};
-          row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${u.cost}$`, (ev) => this.sendCmd(e.side, { type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id, ...hold }, ev, poor), {
+          row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${this.costLabel(u)}`, (ev) => this.sendCmd(e.side, { type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id, ...hold }, ev, poor), {
             class: `small${poor ? ' poor' : ''}`, disabled: !unlocked, title: unlocked ? t('queue.shiftTip') : t('hud.lockedTip'),
           }));
         }
@@ -806,12 +813,24 @@ export class Hud {
   /** Strip of the side's queued commands: first one waits for money; click removes an item. */
   private renderQueue(me: SideState, side: Side): void {
     const items = queueItems(this.sim.defs, me.queue);
+    const prod = productionEntries(this.sim.state, this.sim.defs, side);
     const waiting = items.length > 0 && me.money < items[0].cost;
-    const key = `${items.map((i) => `${i.kind}${i.name}${i.cost}`).join(',')}|${waiting ? Math.ceil(items[0].cost - me.money) : ''}`;
+    const key = `${items.map((i) => `${i.kind}${i.name}${i.cost}`).join(',')}|${waiting ? Math.ceil(items[0].cost - me.money) : ''}|${prod.map((p) => `${p.item.unitId}${p.active ? Math.floor(p.progress * 10) : 'w'}`).join(',')}`;
     if (key === this.keys.queue) return;
     this.keys.queue = key;
-    this.queueEl.classList.toggle('hidden', items.length === 0);
-    if (!items.length) { this.queueEl.replaceChildren(); return; }
+    this.queueEl.classList.toggle('hidden', items.length === 0 && prod.length === 0);
+    if (!items.length && !prod.length) { this.queueEl.replaceChildren(); return; }
+    // 13e: units being made (already paid, counting down) — blue chips with a progress bar; the queue waits for money — orange
+    const prodChips = prod.map((p) => {
+      const name = p.unit ? locName(p.unit) : p.item.unitId;
+      const b = btn('', () => this.cb.issue({ type: 'cancelProduction', side, index: p.index }), {
+        class: `queue-item producing${p.active ? '' : ' inline'}`,
+        title: `${t('prod.makingTag')}: ${name} · ${p.active ? t('prod.making') : t('prod.inLine')}\n${t('prod.chipTip')}`,
+      });
+      b.append(h('span', { class: 'swatch', style: `background:${p.unit?.color ?? '#999'}` }), h('span', { text: name }),
+        bar(p.progress, p.active ? '#6fd0ff' : '#4a5566', 'mini'), h('span', { class: 'muted', text: '×' }));
+      return b;
+    });
     const chips = items.map((it) => {
       const first = it.index === 0;
       const b = btn('', () => this.cb.issue({ type: 'unqueue', side, index: it.index }), {
@@ -822,7 +841,8 @@ export class Hud {
       return b;
     });
     this.queueEl.replaceChildren(
-      h('span', { class: 'muted small-text', text: t('queue.title', { n: items.length, max: QUEUE_MAX }) }),
+      ...(prod.length ? [h('span', { class: 'muted small-text', text: t('prod.strip', { n: prod.length }) }), ...prodChips] : []),
+      ...(items.length ? [h('span', { class: 'muted small-text', text: t('queue.title', { n: items.length, max: QUEUE_MAX }) })] : []),
       ...chips,
       ...(waiting ? [h('span', { class: 'tag warn', text: t('queue.waiting', { need: Math.ceil(items[0].cost - me.money) }) })] : []),
     );

@@ -103,7 +103,7 @@ export function abilityGrants(defs: DefIndex, defId: string, ability: UnitAbilit
   return out;
 }
 
-/** Where the unit would dig in for an order at (x, y): clamped to entrenchRadius from it (as the core does). */
+/** Where the unit would dig in for an order at (x, y): clamped to entrenchRadius from it. Obsolete since 13d (units travel to the point); kept for old callers. */
 export function clampedSpot(e: { x: number; y: number }, x: number, y: number, radius: number): { x: number; y: number } {
   const dx = x - e.x, dy = y - e.y;
   const d = Math.hypot(dx, dy);
@@ -248,7 +248,10 @@ export type OrderPick =
   | { type: 'guard' }
   /** phase 12: click a point — move there / attack-move there */
   | { type: 'move' }
-  | { type: 'attackMove' };
+  | { type: 'attackMove' }
+  /** phase 13: click a visible enemy — attack it / click an own unfinished site — builders join its crew */
+  | { type: 'attack' }
+  | { type: 'construct' };
 
 /** Ambush trigger being edited in the panel (kept across panel rebuilds). */
 export interface AmbushDraft {
@@ -271,6 +274,25 @@ export function draftTrigger(d: AmbushDraft): AmbushTrigger {
 export function moveCommand(side: Side, ids: readonly EntityId[], x: number, y: number, attack: boolean, mapW: number, mapH: number): Command {
   const cx = Math.min(mapW - 0.01, Math.max(0, x)), cy = Math.min(mapH - 0.01, Math.max(0, y));
   return { type: 'orderUnits', side, ids: [...ids], order: { type: 'move', x: cx, y: cy, attack } };
+}
+
+/**
+ * Commands for a move order of `ids`. Units still in one matchSpeed group (13d: speedGroup) get matchSpeed
+ * again in the same tick right before the move, otherwise the move would release their speed limit and the
+ * group would string out (the AI does the same).
+ */
+export function moveCommands(state: GameState, side: Side, ids: readonly EntityId[], x: number, y: number, attack: boolean, mapW: number, mapH: number): Command[] {
+  const groups = new Map<number, EntityId[]>();
+  for (const id of ids) {
+    const g = state.entities[id]?.speedGroup;
+    if (!g || state.entities[id].speedLimit === undefined) continue;
+    let l = groups.get(g.id);
+    if (!l) groups.set(g.id, l = []);
+    l.push(id);
+  }
+  const out: Command[] = [...groups.values()].map((l) => ({ type: 'orderUnits', side, ids: l, order: { type: 'matchSpeed' } }) as Command);
+  out.push(moveCommand(side, ids, x, y, attack, mapW, mapH));
+  return out;
 }
 
 /** The world has labs and the side has no completed one: global research is not possible (core: 'requires a lab'). */

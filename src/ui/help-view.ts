@@ -82,6 +82,7 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
     if (u.evasion > 0) rows.push([t('help.evasion'), pct(u.evasion)]);
     if (u.stealth > 0) rows.push([t('help.stealth'), pct(u.stealth)]);
     if (u.cargo > 0) rows.push([t('help.cargo'), num(u.cargo)]);
+    if (u.produceTime > 0) rows.push([t('help.produceTime'), `${num(u.produceTime)} ${t('unit.s')}`]);
     if (u.fuel) rows.push([t('help.fuel'), t('help.fuelVal', { cap: num(u.fuel.capacity), use: num(u.fuel.use) }) + (u.fuel.ammoName ? ` (${u.fuel.ammoName})` : '')]);
     if (u.fuelPerShot) rows.push([t('help.fuelPerShot'), num(u.fuelPerShot)]);
     if (u.abilities.length) {
@@ -104,7 +105,9 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
   const s = card.structure;
   if (s) {
     rows.push([t('help.buildTime'), `${num(s.buildTime)} ${t('unit.s')}`]);
+    if (s.crew > 0) rows.push([t('help.crew'), t('help.crewVal', { n: s.crew })]);
     if (s.materials > 0) rows.push([t('help.materials'), num(s.materials)]);
+    if (s.camouflage) rows.push([t('help.camouflage'), t('help.camouflageVal')]);
   }
   const b0 = card.building;
   if (b0 && b0.income > 0) rows.push([t('help.income'), t('str.incomeVal', { v: num(b0.income) })]);

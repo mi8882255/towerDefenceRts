@@ -351,6 +351,9 @@ input.speed-slider { min-width: 0; accent-color: var(--accent); }
 .queue-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-size: 12px; flex: none; }
 .queue-item .bcost { font-size: 11px; color: #f2d36b; }
 .queue-item.waiting { border-color: #8a6a2a; }
+.queue-item.producing { border-color: #2f6f93; }
+.queue-item.producing.inline { opacity: 0.7; }
+.queue-strip .bar.mini { width: 36px; }
 button.poor { opacity: 0.6; }
 button.poor:hover:not(:disabled) { opacity: 0.85; }
 .terrain-tip {

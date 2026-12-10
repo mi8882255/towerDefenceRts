@@ -16,6 +16,7 @@ import {
   abilityGrants, countByDef, draftTrigger, groupCaps, guardCandidates, guardSpawnCommand, guardsOf,
   repairStatus, speedRange, unitOrderStatus, type AmbushDraft, type OrderPick,
 } from './orders';
+import { builderIds, productionAt, productionEntries, siteInfo } from './site';
 
 export interface OrdersUi {
   readonly sim: SimLike;
@@ -52,7 +53,7 @@ function upgradeNames(sim: SimLike, ids: string[]): string {
 export function orderSig(e: Entity): string {
   const o = e.order;
   const os = o?.type === 'move' ? `m${o.attack ? 'a' : ''}${o.arrived ? 'h' : ''}` : o?.type === 'hold' ? 'h' : o?.type === 'attack' ? `t${o.targetId}` : o ? `${o.type[0]}${o.dug ? 'd' : Math.ceil(o.digLeft)}${o.type === 'ambush' && o.sprung ? 's' : ''}${(e.revealed ?? 0) > 0 ? 'r' : ''}` : '';
-  return `${os}:${e.guardOf ?? ''}:${e.speedLimit ?? ''}${e.supplyBlocked ? 'b' : ''}${e.retreatReason === 'order' ? 'r' : ''}`;
+  return `${os}:${e.buildingAt ?? ''}:${e.guardOf ?? ''}:${e.speedLimit ?? ''}${e.supplyBlocked ? 'b' : ''}${e.retreatReason === 'order' ? 'r' : ''}`;
 }
 
 export interface Tag { text: string; cls: string; title?: string }
@@ -83,6 +84,14 @@ export function orderTags(sim: SimLike, ctx: SimContext, e: Entity): Tag[] {
     }
     if (o.type === 'ambush' && o.camouflaged) tags.push({ text: t('ost.camouflaged'), cls: 'tag good' });
     else if (o.type === 'ambush' && o.revealed) tags.push({ text: t('ost.revealed'), cls: 'tag warn' });
+  }
+  if (e.order?.type === 'attack') {
+    const tg = sim.state.entities[e.order.targetId];
+    tags.push({ text: t('ost.attacking', { name: tg ? `${nameOf(sim, tg)} #${tg.id}` : `#${e.order.targetId}` }), cls: 'tag bad' });
+  }
+  if (e.buildingAt !== undefined) {
+    const s = sim.state.entities[e.buildingAt];
+    tags.push({ text: t('ost.building', { name: s ? `${nameOf(sim, s)} #${s.id}` : `#${e.buildingAt}` }), cls: e.state === 'building' ? 'tag good' : 'tag' });
   }
   if (st.guardOf !== null) {
     const s = sim.state.entities[st.guardOf];
@@ -180,6 +189,7 @@ export function ordersKey(ui: OrdersUi, ids: EntityId[]): string {
   return [
     caps.units.map((e) => `${e.id}${e.state === 'retreating' || e.state === 'rearming' ? 'r' : ''}${e.speedLimit ?? ''}${e.order ? 'o' : ''}${e.guardOf ?? ''}`).join(','),
     caps.slowest.toFixed(2), caps.canDig.length, caps.canCamo.length,
+    builderIds(ctx, ui.side, caps.units.map((e) => e.id)).length, sim.world.rules.construction.crews.enabled,
     sim.state.sides[ui.side!].researched.length,
     pick ? pick.type : '', d.open ? `${d.armorClasses.join('+')}/${d.unitIds.join('+')}/${d.minCount}` : '-',
   ].join('|');
@@ -200,12 +210,19 @@ export function ordersPanel(ui: OrdersUi, ids: EntityId[]): Node[] {
 
   // ---- movement orders (phase 12): move / attack-move (click a point), hold, resupply
   const mv = (type: OrderPick['type']) => pick?.type === type;
+  const builders = builderIds(statCtx(sim), side, unitIds).length;
   out.push(h('div', { class: 'row wrap' },
     btn(mv('move') ? t('ord.cancel') : t('ord.move'), () => ui.setPick(mv('move') ? null : { type: 'move' }), {
       class: `small${mv('move') ? ' active' : ''}`, title: t('ord.moveTip'),
     }),
     btn(mv('attackMove') ? t('ord.cancel') : t('ord.attackMove'), () => ui.setPick(mv('attackMove') ? null : { type: 'attackMove' }), {
       class: `small${mv('attackMove') ? ' active' : ''}`, title: t('ord.attackMoveTip'),
+    }),
+    btn(mv('attack') ? t('ord.cancel') : t('ord.attack'), () => ui.setPick(mv('attack') ? null : { type: 'attack' }), {
+      class: `small${mv('attack') ? ' active' : ''}`, title: t('ord.attackTip'),
+    }),
+    builders > 0 && rules.construction.crews.enabled && btn(mv('construct') ? t('ord.cancel') : t('ord.construct'), () => ui.setPick(mv('construct') ? null : { type: 'construct' }), {
+      class: `small${mv('construct') ? ' active' : ''}`, title: t('ord.constructTip'),
     }),
     btn(t('ord.hold'), () => { ui.setPick(null); order({ type: 'hold' }); }, { class: 'small', title: t('ord.holdTip') }),
     btn(t('ord.resupply'), () => { ui.setPick(null); order({ type: 'resupply' }); }, { class: 'small', title: t('ord.resupplyTip') }),
@@ -264,7 +281,7 @@ export function ordersPanel(ui: OrdersUi, ids: EntityId[]): Node[] {
       class: 'small', disabled: !caps.ordered.length && !caps.guards.length, title: t('ord.resumeTip'),
     }),
   ));
-  if (pick) out.push(h('div', { class: 'pick-hint small-text', text: pick.type === 'guard' ? t('ord.pickGuard') : pick.type === 'move' || pick.type === 'attackMove' ? t('ord.pickMove') : t('ord.pickSpot') }));
+  if (pick) out.push(h('div', { class: 'pick-hint small-text', text: pick.type === 'guard' ? t('ord.pickGuard') : pick.type === 'attack' ? t('ord.pickAttack') : pick.type === 'construct' ? t('ord.pickConstruct') : pick.type === 'move' || pick.type === 'attackMove' ? t('ord.pickMove') : t('ord.pickSpot') }));
 
   // ---- ambush trigger editor
   if (ui.draft.open && canDig) out.push(ambushEditor(ui, caps.canDig, caps.canCamo));
@@ -331,7 +348,61 @@ function ambushEditor(ui: OrdersUi, diggers: Entity[], camo: Entity[]): HTMLElem
 export function structureInfoKey(sim: SimLike, e: Entity): string {
   const r = repairStatus(statCtx(sim), e);
   const income = e.kind === 'building' ? sim.defs.buildings.get(e.defId)?.income ?? 0 : 0;
-  return `${r ? r.kind + (r.kind === 'waiting' ? Math.ceil(r.s) : '') : ''}|${income}|${e.supplyBlocked ? 'b' : ''}`;
+  const si = siteInfo(statCtx(sim), e);
+  const siteKey = si ? `${si.present}/${si.assigned}/${si.matHave}/${si.matNeed}/${si.stalled ?? ''}` : '';
+  const prod = productionAt(productionEntries(sim.state, sim.defs, e.side), e.id).map((p) => `${p.item.unitId}${p.active ? 'a' : ''}${p.index}`).join(',');
+  return `${r ? r.kind + (r.kind === 'waiting' ? Math.ceil(r.s) : '') : ''}|${income}|${e.supplyBlocked ? 'b' : ''}|${siteKey}|${prod}`;
+}
+
+/** 13e: construction site lines (progress, builders n/crew, materials, stall) of an unfinished structure. */
+export function siteLines(sim: SimLike, e: Entity): Node[] {
+  const si = siteInfo(statCtx(sim), e);
+  if (!si) return [];
+  const out: Node[] = [h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('site.progress', { p: Math.round(si.progress * 100) }) }), bar(si.progress, '#e8d27a', 'grow'))];
+  const tags: HTMLElement[] = [];
+  if (si.crewsOn) {
+    const k = Math.min(1, si.present / si.crew);
+    tags.push(h('span', { class: `tag ${si.present >= si.crew ? 'good' : si.present === 0 ? 'bad' : 'warn'}`, text: t('site.builders', { n: si.present, crew: si.crew }), title: `${t('site.buildersTip')}\n${t('site.speed', { k: fmt(k) })}` }));
+    if (si.assigned > si.present) tags.push(h('span', { class: 'tag', text: t('site.assigned', { n: si.assigned - si.present }) }));
+  }
+  if (si.matNeed > 0) tags.push(h('span', { class: `tag ${si.matHave >= si.matNeed ? 'good' : 'warn'}`, text: t('site.materials', { have: si.matHave, need: si.matNeed }), title: t('site.materialsTip') }));
+  if (si.stalled) tags.push(h('span', { class: 'tag bad', text: t(si.stalled === 'engineer' ? 'site.stalledEngineer' : 'site.stalledMaterials') }));
+  if (tags.length) out.push(h('div', { class: 'row wrap' }, ...tags));
+  return out;
+}
+
+/** 13e: units in production at structure `e` (own only): item, progress bar (updated in place), cancel. */
+export function productionList(ui: OrdersUi, e: Entity): Node[] {
+  const { sim } = ui;
+  if (!ui.side || e.side !== ui.side) return [];
+  const items = productionAt(productionEntries(sim.state, sim.defs, ui.side), e.id);
+  if (!items.length) return [];
+  const out: Node[] = [h('h4', { text: `${t('prod.title')} · ${items.length}` })];
+  for (const p of items) {
+    const name = p.unit ? locName(p.unit) : p.item.unitId;
+    const b = bar(p.progress, p.active ? '#6fd0ff' : '#4a5566', 'grow');
+    b.dataset.prod = String(p.index);
+    out.push(h('div', { class: 'row small-text' },
+      h('span', { class: 'swatch round', style: `background:${p.unit?.color ?? '#999'}` }),
+      h('span', { text: name }),
+      b,
+      h('span', { class: p.active ? 'tag good' : 'tag', text: p.active ? t('prod.making') : t('prod.inLine') }),
+      btn('×', () => ui.issue({ type: 'cancelProduction', side: ui.side!, index: p.index }), { class: 'small ghost', title: t('prod.cancelTip') })));
+  }
+  return out;
+}
+
+/** Updates production bars of a panel in place (no rebuild: buttons stay clickable). */
+export function refreshProduction(root: HTMLElement, sim: SimLike, side: Side | null): void {
+  if (!side) return;
+  const bars = root.querySelectorAll<HTMLElement>('[data-prod]');
+  if (!bars.length) return;
+  const entries = productionEntries(sim.state, sim.defs, side);
+  bars.forEach((el) => {
+    const p = entries[Number(el.dataset.prod)];
+    const fill = el.firstElementChild as HTMLElement | null;
+    if (p && fill) fill.style.width = `${Math.round(p.progress * 100)}%`;
+  });
 }
 
 /** Income and repair status lines of a structure. */
@@ -350,6 +421,9 @@ export function structureInfo(sim: SimLike, e: Entity): Node[] {
     out.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('str.repair') }), tag));
   }
   if (e.supplyBlocked) out.push(h('div', { class: 'row' }, h('span', { class: 'tag bad', text: t('ost.supplyBlocked'), title: t('ost.supplyBlockedTip') })));
+  out.push(...siteLines(sim, e));
+  const d = e.kind === 'tower' ? sim.defs.towers.get(e.defId) : sim.defs.buildings.get(e.defId);
+  if (d?.camouflage) out.push(h('div', { class: 'row' }, h('span', { class: 'tag good', text: t('str.camo'), title: t('str.camoTip') })));
   return out;
 }
 

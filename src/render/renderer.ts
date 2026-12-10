@@ -6,6 +6,8 @@ import type { BuildingDef, Side, TowerDef, UnitDef, World } from '../core/schema
 import type { DefIndex, Entity, GameState, Grid } from '../core/types';
 import type { Camera } from './camera';
 import { entityAbilities, makeStatContext } from '../core/stats';
+import type { SimContext } from '../core/types';
+import { hiddenFromViewer, productionEntries, siteInfo } from '../ui/site';
 
 export interface EntitySnapshot {
   x: number;
@@ -48,7 +50,7 @@ export interface BuildGhost {
 
 /** Phase 9c: preview of an order being placed (entrench / ambush spot, guard target). */
 export interface OrderPreview {
-  kind: 'entrench' | 'ambush' | 'guard' | 'move' | 'attackMove';
+  kind: 'entrench' | 'ambush' | 'guard' | 'move' | 'attackMove' | 'attack' | 'construct';
   /** cursor, world tiles */
   x: number;
   y: number;
@@ -56,7 +58,7 @@ export interface OrderPreview {
   ids: number[];
   /** rules.orders.entrenchRadius (entrench / ambush) */
   radius: number;
-  /** guard: valid own structure under the cursor */
+  /** guard / attack / construct: valid target under the cursor */
   targetId: number | null;
 }
 
@@ -171,6 +173,9 @@ export class Renderer {
   private terrainCache: HTMLCanvasElement | null = null;
   private terrainCacheKey = '';
   private cacheTile = 8;
+  /** 13e: stat context + producing sites (site id -> progress) of the frame being drawn */
+  private sc: SimContext | null = null;
+  private prodAt = new Map<string, number>();
 
   constructor(private ctx: CanvasRenderingContext2D) {}
 
@@ -190,10 +195,20 @@ export class Renderer {
     this.drawSpawns(world, cam);
 
     const fog = opt.fog ?? null;
+    const localSide = opt.localSide === undefined ? 'player' : opt.localSide;
+    const ctxStat = makeStatContext(world, defs, src.grid, state);
+    this.sc = ctxStat;
+    this.prodAt.clear();
+    for (const side of ['player', 'enemy'] as Side[]) {
+      if (localSide !== null && side !== localSide) continue;
+      for (const p of productionEntries(state, defs, side)) if (p.active) this.prodAt.set(p.item.site, p.progress);
+    }
     const ents: Entity[] = [];
     for (const k in state.entities) {
       const e = state.entities[k];
-      if (!fog || e.side === fog.side || fog.entities.has(e.id)) ents.push(e);
+      if (fog) { if (!(e.side === fog.side || fog.entities.has(e.id))) continue; }
+      else if (e.kind !== 'unit' && hiddenFromViewer(ctxStat, localSide, e)) continue; // 13c: camouflaged enemy structures stay hidden
+      ents.push(e);
     }
     ents.sort((a, b) => a.id - b.id);
 
@@ -208,7 +223,6 @@ export class Renderer {
       };
     };
 
-    const localSide = opt.localSide === undefined ? 'player' : opt.localSide;
     const selected = opt.selectedId != null ? state.entities[opt.selectedId] : undefined;
     if (selected) this.drawSelectionUnder(src, cam, selected, pos(selected), opt.now);
     const multi = (opt.selectedIds ?? []).length > 1 ? opt.selectedIds! : [];
@@ -217,12 +231,13 @@ export class Renderer {
       if (e) this.drawSelectionRing(defs, cam, e, pos(e), opt.now);
     }
     this.drawGuardLinks(src, cam, opt, pos);
+    this.drawCrewLinks(src, cam, pos, localSide, ents);
+    this.drawAttackTargets(src, cam, opt, pos, localSide);
     if (localSide !== null) this.drawMoveTargets(src, cam, opt, pos, localSide);
     this.drawQueuedBuilds(src, cam, localSide);
 
     if (fog) for (const g of fog.ghosts) this.drawGhostStructure(defs, cam, g, opt);
     for (const e of ents) if (e.kind !== 'unit') this.drawStructure(defs, cam, e, pos(e), opt);
-    const ctxStat = makeStatContext(world, defs, src.grid, state);
     const camo = (e: Entity) => e.order?.type === 'ambush' && e.order.dug && !((e.revealed ?? 0) > 0) &&
       (localSide === null || e.side === localSide) && entityAbilities(ctxStat, e).includes('camouflage');
     for (const e of ents) if (e.kind === 'unit' && e.layer === 'ground') this.drawUnit(defs, cam, e, pos(e), camo(e));
@@ -424,7 +439,9 @@ export class Renderer {
     const building = e.buildRemaining > 0;
 
     ctx.save();
+    const camoOwn = def && 'camouflage' in def && def.camouflage && (opt.localSide === null || e.side === (opt.localSide ?? 'player'));
     if (building) ctx.globalAlpha = 0.55;
+    else if (camoOwn) ctx.globalAlpha = (e.revealed ?? 0) > 0 ? 0.8 : 0.5;
     // body
     ctx.fillStyle = def?.color ?? '#888';
     ctx.fillRect(tl.x + inset, tl.y + inset, w - inset * 2, h - inset * 2);
@@ -515,7 +532,27 @@ export class Renderer {
       }
       ctx.restore();
     }
-    void opt;
+    if (camoOwn && !building) {
+      // 13e: own camouflaged structure — dashed outline + "C" badge
+      ctx.save();
+      ctx.strokeStyle = 'rgba(160,220,140,0.85)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(tl.x + inset + 0.5, tl.y + inset + 0.5, w - inset * 2 - 1, h - inset * 2 - 1);
+      ctx.setLineDash([]);
+      const br = Math.max(4, Math.min(7, s * 0.22));
+      ctx.fillStyle = 'rgba(10,12,16,0.85)';
+      ctx.beginPath();
+      ctx.arc(tl.x + inset + br + 1, tl.y + inset + br + 1, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#9be37f';
+      ctx.font = `bold ${Math.round(br * 1.3)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('C', tl.x + inset + br + 1, tl.y + inset + br + 1.5);
+      ctx.textBaseline = 'alphabetic';
+      ctx.restore();
+    }
   }
 
   /** Phase 10a: a remembered enemy structure, as last seen (dimmed; the fog overlay darkens it further). */
@@ -712,6 +749,7 @@ export class Renderer {
         ctx.fillRect(cx - bw / 2, y, bw * k, fh);
       }
     }
+    if (e.kind !== 'unit' && own) this.drawSiteAndProduction(src, e, cx, top, bw, bh, s);
     // phase 12e: logistics cannot reach it (every route is blocked by danger) — orange badge left of the bars
     if (e.supplyBlocked && own) {
       const m = Math.max(6, Math.min(10, s * 0.3));
@@ -860,7 +898,7 @@ export class Renderer {
     const o = e.order?.type === 'entrench' || e.order?.type === 'ambush' ? e.order : undefined;
     const mv = e.order?.type === 'move' ? e.order : undefined;
     const resupplying = e.retreatReason === 'order' && (e.state === 'retreating' || e.state === 'rearming');
-    if (!o && e.guardOf === undefined && e.speedLimit === undefined && !e.order && !resupplying) return;
+    if (!o && e.guardOf === undefined && e.speedLimit === undefined && !e.order && !resupplying && e.buildingAt === undefined) return;
     const ctx = this.ctx;
     const s = cam.scale;
     const p = cam.worldToScreen(pp.x, pp.y);
@@ -888,6 +926,8 @@ export class Renderer {
     const badges: { text: string; color: string }[] = [];
     if (o?.type === 'ambush') badges.push(o.sprung ? { text: '!', color: Math.sin(now * 8) > 0 ? '#ff5a4f' : '#b0302a' } : { text: 'A', color: '#e6a23c' });
     if (e.guardOf !== undefined) badges.push({ text: 'G', color: '#5fd35f' });
+    if (e.buildingAt !== undefined) badges.push({ text: 'B', color: '#e8d27a' });
+    if (e.order?.type === 'attack') badges.push({ text: '⌖', color: '#ff5a4f' });
     if (e.speedLimit !== undefined) badges.push({ text: '»', color: '#8ab4ff' });
     // phase 12e: movement orders — ⇢ moving, ✱ attack-moving, ■ holding (hold / arrived), ↺ resupplying
     if (resupplying) badges.push({ text: '↺', color: '#e6a23c' });
@@ -913,6 +953,102 @@ export class Renderer {
   }
 
   /** Phase 12e: dashed line + flag from every selected own unit to the point of its move / hold order. */
+  /** 13e: crew / materials / stall label of an unfinished own site; production progress bar over a producing building. */
+  private drawSiteAndProduction(src: RenderSource, e: Entity, cx: number, top: number, bw: number, bh: number, s: number): void {
+    const ctx = this.ctx;
+    if (e.buildRemaining > 0 && this.sc) {
+      const si = siteInfo(this.sc, e);
+      if (si && s >= 8) {
+        const parts: string[] = [];
+        if (si.crewsOn) parts.push(`${si.present}/${si.crew}`);
+        if (si.matNeed > 0) parts.push(`${si.matHave}/${si.matNeed}`);
+        const stalled = si.stalled !== null;
+        const text = (stalled ? '! ' : '') + parts.join(' · ');
+        if (text.trim() && text !== '! ') {
+          const fs = Math.max(9, Math.min(12, s * 0.38));
+          ctx.font = `bold ${Math.round(fs)}px system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          const tw = ctx.measureText(text).width;
+          const ty = top - (e.hp < Math.max(1, (defOf(src.defs, e)?.hp ?? e.hp)) ? bh + 3 : 1);
+          ctx.fillStyle = 'rgba(10,12,16,0.8)';
+          ctx.fillRect(cx - tw / 2 - 3, ty - fs - 2, tw + 6, fs + 3);
+          ctx.fillStyle = stalled ? (Math.sin(performance.now() / 150) > 0 ? '#ff7a5f' : '#ffb347') : '#e8d27a';
+          ctx.fillText(text, cx, ty);
+          ctx.textBaseline = 'alphabetic';
+        }
+      }
+    }
+    const pk = this.prodAt.get(String(e.id));
+    if (pk !== undefined && e.buildRemaining <= 0) {
+      const y = top - Math.max(5, bh + 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
+      ctx.fillRect(cx - bw / 2 - 1, y - 1, bw + 2, bh + 2);
+      ctx.fillStyle = '#6fd0ff';
+      ctx.fillRect(cx - bw / 2, y, bw * pk, bh);
+    }
+  }
+
+  /** 13e: thin yellow line from every builder of the local side to its construction site. */
+  private drawCrewLinks(src: RenderSource, cam: Camera, pos: (e: Entity) => EntitySnapshot, side: Side | null, ents: readonly Entity[]): void {
+    const ctx = this.ctx;
+    ctx.strokeStyle = 'rgba(232,210,122,0.7)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    for (const e of ents) {
+      if (e.kind !== 'unit' || e.buildingAt === undefined || (side !== null && e.side !== side)) continue;
+      const st = src.state.entities[e.buildingAt];
+      if (!st || !st.tile) continue;
+      const a = pos(e);
+      const p = cam.worldToScreen(a.x, a.y);
+      const q = cam.worldToScreen(st.tile.x + st.tile.w / 2, st.tile.y + st.tile.h / 2);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+
+  /** 13e: selected own units with an attack order: red line to the target + crosshair on it. */
+  private drawAttackTargets(src: RenderSource, cam: Camera, opt: RenderOptions, pos: (e: Entity) => EntitySnapshot, side: Side | null): void {
+    const ids = opt.selectedIds && opt.selectedIds.length ? opt.selectedIds : opt.selectedId != null ? [opt.selectedId] : [];
+    if (!ids.length) return;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    const done = new Set<number>();
+    for (const id of ids) {
+      const e = src.state.entities[id];
+      const o = e?.order;
+      if (!e || e.kind !== 'unit' || (side !== null && e.side !== side) || o?.type !== 'attack') continue;
+      const tg = src.state.entities[o.targetId];
+      if (!tg) continue;
+      const a = cam.worldToScreen(pos(e).x, pos(e).y);
+      const q = cam.worldToScreen(tg.x, tg.y);
+      ctx.strokeStyle = 'rgba(255,90,79,0.75)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (done.has(tg.id)) continue;
+      done.add(tg.id);
+      const fp = tg.kind === 'unit' ? null : footprint(src.defs, tg);
+      const r = Math.max(7, (fp ? Math.max(fp.w, fp.h) * 0.6 : (src.defs.units.get(tg.defId)?.radius ?? 0.3) * 1.6) * s);
+      ctx.strokeStyle = '#ff5a4f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, r, 0, Math.PI * 2);
+      ctx.moveTo(q.x - r * 1.4, q.y); ctx.lineTo(q.x - r * 0.6, q.y);
+      ctx.moveTo(q.x + r * 1.4, q.y); ctx.lineTo(q.x + r * 0.6, q.y);
+      ctx.moveTo(q.x, q.y - r * 1.4); ctx.lineTo(q.x, q.y - r * 0.6);
+      ctx.moveTo(q.x, q.y + r * 1.4); ctx.lineTo(q.x, q.y + r * 0.6);
+      ctx.stroke();
+    }
+  }
+
   private drawMoveTargets(src: RenderSource, cam: Camera, opt: RenderOptions, pos: (e: Entity) => EntitySnapshot, side: Side): void {
     const ids = opt.selectedIds && opt.selectedIds.length ? opt.selectedIds : opt.selectedId != null ? [opt.selectedId] : [];
     if (!ids.length) return;
@@ -1029,16 +1165,17 @@ export class Renderer {
     const s = cam.scale;
     const { state, defs } = src;
     const cur = cam.worldToScreen(pv.x, pv.y);
-    if (pv.kind === 'guard') {
+    if (pv.kind === 'guard' || pv.kind === 'attack' || pv.kind === 'construct') {
       const st = pv.targetId != null ? state.entities[pv.targetId] : undefined;
+      const hue = pv.kind === 'attack' ? '255,90,79' : pv.kind === 'construct' ? '232,210,122' : '95,211,95';
       if (st) {
         const fp = footprint(defs, st);
         const tl = cam.worldToScreen(fp.x, fp.y);
-        ctx.strokeStyle = '#5fd35f';
+        ctx.strokeStyle = `rgb(${hue})`;
         ctx.lineWidth = 2;
         ctx.strokeRect(tl.x - 3, tl.y - 3, fp.w * s + 6, fp.h * s + 6);
       }
-      ctx.strokeStyle = st ? 'rgba(95,211,95,0.6)' : 'rgba(255,255,255,0.35)';
+      ctx.strokeStyle = st ? `rgba(${hue},0.6)` : 'rgba(255,255,255,0.35)';
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       for (const id of pv.ids) {
@@ -1081,25 +1218,16 @@ export class Renderer {
       if (!e) continue;
       const a = pos(e);
       const p = cam.worldToScreen(a.x, a.y);
-      // allowed radius
-      ctx.fillStyle = `rgba(${color},0.07)`;
-      ctx.strokeStyle = `rgba(${color},0.6)`;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, pv.radius * s, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.setLineDash([]);
-      // where it will actually dig in (clamped like the core)
-      const dx = pv.x - a.x, dy = pv.y - a.y, d = Math.hypot(dx, dy);
-      const k = d > pv.radius && d > 0 ? pv.radius / d : 1;
-      const q = cam.worldToScreen(a.x + dx * k, a.y + dy * k);
+      // 13d: units travel to the spot and dig in there (no entrenchRadius clamp): dashed line to the cursor
+      const q = cur;
       ctx.strokeStyle = `rgba(${color},0.9)`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(q.x, q.y);
       ctx.stroke();
+      ctx.setLineDash([]);
       const m = Math.max(3, s * 0.18);
       ctx.beginPath();
       ctx.moveTo(q.x - m, q.y - m); ctx.lineTo(q.x + m, q.y + m);

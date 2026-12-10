@@ -85,6 +85,8 @@ export interface HelpCard {
     stealth: number;
     bounty: number;
     cargo: number;
+    /** phase 13: seconds to produce one at its launch site (rules.production on; 0 = instant) */
+    produceTime: number;
     /** present when rules.fuel is on and the unit needs fuel */
     fuel?: { capacity: number; use: number; ammoName: string };
     /** present when rules.retreat is on and the unit can retreat (not supply / engineer) */
@@ -105,6 +107,10 @@ export interface HelpCard {
   structure?: {
     buildTime: number;
     materials: number;
+    /** phase 13: builders for the full build speed (rules.construction.crews on), else 0 */
+    crew: number;
+    /** phase 13: hidden from the enemy until it fires / an enemy comes close */
+    camouflage: boolean;
     /** local upgrades */
     upgrades: { id: string; name: string; cost: number }[];
     /** phase 9b+: rules.guards on — at most this many guards can be requested / ordered */
@@ -265,6 +271,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
       movement: unitDef.movement, layer, behavior: unitDef.behavior,
       speed: st('speed'), evasion: st('evasion'), stealth: st('stealth'),
       bounty: unitDef.bounty, cargo: st('cargo'),
+      produceTime: rules.production.enabled ? unitDef.produceTime : 0,
       abilities: unitAbilities(c, defId, researched, lang),
       canGuard: rules.guards.enabled && fighter,
       mobility: null, terrain: [],
@@ -293,6 +300,8 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
     card.structure = {
       buildTime: sDef.buildTime,
       materials: rules.construction.materials ? sDef.materials : 0,
+      crew: rules.construction.crews.enabled ? sDef.crew : 0,
+      camouflage: sDef.camouflage,
       upgrades: sDef.upgrades.flatMap((uid) => {
         const u = defs.upgrades.get(uid);
         return u ? [{ id: uid, name: locName(u, lang), cost: u.cost }] : [];
@@ -317,7 +326,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
   return card;
 }
 
-const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage', 'repair'];
+const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage', 'repair', 'build'];
 
 /** Abilities a unit def has innately or can get from global research (grantAbility with matching appliesTo). */
 function unitAbilities(c: HelpContext, defId: string, researched: string[], lang: Lang): NonNullable<HelpCard['unit']>['abilities'] {

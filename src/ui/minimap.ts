@@ -60,6 +60,8 @@ export interface MinimapView {
   /** viewing side; null = everything visible (spectator / no fog) */
   viewer: Side | null;
   sees(e: Entity): boolean;
+  /** 13e: camouflaged enemy structures the viewer does not see (fog off) */
+  hidden?(e: Entity): boolean;
   ghosts: readonly Entity[];
 }
 
@@ -70,6 +72,7 @@ export function collectDots(state: GameState, defs: DefIndex, view: MinimapView)
     const e = state.entities[k];
     if (e.hp <= 0) continue;
     if (view.viewer && e.side !== view.viewer && !view.sees(e)) continue;
+    if (view.hidden?.(e)) continue;
     if (e.kind === 'unit') out.push({ kind: 'unit', side: e.side, x: e.x, y: e.y, w: 0, h: 0, air: e.layer === 'air' });
     else {
       const fp = footprint(defs, e);
@@ -100,6 +103,8 @@ export interface MinimapOptions {
   fogView: () => FogView | null;
   /** viewing side for fog (FogOfWar.viewer) */
   viewer: () => Side | null;
+  /** 13e: camouflaged enemy structure not seen by the local side (fog off) */
+  hidden?: (e: Entity) => boolean;
   /** own orderable units are selected: right click gives a move order */
   canOrder: () => boolean;
   onCenter(x: number, y: number): void;
@@ -243,6 +248,7 @@ export class Minimap {
     const dots = collectDots(sim.state, sim.defs, {
       viewer,
       sees: (e) => !!fog && fog.entities.has(e.id),
+      hidden: this.opts.hidden,
       ghosts: fog?.ghosts ?? [],
     });
     // structures first, then units / aircraft on top

@@ -21,7 +21,8 @@ import { openSettingsDialog } from './settings-dialog';
 import type { LaunchOptions } from '../net/protocol';
 import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
-import { canDigIn, isOrderable, liveSelection, moveCommand, toggleInSelection, unitsInRect, type OrderPick } from './orders';
+import { canDigIn, isOrderable, liveSelection, moveCommands, toggleInSelection, unitsInRect, type OrderPick } from './orders';
+import { builderIds, hiddenFromViewer } from './site';
 import { Minimap } from './minimap';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
@@ -160,6 +161,7 @@ export class Game {
       cam: () => this.cam,
       fogView: () => this.fog.renderView(),
       viewer: () => this.fog.viewer(),
+      hidden: (e) => !this.fog.viewer() && this.camoHidden(e),
       canOrder: () => this.orderableSelection().length > 0,
       onCenter: (x, y) => { this.cam.centerOn(x, y); this.cam.clamp(this.sim.grid.width, this.sim.grid.height); },
       onOrder: (x, y, attack) => this.orderMove(x, y, attack),
@@ -629,6 +631,14 @@ export class Game {
     return { defId: this.buildDef, x, y, w, h, valid, hint, deposits: needsResource };
   }
 
+  /** 13e: an enemy camouflaged structure the local side does not see (fog off; with fog core/visibility decides) */
+  private camoHidden(e: Entity): boolean {
+    if (!this.localSide || e.side === this.localSide || e.kind === 'unit') return false;
+    const d = e.kind === 'tower' ? this.sim.defs.towers.get(e.defId) : this.sim.defs.buildings.get(e.defId);
+    if (!d?.camouflage) return false;
+    return hiddenFromViewer(makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state), this.localSide, e);
+  }
+
   /** entity under a screen point: air units, then ground units, then structures */
   private pick(sx: number, sy: number): Entity | null {
     const m = this.cam.screenToWorld(sx, sy);
@@ -640,6 +650,7 @@ export class Game {
     for (const k in state.entities) {
       const e = state.entities[k];
       if (fogged && !this.fog.sees(e)) continue; // phase 10a: hidden enemies can't be picked / hovered
+      if (!fogged && e.kind !== 'unit' && this.camoHidden(e)) continue; // 13e: camouflaged enemy structures, fog off
       if (e.kind === 'unit') {
         const r = Math.max(defs.units.get(e.defId)?.radius ?? 0.3, minPick) + 0.1;
         const d = Math.hypot(e.x - m.x, e.y - m.y);
@@ -799,10 +810,40 @@ export class Game {
   /** Right click without drag: cancel a mode; else with own units selected move them there (shift = attack-move); else deselect. */
   private rightClick(p: { x: number; y: number }, shift: boolean): void {
     if (this.orderPick || this.buildDef || this.rallyPick || !this.localSide || !this.orderableSelection().length) { this.cancelMode(); return; }
+    // 13e: right click on a visible enemy = attack it (shift = attack-move there); on an own unfinished site = builders construct
+    const target = this.pick(p.x, p.y);
+    const side = this.localSide;
+    if (target && target.hp > 0) {
+      if (target.side !== side && !shift) { this.orderAttack(target); return; }
+      if (target.side === side && target.kind !== 'unit' && target.buildRemaining > 0) {
+        if (this.orderConstruct(target)) return;
+      }
+    }
     const m = this.cam.screenToWorld(p.x, p.y);
     const { width, height } = this.sim.grid;
     if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
     this.orderMove(m.x, m.y, shift);
+  }
+
+  /** 13e: attack order on a visible enemy entity (+ a ping at it) */
+  private orderAttack(target: Entity): void {
+    const side = this.localSide;
+    const ids = this.orderableSelection();
+    if (!side || !ids.length) return;
+    this.issue({ type: 'orderUnits', side, ids, order: { type: 'attack', targetId: target.id } });
+    this.pings.push({ x: target.x, y: target.y, at: performance.now() / 1000, attack: true });
+  }
+
+  /** 13e: builders among the selection join the crew of an own unfinished site; false when there are none */
+  private orderConstruct(site: Entity): boolean {
+    const side = this.localSide;
+    if (!side || !this.sim.world.rules.construction.crews.enabled) return false;
+    const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
+    const ids = builderIds(ctx, side, this.orderableSelection());
+    if (!ids.length) return false;
+    this.issue({ type: 'orderUnits', side, ids, order: { type: 'construct', siteId: site.id } });
+    this.pings.push({ x: site.x, y: site.y, at: performance.now() / 1000, attack: false });
+    return true;
   }
 
   /** Move / attack-move order of the selected own units to a map point (+ a ping ring). */
@@ -810,7 +851,7 @@ export class Game {
     const side = this.localSide;
     const ids = this.orderableSelection();
     if (!side || !ids.length) return;
-    this.issue(moveCommand(side, ids, x, y, attack, this.sim.grid.width, this.sim.grid.height));
+    for (const c of moveCommands(this.sim.state, side, ids, x, y, attack, this.sim.grid.width, this.sim.grid.height)) this.issue(c);
     this.pings.push({ x, y, at: performance.now() / 1000, attack });
   }
 
@@ -883,6 +924,13 @@ export class Game {
       const { width, height } = this.sim.grid;
       if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
       this.orderMove(m.x, m.y, pick.type === 'attackMove');
+    } else if (pick.type === 'attack') {
+      const s = this.pick(sx, sy);
+      if (!s || s.side === side || s.hp <= 0) { this.hud.toast(t('ord.notEnemy'), 'warn'); return; }
+      this.orderAttack(s);
+    } else if (pick.type === 'construct') {
+      const s = this.pick(sx, sy);
+      if (!s || s.kind === 'unit' || s.side !== side || s.buildRemaining <= 0 || !this.orderConstruct(s)) { this.hud.toast(t('ord.notSite'), 'warn'); return; }
     } else if (pick.type === 'guard') {
       const s = this.pick(sx, sy);
       if (!s || s.kind === 'unit' || s.side !== side || s.buildRemaining > 0) {
@@ -948,6 +996,16 @@ export class Game {
       const s = this.pick(this.mouse.x, this.mouse.y);
       const ok = !!s && s.kind !== 'unit' && s.side === this.localSide && s.buildRemaining <= 0;
       return { kind: 'guard', x: m.x, y: m.y, ids, radius: 0, targetId: ok ? s!.id : null };
+    }
+    if (pick.type === 'attack') {
+      const s = this.pick(this.mouse.x, this.mouse.y);
+      const ok = !!s && s.side !== this.localSide && s.hp > 0;
+      return { kind: 'attack', x: m.x, y: m.y, ids, radius: 0, targetId: ok ? s!.id : null };
+    }
+    if (pick.type === 'construct') {
+      const s = this.pick(this.mouse.x, this.mouse.y);
+      const ok = !!s && s.kind !== 'unit' && s.side === this.localSide && s.buildRemaining > 0;
+      return { kind: 'construct', x: m.x, y: m.y, ids, radius: 0, targetId: ok ? s!.id : null };
     }
     if (pick.type === 'move' || pick.type === 'attackMove') return { kind: pick.type, x: m.x, y: m.y, ids, radius: 0, targetId: null };
     const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
