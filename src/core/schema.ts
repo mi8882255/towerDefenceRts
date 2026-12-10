@@ -45,6 +45,14 @@ export type Layer = z.infer<typeof LayerSchema>;
 export const MovementSchema = z.enum(['road', 'ground', 'air']);
 export type Movement = z.infer<typeof MovementSchema>;
 
+/**
+ * Phase 12: how a land unit crosses terrain (terrainTypes[].moveCost). Missing on a unit = derived from movement:
+ * road → wheeled, ground → tracked (air units ignore terrain).
+ */
+export const MobilitySchema = z.enum(['foot', 'wheeled', 'tracked']);
+export type Mobility = z.infer<typeof MobilitySchema>;
+const MoveCost = z.number().positive().nullable();
+
 // ---------------------------------------------------------------- defs
 
 /** Per-language overrides of display texts, keyed by UI language code (en, ru, uk, ...). */
@@ -149,7 +157,8 @@ export type UnitBehavior = z.infer<typeof UnitBehaviorSchema>;
 
 export const UnitSchema = z.object({
   ...CombatantBase,
-  movement: MovementSchema.describe('road = road tiles only; ground = any passable terrain, cost-weighted; air = straight line'),
+  movement: MovementSchema.describe('air = flies in a straight line; road / ground = land unit (since phase 12 both may leave roads; how well is set by mobility and terrain moveCost)'),
+  mobility: MobilitySchema.optional().describe('Land units: foot / wheeled / tracked — picks the terrain moveCost column. Missing = road → wheeled, ground → tracked'),
   /** tiles/s */
   speed: z.number().positive().describe('Movement speed, tiles/s'),
   /** 0..1, subtracted from attacker hit chance */
@@ -285,7 +294,10 @@ export const TerrainTypeSchema = z.object({
   char: z.string().length(1).describe('Single char used in map.rows (renaming it rewrites the map)'),
   name: z.string().describe('Display name'),
   /** cost multiplier for 'ground' movement; null = impassable for ground units */
-  groundCost: z.number().positive().nullable().describe("Cost multiplier for 'ground' movement; none = impassable for ground units"),
+  groundCost: z.number().positive().nullable().describe("Legacy cost multiplier for land movement, used when moveCost is missing; none = impassable"),
+  moveCost: z.object({
+    foot: MoveCost.optional(), wheeled: MoveCost.optional(), tracked: MoveCost.optional(),
+  }).optional().describe('Phase 12: time / fuel multiplier per mobility (1 = like a road; 2 = half speed, double fuel per tile; none = impassable). A missing column = 1 on roads, else groundCost'),
   /** 'road' movers may only use tiles with isRoad */
   isRoad: z.boolean().default(false).describe("'road' movers may only use tiles with isRoad"),
   buildable: z.boolean().default(true).describe('Structures may be built on it'),

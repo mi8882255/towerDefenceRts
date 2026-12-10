@@ -103,11 +103,13 @@ export interface Entity {
   /** fuel units left (rules.fuel; units with def.fuel > 0) */
   fuel?: number;
   /** why the unit is retreating / rearming */
-  retreatReason?: 'ammo' | 'fuel' | 'hp';
+  retreatReason?: 'ammo' | 'fuel' | 'hp' | 'order';
   /** base (factory / depot / airfield / hq) it retreats to or rearms at; null = heading to a spawn point to leave the map */
   rearmAtId?: EntityId | null;
   /** seconds at the base without receiving anything and no truck coming (rules.retreat.maxWait) */
   rearmIdle?: number;
+  /** phase 12: logistics wants to serve this consumer but every route is blocked by danger (UI indicator) */
+  supplyBlocked?: boolean;
 
   // ---- phase 9
   /** structures: state.time of the last damage taken (repair delay) */
@@ -131,6 +133,9 @@ export interface AmbushTrigger {
 
 export type UnitOrder =
   | { type: 'entrench'; x: number; y: number; dug: boolean; digLeft: number }
+  /** phase 12: move (attack = attack-move) to (x, y), then hold there (arrived) */
+  | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean }
+  | { type: 'hold'; x: number; y: number }
   /** group = units ordered together spring together; sprung = fire freely (stays dug in) */
   | { type: 'ambush'; x: number; y: number; dug: boolean; digLeft: number; trigger: AmbushTrigger; group: number; sprung: boolean };
 
@@ -170,6 +175,8 @@ export interface SideState {
   /** completed global upgrades */
   researched: string[];
   researching: Research[];
+  /** phase 12: commands waiting for money (build / research / spawnUnit / upgradeEntity), run in order when affordable; max 10 */
+  queue?: Command[];
   /** rules.squads: where newly sent units gather; null/missing = no rally point */
   rally?: Vec2 | null;
 }
@@ -202,7 +209,11 @@ export type Command =
   | { type: 'upgradeEntity'; side: Side; entityId: EntityId; upgradeId: string }
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
-  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId; guardId?: EntityId }
+  /** hold: the new unit gets a hold order where it appears instead of marching off (phase 12) */
+  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId; guardId?: EntityId; hold?: boolean }
+  /** phase 12 build/research queue: enqueue a build / research / spawnUnit / upgradeEntity to run when affordable; unqueue by index */
+  | { type: 'queue'; side: Side; cmd: Command }
+  | { type: 'unqueue'; side: Side; index: number }
   /** rules.squads: set (point) or clear (null) the side's rally point */
   | { type: 'setRally'; side: Side; point: Vec2 | null }
   /** rules.squads: every unit holding at the rally point attacks */
@@ -217,6 +228,12 @@ export type Command =
       | { type: 'entrench'; x: number; y: number }
       | { type: 'ambush'; x: number; y: number; trigger: AmbushTrigger }
       | { type: 'guard'; targetId: EntityId }
+      /** phase 12: go to (x, y); attack = engage enemies met on the way (attack-move), else only return fire while moving. Then hold there. */
+      | { type: 'move'; x: number; y: number; attack: boolean }
+      /** phase 12: stay where it is, fight what comes in range */
+      | { type: 'hold' }
+      /** phase 12: go to the nearest base, refill ammo + fuel (+ heal) to full, then come back to the previous order / spot */
+      | { type: 'resupply' }
       | { type: 'resume' } };
 
 // ---------------------------------------------------------------- events (sim -> render/UI), per tick
