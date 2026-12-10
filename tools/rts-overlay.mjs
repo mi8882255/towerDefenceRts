@@ -7,16 +7,20 @@ export const RTS_STRUCTURES = {
   mg_nest: [30, 2, 100], cannon_tower: [60, 2, 200], flak_tower: [40, 2, 150], missile_tower: [90, 2, 300],
   ammo_factory: [90, 4, 300], munitions_plant: [90, 3, 300], refinery: [90, 3, 300], depot: [60, 3, 200], barracks: [60, 3, 250],
   airfield: [120, 4, 400], extractor: [50, 2, 200], lab: [80, 3, 300],
+  artillery_battery: [100, 3, 400],
 };
 /** produceTime, seconds */
 export const RTS_PRODUCE = {
-  infantry: 2.5, buggy: 12, apc: 15, supply_truck: 10, tank: 28, attack_plane: 45, bomber: 45, stealth_drone: 45, supply_heli: 30,
+  infantry: 2.5, buggy: 12, apc: 15, supply_truck: 10, tank: 28, attack_plane: 45, bomber: 45, stealth_drone: 45, supply_heli: 30, howitzer: 40,
 };
 
 /** Phase 14b: factory throughput (rounds / fuel per second) of RTS worlds — delivery, not production, should be the limit. TD values: 4 / 3 / 2 */
 export const RTS_RATES = { ammo_factory: 6, refinery: 5, munitions_plant: 3 };
 /** Phase 14b: the production research of RTS worlds (replaces the single TD research_fast_factory). Defined in demo-defs.json. */
 export const RTS_FAST_RESEARCH = ['research_fast_production_1', 'research_fast_production_2'];
+
+/** Phase 15d: detectionRange multiplier of hidden (camouflaged) units / structures in RTS worlds (rules.orders.camoDetectionMul) */
+export const RTS_CAMO_DETECTION_MUL = 0.8;
 
 /** Re-times towers / buildings / units of a defs object ({ towers, buildings, units, ammoTypes }) in place. Idempotent. */
 export function rtsDefs(defs, materialsAmmo, all) {
@@ -34,6 +38,10 @@ export function rtsDefs(defs, materialsAmmo, all) {
     if (RTS_PRODUCE[u.id] !== undefined) u.produceTime = RTS_PRODUCE[u.id];
     if (u.id === 'infantry' && !(u.abilities ?? []).includes('build')) u.abilities = [...(u.abilities ?? []), 'build'];
   }
+  // phase 15b: artillery shells are made only at the shell works (no other factory type lists them)
+  if (defs.ammoTypes.some((a) => a.id === 'artillery_shells')) {
+    for (const b of defs.buildings) if (b.id === 'munitions_plant' && !b.produces.includes('artillery_shells')) b.produces.push('artillery_shells');
+  }
   if (materialsAmmo && !defs.ammoTypes.some((a) => a.id === 'materials')) defs.ammoTypes.push(structuredClone(materialsAmmo));
   for (const b of defs.buildings) if (b.kind === 'factory' && !b.produces.includes('materials')) b.produces.push('materials');
   return defs;
@@ -49,6 +57,8 @@ export function rtsRules(rules) {
   rules.construction.guardKeepBuilders = 1;
   if (rules.retreat) rules.retreat.resumeFuelFraction = 0.7;
   rules.production = { enabled: true, maxQueue: 20 };
+  // phase 15d: hiding costs vision in RTS worlds
+  rules.orders = { ...(rules.orders ?? {}), camoDetectionMul: RTS_CAMO_DETECTION_MUL };
   return rules;
 }
 

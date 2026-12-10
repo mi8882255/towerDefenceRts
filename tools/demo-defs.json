@@ -210,6 +210,29 @@
           "name": "Будматеріали"
         }
       }
+    },
+    {
+      "id": "artillery_shells",
+      "name": "Artillery Shells",
+      "damage": 70,
+      "vsArmor": {
+        "infantry": 1.5,
+        "light": 1.3,
+        "armored": 0.8,
+        "structure": 1.0,
+        "air": 0
+      },
+      "splashRadius": 1.5,
+      "cost": 6,
+      "color": "#ffb347",
+      "loc": {
+        "ru": {
+          "name": "Артиллерийские снаряды"
+        },
+        "uk": {
+          "name": "Артилерійські снаряди"
+        }
+      }
     }
   ],
   "weapons": [
@@ -436,6 +459,62 @@
           "name": "Бомба"
         }
       }
+    },
+    {
+      "id": "howitzer_gun",
+      "name": "Howitzer",
+      "range": 15,
+      "minRange": 4,
+      "reloadTime": 7,
+      "projectileSpeed": 6,
+      "accuracy": 0.5,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "artillery_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 360,
+      "indirect": true,
+      "scatter": 2.5,
+      "friendlyFire": true,
+      "loc": {
+        "ru": {
+          "name": "Гаубица"
+        },
+        "uk": {
+          "name": "Гаубиця"
+        }
+      }
+    },
+    {
+      "id": "battery_gun",
+      "name": "Battery Guns",
+      "range": 16,
+      "minRange": 4,
+      "reloadTime": 7,
+      "projectileSpeed": 6,
+      "accuracy": 0.5,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "artillery_shells"
+      ],
+      "targets": [
+        "ground"
+      ],
+      "fireArc": 360,
+      "indirect": true,
+      "scatter": 2.5,
+      "friendlyFire": true,
+      "loc": {
+        "ru": {
+          "name": "Батарейные орудия"
+        },
+        "uk": {
+          "name": "Батарейні гармати"
+        }
+      }
     }
   ],
   "towers": [
@@ -628,6 +707,37 @@
         "uk": {
           "name": "ПТ-засідка",
           "description": "Замасковане протитанкове знаряддя: приховане, доки не вистрелить або ворог не підійде впритул. Перший залп із засідки б'є по колоні, але знайдене знаряддя тендітне."
+        }
+      }
+    },
+    {
+      "id": "artillery_battery",
+      "name": "Artillery Battery",
+      "cost": 700,
+      "hp": 450,
+      "armorClass": "structure",
+      "turnRate": 30,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.5,
+      "weapons": [
+        "battery_gun"
+      ],
+      "ammoCapacity": 24,
+      "buildTime": 10,
+      "crew": 3,
+      "materials": 400,
+      "locked": true,
+      "upgrades": [],
+      "color": "#7a6a3a",
+      "description": "Long-range battery (16 tiles, minimum 4): splash shells with scatter, friendly fire included. Expensive, slow to build (crew of 3), fragile and hungry for costly shells; sees only 4 tiles, so it needs spotters or a watch zone (setFireTarget). Reconnaissance research lets it bombard fogged points.",
+      "loc": {
+        "ru": {
+          "name": "Артиллерийская батарея",
+          "description": "Дальнобойная батарея (16 клеток, ближе 4 — мёртвая зона): фугасные снаряды с разбросом, задевает и своих. Дорогая, долго строится (бригада 3), хрупкая, жрёт дорогие снаряды; видит лишь на 4 клетки — нужны корректировщики или зона наблюдения (setFireTarget). После «Артиллерийской разведки» бьёт и по туману."
+        },
+        "uk": {
+          "name": "Артилерійська батарея",
+          "description": "Далекобійна батарея (16 клітинок, ближче 4 — мертва зона): фугасні снаряди з розкидом, зачіпає й своїх. Дорога, довго будується (бригада 3), тендітна, їсть дорогі снаряди; бачить лише на 4 клітинки — потрібні коригувальники або зона спостереження (setFireTarget). Після «Артилерійської розвідки» б'є й по туману."
         }
       }
     }
@@ -971,6 +1081,47 @@
           "description": "Гелікоптер постачання летить до споживача напряму й не обмежений дальністю обслуговування, тож постачає вежі далеко від доріг. Мало вантажу; вразливий до ППО."
         }
       }
+    },
+    {
+      "id": "howitzer",
+      "name": "Howitzer",
+      "cost": 450,
+      "hp": 250,
+      "armorClass": "light",
+      "turnRate": 40,
+      "detectionRange": 4,
+      "detectionAccuracy": 0.5,
+      "weapons": [
+        "howitzer_gun"
+      ],
+      "ammoCapacity": 8,
+      "movement": "ground",
+      "mobility": "tracked",
+      "speed": 0.6,
+      "behavior": "assault",
+      "bounty": 120,
+      "radius": 0.55,
+      "color": "#6b6b4a",
+      "locked": true,
+      "requiresBuilding": "barracks",
+      "fuel": 100,
+      "fuelUse": 1,
+      "retreatAmmo": 0,
+      "retreatFuel": 0.2,
+      "retreatHp": null,
+      "fuelPerShot": 0,
+      "description": "Self-propelled howitzer: fires over 15 tiles (not closer than 4), splash shells that also hit your own units near the target. Slow, inaccurate, fragile and holds only 8 shells (expensive, made at the shell works): without a spotter it only hits what it sees itself (4 tiles) - give it a scout, a watch zone (watch) or a bombard order. Shells land within a circle; blind fire at fogged points needs Artillery Reconnaissance. Escort it: a fast raid kills it.",
+      "loc": {
+        "ru": {
+          "name": "Самоходная гаубица",
+          "description": "Бьёт на 15 клеток (ближе 4 — не может) фугасными снарядами по площади; осколки задевают и своих рядом с целью. Медленная, неточная, хрупкая, всего 8 снарядов (дорогие, делает снарядный цех). Сама видит лишь на 4 клетки: нужен корректировщик (разведчик, замаскированная позиция), зона наблюдения (watch) или приказ «обстрел». Снаряды ложатся в круг разброса; огонь по туману — только после «Артиллерийской разведки». Прикрывайте её: быстрый рейд убивает."
+        },
+        "uk": {
+          "name": "Самохідна гаубиця",
+          "description": "Б'є на 15 клітинок (ближче 4 — не може) фугасними снарядами по площі; уламки зачіпають і своїх поруч із ціллю. Повільна, неточна, тендітна, лише 8 снарядів (дорогі, виробляє снарядний цех). Сама бачить лише на 4 клітинки: потрібен коригувальник (розвідник, замаскована позиція), зона спостереження (watch) або наказ «обстріл». Снаряди лягають у коло розкиду; вогонь по туману — лише після «Артилерійської розвідки». Прикривайте її: швидкий рейд її знищує."
+        }
+      },
+      "abilities": []
     }
   ],
   "buildings": [
@@ -1726,6 +1877,108 @@
         "uk": {
           "name": "Маскування",
           "description": "Піхота, БТР і танки, що окопалися за наказом «засідка», невидимі, доки не відкриють вогонь."
+        }
+      }
+    },
+    {
+      "id": "research_artillery",
+      "name": "Artillery",
+      "scope": "global",
+      "cost": 600,
+      "researchTime": 60,
+      "appliesTo": {
+        "kind": "any",
+        "ids": []
+      },
+      "effects": [
+        {
+          "type": "unlock",
+          "defId": "howitzer"
+        },
+        {
+          "type": "unlock",
+          "defId": "artillery_battery"
+        }
+      ],
+      "description": "Unlocks the self-propelled howitzer and the artillery battery (shells are made only at the shell works, slowly).",
+      "loc": {
+        "ru": {
+          "name": "Артиллерия",
+          "description": "Открывает самоходную гаубицу и артиллерийскую батарею (снаряды делает только снарядный цех, медленно)."
+        },
+        "uk": {
+          "name": "Артилерія",
+          "description": "Відкриває самохідну гаубицю й артилерійську батарею (снаряди виробляє лише снарядний цех, повільно)."
+        }
+      }
+    },
+    {
+      "id": "research_artillery_recon",
+      "name": "Artillery Reconnaissance",
+      "scope": "global",
+      "cost": 500,
+      "researchTime": 50,
+      "requires": [
+        "research_artillery"
+      ],
+      "appliesTo": {
+        "kind": "any",
+        "ids": [
+          "howitzer",
+          "artillery_battery"
+        ]
+      },
+      "effects": [
+        {
+          "type": "grantAbility",
+          "ability": "blindFire"
+        }
+      ],
+      "description": "Howitzers and batteries may bombard points nobody sees (fog): three times the scatter. Spotters and watch zones still work better.",
+      "loc": {
+        "ru": {
+          "name": "Артиллерийская разведка",
+          "description": "Гаубицы и батареи могут обстреливать точки, которых никто не видит (туман): разброс втрое больше. Корректировщики и зоны наблюдения по-прежнему точнее."
+        },
+        "uk": {
+          "name": "Артилерійська розвідка",
+          "description": "Гаубиці й батареї можуть обстрілювати точки, яких ніхто не бачить (туман): розкид утричі більший. Коригувальники й зони спостереження, як і раніше, точніші."
+        }
+      }
+    },
+    {
+      "id": "research_ballistic_tables",
+      "name": "Ballistic Tables",
+      "scope": "global",
+      "cost": 450,
+      "researchTime": 45,
+      "requires": [
+        "research_artillery"
+      ],
+      "appliesTo": {
+        "kind": "any",
+        "ids": [
+          "howitzer",
+          "artillery_battery"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "scatter",
+          "op": "mul",
+          "value": 0.7
+        }
+      ],
+      "description": "Shell scatter of howitzers and batteries is 30% smaller.",
+      "loc": {
+        "ru": {
+          "name": "Баллистические таблицы",
+          "description": "Разброс снарядов гаубиц и батарей на 30% меньше."
+        },
+        "uk": {
+          "name": "Балістичні таблиці",
+          "description": "Розкид снарядів гаубиць і батарей на 30% менший."
         }
       }
     }

@@ -97,7 +97,8 @@ describe('default world', () => {
     expect(unit('supply_truck').produceTime).toBe(10);
     expect(unit('tank').produceTime).toBeGreaterThanOrEqual(25);
     expect(unit('attack_plane').produceTime).toBe(45);
-    for (const t of w.towers) { expect(t.buildTime, t.id).toBeGreaterThanOrEqual(30); expect(t.buildTime, t.id).toBeLessThanOrEqual(90); expect(t.crew).toBe(2); }
+    // (phase 15b: the artillery battery is the slow, 3-man exception)
+    for (const t of w.towers.filter((x) => x.id !== 'artillery_battery')) { expect(t.buildTime, t.id).toBeGreaterThanOrEqual(30); expect(t.buildTime, t.id).toBeLessThanOrEqual(90); expect(t.crew).toBe(2); }
     expect(w.towers.find((t) => t.id === 'flak_tower')!.buildTime).toBeGreaterThanOrEqual(40);
     for (const b of w.buildings.filter((x) => x.kind !== 'hq')) { expect(b.buildTime, b.id).toBeGreaterThanOrEqual(40); expect(b.buildTime, b.id).toBeLessThanOrEqual(120); }
     // starting builders: a free wave at 0 per side that starts two sites

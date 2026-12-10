@@ -80,6 +80,9 @@
       "enabled": true,
       "maxQueue": 20
     },
+    "orders": {
+      "camoDetectionMul": 0.8
+    },
     "offRoad": true
   },
   "armorClasses": [
