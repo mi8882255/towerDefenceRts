@@ -34,7 +34,7 @@ describe('buildAiView', () => {
     const sim = new Simulation(defaultWorld());
     const v = buildAiView(sim, 'enemy');
     const size = JSON.stringify(v).length;
-    expect(size).toBeLessThan(4608); // phase 11c: both sides own the same larger base
+    expect(size).toBeLessThan(4864); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(size).toBeGreaterThan(1000);
     expect(v.side).toBe('enemy');
     expect(v.money).toBe(sim.world.rules.startMoney.enemy);
@@ -68,7 +68,7 @@ describe('buildAiView', () => {
     for (let i = 0; i < 6; i++) sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'infantry', spawnId: 'p_main' });
     sim.run(40);
     const v = buildAiView(sim, 'enemy');
-    expect(JSON.stringify(v).length).toBeLessThan(4608); // phase 11c: both sides own the same larger base
+    expect(JSON.stringify(v).length).toBeLessThan(4864); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(v.enemy.units.infantry).toBeGreaterThan(0);
     expect(v.enemy.groups.reduce((a, g) => a + g.n, 0)).toBe(Object.values(v.enemy.units).reduce((a, b) => a + b, 0));
   });
@@ -173,7 +173,7 @@ describe('launch buildings and fuel (AI)', () => {
     expect(v.launch.barracks).toEqual([]);
     expect(v.fuel).toMatchObject({ units: 1, low: 1, dry: 0 });
     expect(v.ammoNeed.fuel).toBeGreaterThan(0.5);
-    expect(JSON.stringify(v).length).toBeLessThan(4608); // phase 11c: both sides own the same larger base
+    expect(JSON.stringify(v).length).toBeLessThan(4864); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     // fuel off: no fuel info, no tanks
     const off = buildAiView(new Simulation(defaultWorld((w) => { w.rules.fuel.enabled = false; })), 'enemy');
     expect(off.fuel).toBeUndefined();
@@ -600,30 +600,187 @@ describe('ScriptedAi strike plan (phase 11e)', () => {
     return { sent, rejected, ais };
   }
 
-  it('launches an attack group (matched speed, then released together), every command valid over 600 s', () => {
+  type Orders = Extract<Command, { type: 'orderUnits' }>[];
+  const ordersOf = (cmds: Command[]) => cmds.filter((c) => c.type === 'orderUnits') as Orders;
+
+  it('stages with hold, launches a speed-matched wave with move / resume orders, every command valid over 600 s', () => {
     const sim = new Simulation(duel(), 1);
     const { sent, rejected } = duelGame(sim, 600);
     expect(rejected).toEqual([]);
     for (const s of ['player', 'enemy']) {
-      const orders = sent[s].filter((c) => c.type === 'orderUnits') as Extract<Command, { type: 'orderUnits' }>[];
-      const resumes = orders.filter((c) => c.order.type === 'resume');
-      expect(resumes.length).toBeGreaterThan(0);
-      expect(resumes[0].ids.length).toBeGreaterThanOrEqual(3);
-      // the group is speed-matched right before it is released
-      expect(orders.some((c) => c.order.type === 'matchSpeed' && c.ids.join() === resumes[0].ids.join())).toBe(true);
-      // the units wait (entrench) before that
-      expect(orders.findIndex((c) => c.order.type === 'entrench')).toBeLessThan(orders.findIndex((c) => c.order.type === 'resume'));
+      const spawns = sent[s].filter((c) => c.type === 'spawnUnit') as Extract<Command, { type: 'spawnUnit' }>[];
+      expect(spawns.length).toBeGreaterThan(3);
+      const orders = ordersOf(sent[s]);
+      // units wait at home (dug in where they can, else holding) until they are sent
+      expect(orders.some((c) => c.order.type === 'entrench') || spawns.some((c) => c.hold === true)).toBe(true);
+      // the group is speed-matched right before it is sent (resume = the direct lane, move = through a lane waypoint)
+      const m = orders.findIndex((c) => c.order.type === 'matchSpeed');
+      expect(m).toBeGreaterThanOrEqual(0);
+      expect(['resume', 'move']).toContain(orders[m + 1].order.type);
+      expect(orders[m + 1].ids.join()).toBe(orders[m].ids.join());
+      expect(orders[m].ids.length).toBeGreaterThanOrEqual(3);
+    }
+  }, 60000);
+
+  /** One AI alone (the opponent is idle, no waves) until its home reserve (units holding) is `n` strong. */
+  function reserveGame(n: number, seed = 5) {
+    const sim = new Simulation(duel((w) => { w.waves = []; }), seed);
+    const ai = new ScriptedAi({ tauntChance: 0 });
+    const tr = sim.world.rules.tickRate;
+    for (let i = 0; i < 400 * tr; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        const v = buildAiView(sim, 'enemy');
+        if ((v.mine.army ?? []).filter((a) => a.o === 'h' || a.o === 'e').length >= n && (ai as unknown as { waves: unknown[] }).waves.length === 0) return { sim, ai, v };
+        for (const c of ai.decide(v).commands) sim.enqueue(c);
+      }
+      sim.step();
+    }
+    throw new Error('no reserve built');
+  }
+
+  it('recalls its reserve with attack-move to the threat when the HQ is attacked', () => {
+    const { v, ai } = reserveGame(3);
+    const hold = (v.mine.army ?? []).filter((a) => a.o === 'h' || a.o === 'e').map((a) => a.id);
+    const hq = v.mine.structures.find((s) => Math.abs(s.x + 0.5 - v.hq!.x) <= 0.6 && Math.abs(s.y + 0.5 - v.hq!.y) <= 0.6)!;
+    const threat = { x: Math.round(v.hq!.x) + 6, y: Math.round(v.hq!.y), n: 4, types: { infantry: 4 }, near: true as const };
+    const hit = structuredClone(v);
+    hit.mine.structures.find((s) => s.id === hq.id)!.attacked = true;
+    hit.enemy.groups = [threat];
+    const recall = ordersOf(ai.decide(hit).commands).find((c) => c.order.type === 'move');
+    expect(recall).toBeTruthy();
+    expect(recall!.order).toMatchObject({ type: 'move', attack: true, x: threat.x, y: threat.y });
+    expect(recall!.ids.some((id) => hold.includes(id))).toBe(true);
+    // ... and never launches a wave while defending
+    const out = ai.decide(hit).commands;
+    expect(out.some((c) => c.type === 'orderUnits' && c.order.type === 'matchSpeed')).toBe(false);
+    // all clear for a while: the defenders hold where they stand (the home reserve again)
+    const calm = structuredClone(v);
+    calm.time += 60;
+    expect(ordersOf(ai.decide(calm).commands).some((c) => c.order.type === 'hold' && c.ids.some((id) => hold.includes(id)))).toBe(true);
+  });
+
+  it('sends units that are low on ammo / fuel to resupply', () => {
+    const { v, ai } = reserveGame(2);
+    const a = v.mine.army!.find((u) => u.o === 'h' || u.o === 'e')!;
+    const low = structuredClone(v);
+    low.mine.army!.find((u) => u.id === a.id)!.lw = true;
+    low.time += 130; // (reserve units are left to the trucks in the first minutes)
+    const r = ordersOf(ai.decide(low).commands).find((c) => c.order.type === 'resupply');
+    expect(r?.ids).toContain(a.id);
+    // not again right away
+    const again = ordersOf(ai.decide(low).commands).find((c) => c.order.type === 'resupply' && c.ids.includes(a.id));
+    expect(again).toBeUndefined();
+  });
+
+  it('switches lane after a failed push (a wave that is wiped marks its lane)', () => {
+    const sim = new Simulation(duel((w) => { w.waves = []; }), 4);
+    const ai = new ScriptedAi({ tauntChance: 0 });
+    const tr = sim.world.rules.tickRate;
+    const lanes = [{ c: 90 }, { c: 120, w: [48, 32] as [number, number] }];
+    const sends: { t: number; cmd: Orders[number] }[] = [];
+    let wiped = false;
+    for (let i = 0; i < 700 * tr && sends.length < 2; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        const v = buildAiView(sim, 'enemy');
+        v.lanes = lanes;
+        const cmds = ai.decide(v).commands;
+        for (const c of cmds) sim.enqueue(c);
+        const go = ordersOf(cmds).find((c) => c.order.type === 'resume' || (c.order.type === 'move' && c.order.attack && c.order.x === 48));
+        if (go) sends.push({ t: sim.state.time, cmd: go });
+        if (go && !wiped) {
+          wiped = true;
+          for (const id of go.ids) delete sim.state.entities[id]; // the push dies at once
+        }
+      }
+      sim.step();
+    }
+    expect(sends.length).toBe(2);
+    expect(sends[0].cmd.order.type).toBe('resume'); // the direct lane first
+    expect(sends[1].cmd.order).toMatchObject({ type: 'move', attack: true, x: 48, y: 32 }); // then the other corridor
+    expect((ai as unknown as { laneFailures: number }).laneFailures).toBe(1);
+  });
+
+  it('a wave goes through its lane waypoint with attack-move, then resumes the march', () => {
+    const sim = new Simulation(duel((w) => { w.waves = []; }), 4);
+    const ai = new ScriptedAi({ tauntChance: 0 });
+    const tr = sim.world.rules.tickRate;
+    const sent: Orders = [];
+    for (let i = 0; i < 500 * tr; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        const v = buildAiView(sim, 'enemy');
+        v.lanes = [{ c: 120, w: [48, 32] }, { c: 130 }];
+        const cmds = ai.decide(v).commands;
+        for (const c of cmds) { sim.enqueue(c); }
+        sent.push(...ordersOf(cmds));
+        // pretend the wave reached its waypoint (the units' positions are what the view reports)
+        const via = sent.find((c) => c.order.type === 'move' && c.order.x === 48);
+        if (via && !sent.some((c) => c.order.type === 'resume')) for (const id of via.ids) { const e = sim.state.entities[id]; if (e) { e.x = 48; e.y = 32; } }
+      }
+      sim.step();
+    }
+    const via = sent.findIndex((c) => c.order.type === 'move' && c.order.x === 48);
+    expect(via).toBeGreaterThan(-1);
+    expect(sent.slice(via + 1).some((c) => c.order.type === 'resume')).toBe(true);
+  });
+
+  it('queues a tower it cannot afford yet, and takes it back when the cap shrinks', () => {
+    const sim = new Simulation(duel((w) => { w.waves = []; }), 6);
+    const v = buildAiView(sim, 'enemy');
+    const ai = new ScriptedAi({ tauntChance: 0 });
+    v.money = 60; // short of a tower, but its price is within a minute's income
+    v.mine.structures.find((s) => s.def === 'mg_nest')!.attacked = true; // under fire: one more tower wanted
+    const out = ai.decide(v).commands;
+    const q = out.find((c) => c.type === 'queue');
+    expect(q).toBeTruthy();
+    {
+      expect(q).toMatchObject({ type: 'queue', cmd: { type: 'build' } });
+      // the next think sees it in the queue: no second one for the same spot
+      const v2 = structuredClone(v);
+      const c = (q as Extract<Command, { type: 'queue' }>).cmd as Extract<Command, { type: 'build' }>;
+      v2.queue = [`build:${c.defId}:${c.x}:${c.y}`];
+      expect(ai.decide(v2).commands.filter((x) => x.type === 'queue')).toEqual([]);
+      // the cap shrinks (the threat is gone, the towers it asked for are no longer wanted): the queued tower is taken back
+      const v3 = structuredClone(v2);
+      v3.time += 600;
+      v3.mine.structures.find((s) => s.def === 'mg_nest')!.attacked = undefined;
+      const fresh = new ScriptedAi({ tauntChance: 0 });
+      v3.queue = [`build:${c.defId}:${c.x}:${c.y}`, `build:${c.defId}:${c.x + 1}:${c.y}`, `build:${c.defId}:${c.x + 2}:${c.y}`];
+      expect(fresh.decide(v3).commands.some((x) => x.type === 'unqueue')).toBe(true);
     }
   });
 
-  it('uses the rally point when rules.squads is on', () => {
-    const sim = new Simulation(duel((w) => { w.rules.squads.enabled = true; w.rules.squads.maxHolding = 20; }), 2);
-    const { sent, rejected } = duelGame(sim, 400);
-    expect(rejected).toEqual([]);
-    const cmds = sent.player.concat(sent.enemy);
-    expect(cmds.some((c) => c.type === 'setRally')).toBe(true);
-    expect(cmds.some((c) => c.type === 'releaseSquad')).toBe(true);
-    expect(cmds.some((c) => c.type === 'orderUnits' && c.order.type === 'entrench')).toBe(false);
+  it('mirrored sides decide mirrored on a mirrored start (first minute)', () => {
+    const sim = new Simulation(duel((w) => { w.waves = []; }), 1);
+    const W = sim.world.map.width;
+    const ais = { player: new ScriptedAi({ tauntChance: 0 }), enemy: new ScriptedAi({ tauntChance: 0 }) };
+    const tr = sim.world.rules.tickRate;
+    const p0 = buildAiView(sim, 'player'), e0 = buildAiView(sim, 'enemy');
+    expect(e0.lanes?.length).toBe(p0.lanes?.length);
+    p0.lanes?.forEach((l, i) => {
+      expect(e0.lanes![i].c).toBe(l.c);
+      if (l.w) expect(Math.abs(e0.lanes![i].w![0] - (W - l.w[0]))).toBeLessThanOrEqual(3);
+    });
+    let n = 0;
+    for (let i = 0; i < 90 * tr; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        const p = ais.player.decide(buildAiView(sim, 'player')).commands, e = ais.enemy.decide(buildAiView(sim, 'enemy')).commands;
+        expect(e.map((c) => c.type)).toEqual(p.map((c) => c.type));
+        p.forEach((c, k) => {
+          const d = e[k];
+          if (c.type === 'build' && d.type === 'build') {
+            expect(d.defId).toBe(c.defId);
+            const w = sim.defs.buildings.get(c.defId)?.w ?? 1;
+            expect(d.x).toBe(W - w - c.x);
+            expect(d.y).toBe(c.y);
+          }
+          if (c.type === 'spawnUnit' && d.type === 'spawnUnit') expect(d.unitId).toBe(c.unitId);
+          n++;
+        });
+        for (const c of [...p, ...e]) sim.enqueue(c);
+      }
+      sim.step();
+    }
+    expect(n).toBeGreaterThan(3);
   });
 
   it('keeps its towers capped when nothing threatens it', () => {

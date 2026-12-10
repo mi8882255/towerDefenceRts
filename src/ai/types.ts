@@ -75,7 +75,20 @@ export interface AiArmyUnit {
   held?: true;
   /** retreating / rearming (sustain): leave it alone */
   away?: true;
+  /** standing order: h hold, m move, a attack-move, e entrench / ambush, g guard (missing = none: default advance) */
+  o?: 'h' | 'm' | 'a' | 'e' | 'g';
+  /** move / attack-move order: it has reached its point */
+  arr?: true;
+  /** low on ammo or fuel (ammo <= 25 %, fuel <= 30 %): a resupply order is due */
+  lw?: true;
 }
+
+/**
+ * An attack lane from my HQ to the opponent HQ (phase 12e), cheapest first: `w` = one waypoint to attack-move through
+ * (missing = the direct route), `c` = route cost (time at road speed), `t` = cost of the visible opponent towers
+ * covering it (missing = none seen).
+ */
+export interface AiLane { w?: [number, number]; c: number; t?: number }
 
 /** A group of my own combat units (for orderUnits): centre and unit ids. */
 export interface AiSquad { x: number; y: number; ids: number[]; types: Record<string, number>; dug?: number }
@@ -184,6 +197,10 @@ export interface AiView {
   spawns: string[];
   /** building def named by some unit's `needs` -> my finished buildings of it (spawnUnit fromId); [] = none */
   launch: Record<string, number[]>;
+  /** attack lanes to the opponent HQ for the army mode (rules.offRoad on; empty = just march by default) */
+  lanes?: AiLane[];
+  /** my command queue (phase 12b), e.g. "build:cannon_tower:12:5", "research:x", "unit:tank" */
+  queue?: string[];
   /** rules.squads on: unit cap at the rally point and whether my rally point is set (scripted AI only) */
   rally?: { max: number; set: boolean };
   /** rules.fuel on: my fuel situation */

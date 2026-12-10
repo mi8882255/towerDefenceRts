@@ -3,10 +3,11 @@
  * Read-only on the simulation: only queries stats/grid/pathfinding, never mutates state.
  */
 import type { Layer, Side } from '../core/schema';
-import type { Entity, EntityKind, SimContext } from '../core/types';
+import type { Command, Entity, EntityKind, SimContext } from '../core/types';
 import { canPlace } from '../core/grid';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
 import { computeVisibility } from '../core/visibility';
+import { attackLanes } from './lanes';
 import {
   effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
@@ -162,6 +163,16 @@ function spread<T extends { x: number; y: number }>(sorted: T[], n: number, gap:
   return out;
 }
 
+function queueItem(c: Command): string {
+  switch (c.type) {
+    case 'build': return `build:${c.defId}:${c.x}:${c.y}`;
+    case 'research': return `research:${c.upgradeId}`;
+    case 'spawnUnit': return `unit:${c.unitId}`;
+    case 'upgradeEntity': return `up:${c.upgradeId}:${c.entityId}`;
+    default: return c.type;
+  }
+}
+
 function countInto(rec: Record<string, number>, key: string, n = 1): void {
   rec[key] = (rec[key] ?? 0) + n;
 }
@@ -195,6 +206,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const squadCl: { sx: number; sy: number; n: number; ids: number[]; types: Record<string, number>; dug: number }[] = [];
   let buildingIncome = 0;
   const army: AiArmyUnit[] = [];
+  const fuelType = fuelRuleOn(world.rules) ? world.rules.fuel.ammoType : undefined;
   for (const e of mineAll) {
     if (e.kind === 'unit') {
       const u = defs.units.get(e.defId);
@@ -204,6 +216,16 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
           const a: AiArmyUnit = { id: e.id, def: e.defId, x: r0(e.x), y: r0(e.y) };
           if (e.state === 'retreating' || e.state === 'rearming') a.away = true;
           else if (e.state === 'holding' || e.state === 'entrenched' || e.order?.type === 'entrench') a.held = true;
+          const o = e.order;
+          if (o) {
+            a.o = o.type === 'move' ? (o.attack ? 'a' : 'm') : o.type === 'hold' ? 'h' : 'e';
+            if (o.type === 'move' && o.arrived) a.arr = true;
+          } else if (e.guardOf !== undefined) a.o = 'g';
+          const cap = entityStat(ctx, e, 'ammoCapacity');
+          let have = 0;
+          for (const k in e.ammo) have += e.ammo[k];
+          if ((cap > 0 && !hasInfiniteAmmo(ctx, e) && entityWeapons(ctx, e).length && have <= 0.25 * cap) ||
+              (fuelType && e.fuel !== undefined && u.fuel > 0 && e.fuel <= 0.3 * u.fuel)) a.lw = true;
           army.push(a);
         }
         if (e.layer === 'ground') {
@@ -301,7 +323,6 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (b.needsResource) info.res = true;
     return info;
   });
-  const fuelType = fuelRuleOn(world.rules) ? world.rules.fuel.ammoType : undefined;
   // completed own buildings by def (launch points for units with requiresBuilding)
   const launchFrom = new Map<string, number[]>();
   for (const e of mineAll) {
@@ -476,6 +497,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     return s;
   });
 
+  const lanes = attackLanes(sim, side, hq, enemyHq, theirs);
   return {
     side,
     time: r0(state.time),
@@ -495,6 +517,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     needsLab, hasLab, localUpgrades, ammoNeed,
     spawns: world.map.spawns.filter((s) => s.side === side).map((s) => s.id),
     launch,
+    ...(lanes.length ? { lanes } : {}),
+    ...(me.queue?.length ? { queue: me.queue.map(queueItem) } : {}),
     ...(world.rules.squads.enabled ? { rally: { max: world.rules.squads.maxHolding, set: !!me.rally } } : {}),
     ...(fuel ? { fuel } : {}),
     ...(world.rules.roles[side] !== 'full' ? { role: world.rules.roles[side] as 'structures' | 'units' } : {}),

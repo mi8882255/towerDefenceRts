@@ -27,7 +27,7 @@
  */
 import type { Command, EntityId } from '../core/types';
 import { roleAllows } from '../core/economy';
-import type { AiController, AiDecision, AiTowerInfo, AiUnitInfo, AiView, Dps } from './types';
+import type { AiController, AiDecision, AiLane, AiTowerInfo, AiUnitInfo, AiView, Dps } from './types';
 
 /** Can the unit be sent right now (no launch building needed, or I own a finished one)? */
 export const launchable = (v: AiView, u: AiUnitInfo): boolean => !u.needs || (v.launch[u.needs]?.length ?? 0) > 0;
@@ -41,6 +41,24 @@ const ESCALATE_AFTER = 240;
 const TARGET_BASE = 1800;
 const TARGET_PER_LEVEL = 800;
 const TARGET_PER_SECOND = 0.3;
+/** lane score = cost x (1 + towers / LANE_TOWER_K + LANE_FAIL_W x failures); a failure counts half after FAIL_HALF_LIFE s */
+const LANE_TOWER_K = 800;
+const LANE_FAIL_W = 0.8;
+const FAIL_HALF_LIFE = 600;
+/** two lanes with waypoints this close (tiles) are the same lane */
+const LANE_SAME = 8;
+/** a wave is "at" its waypoint within this many tiles */
+const WAYPOINT_REACH = 6;
+/** defenders stay on alert this long (s) after the last sign of a threat */
+const DEFEND_LINGER = 15;
+const RESUPPLY_COOLDOWN = 40;
+/** the launched group should be worth OUTWEIGH x what the opponent shows (up to MAX_GOAL x the base target); STALL_AFTER s without a launch: go anyway */
+const OUTWEIGH = 1.3;
+const MAX_GOAL = 2.5;
+const STALL_AFTER = 400;
+
+/** A group sent out together: its lane, the waypoints to attack-move through (the last is the opponent HQ), progress. */
+interface Wave { ids: Set<number>; n0: number; lane: AiLane | null; wps: [number, number][]; wp: number; at: number }
 
 const TAUNTS: Record<string, string[]> = {
   ru: [
@@ -92,12 +110,24 @@ export class ScriptedAi implements AiController {
   private owned = new Set<number>();
   private launched = new Set<number>();
   private pending = new Map<string, number>();
-  private waveAt = -1;
+  private waves: Wave[] = [];
+  /** failed pushes per lane (x = y = -1: the direct lane), decaying */
+  private fails: { x: number; y: number; n: number; at: number }[] = [];
+  /** units recalled to defend, where, and when a threat was last seen */
+  private defending = new Set<number>();
+  private threatPoint: { x: number; y: number } | null = null;
+  private threatAt = -Infinity;
+  private resupplied = new Map<number, number>();
+  /** counters (diagnostics / tests) */
+  laneFailures = 0;
+  recalls = 0;
+  resupplies = 0;
   private lastProgressAt = 0;
   private lastEscalateAt = 0;
   private prevStructs = Infinity;
   private prevHq = Infinity;
   private firstLaunchAt = Infinity;
+  private lastLaunchAt = 0;
   private target = 0;
   private stagedCost = 0;
   private launchIdx = 0;
@@ -168,6 +198,23 @@ export class ScriptedAi implements AiController {
     const factories = v.mine.structures.filter((s) => buildingInfo.get(s.def)?.kind === 'factory');
     const factoryDef = v.buildings.filter((b) => b.kind === 'factory').sort((a, b) => (b.produces?.length ?? 0) - (a.produces?.length ?? 0) || a.cost - b.cost)[0];
     const usedSpots = new Set<string>();
+    // ---- my command queue (executes by itself when the money is there): its cost is already spoken for
+    const queue = v.queue ?? [];
+    let queuedCost = 0, queuedTowers = 0, queuedResearch = 0;
+    queue.forEach((item) => {
+      const [kind, id, x, y] = item.split(':');
+      if (kind === 'build') {
+        queuedCost += towerInfo.get(id)?.cost ?? buildingInfo.get(id)?.cost ?? 0;
+        if (towerInfo.has(id)) queuedTowers++;
+        usedSpots.add(`${x},${y}`);
+      } else if (kind === 'research') {
+        queuedCost += v.research.find((r) => r.id === id)?.cost ?? 0;
+        queuedResearch++;
+      }
+    });
+    money -= queuedCost;
+    const canQueue = () => queue.length + queuedNow < 2;
+    let queuedNow = 0;
     const buildingSpot = (w: number, h: number) => {
       const at = v.spots.building.find((b) => b.w === w && b.h === h)?.at.find(([x, y]) => !usedSpots.has(`${x},${y}`));
       if (at) usedSpots.add(`${at[0]},${at[1]}`);
@@ -246,14 +293,19 @@ export class ScriptedAi implements AiController {
       }
     }
 
-    let saving = false;
+    let saving = queuedCost > 0;
+    // a queued tower that the shrunken cap no longer wants is taken back out of the queue
+    if (canBuild && queuedTowers > 0 && groundTowers + queuedTowers > minTowers && !full()) {
+      const idx = queue.map((q, i) => [q, i] as const).filter(([q]) => q.startsWith('build:') && towerInfo.has(q.split(':')[1])).map(([, i]) => i).pop();
+      if (idx !== undefined) { cmds.push({ type: 'unqueue', side, index: idx }); queuedTowers--; }
+    }
     for (let i = 0; i < 2 && canBuild && !full(); i++) {
       let pick: AiTowerInfo | undefined;
       let spot: { x: number; y: number } | undefined;
       if (aaCount + i < wantAA) {
         pick = v.towers.filter(isAA).sort((a, b) => airScore(b.dps) / b.cost - airScore(a.dps) / a.cost)[0];
         spot = pick && (takeSpot(base) ?? takeSpot(spots));
-      } else if (groundTowers + i < minTowers) {
+      } else if (groundTowers + queuedTowers + i < minTowers) {
         // cost-effective against what we've seen; with heavy pressure prefer raw firepower
         // diminishing returns: what my towers already cover against a class counts less
         const have: Record<string, number> = {};
@@ -264,7 +316,14 @@ export class ScriptedAi implements AiController {
         spot = pick && takeSpot(spots);
       }
       if (!pick || !spot) break;
-      if (!spend(pick.cost)) { saving = true; break; } // defence first: save up for it
+      if (!spend(pick.cost)) {
+        saving = true; // defence first: save up for it (the queue builds it the moment the money is there)
+        if (canQueue() && v.money + 60 * v.income >= pick.cost) {
+          cmds.push({ type: 'queue', side, cmd: { type: 'build', side, defId: pick.id, x: spot.x, y: spot.y } });
+          queuedNow++;
+        }
+        break;
+      }
       cmds.push({ type: 'build', side, defId: pick.id, x: spot.x, y: spot.y });
       notable = true;
     }
@@ -283,6 +342,10 @@ export class ScriptedAi implements AiController {
         const rank = (what: string) => (aaFirst && /air|unlock/.test(what) ? 0 : 1);
         const r = [...v.research].sort((a, b) => rank(a.what) - rank(b.what) || a.cost - b.cost)[0];
         if (money - r.cost >= RICH && spend(r.cost)) cmds.push({ type: 'research', side, upgradeId: r.id });
+        else if (!queuedResearch && canQueue() && money >= 0.7 * r.cost + RICH / 2 && money < r.cost + RICH) {
+          cmds.push({ type: 'queue', side, cmd: { type: 'research', side, upgradeId: r.id } }); // starts when the money is there
+          queuedNow++;
+        }
       }
     }
 
@@ -360,16 +423,42 @@ export class ScriptedAi implements AiController {
     return rallyMax > 0 ? Math.min(t, rallyMax * Math.max(cheap, t / Math.max(1, rallyMax))) : t;
   }
 
+  /** Lane score (lower is better): route cost, dearer by the visible towers on it and by past failed pushes. */
+  private laneScore(l: AiLane, time: number, tMin: number): number {
+    return l.c * (1 + ((l.t ?? 0) - tMin) / LANE_TOWER_K + LANE_FAIL_W * this.failsOn(l, time));
+  }
+
+  private sameLane(f: { x: number; y: number }, l: AiLane): boolean {
+    return l.w ? f.x >= 0 && Math.hypot(f.x - l.w[0], f.y - l.w[1]) <= LANE_SAME : f.x < 0;
+  }
+
+  private failsOn(l: AiLane, time: number): number {
+    let n = 0;
+    for (const f of this.fails) if (this.sameLane(f, l)) n += f.n * 0.5 ** ((time - f.at) / FAIL_HALF_LIFE);
+    return n;
+  }
+
+  private noteFail(lane: AiLane | null, n: number, time: number): void {
+    if (!lane) return;
+    const x = lane.w ? lane.w[0] : -1, y = lane.w ? lane.w[1] : -1;
+    const f = this.fails.find((q) => this.sameLane(q, lane));
+    if (f) { f.n = f.n * 0.5 ** ((time - f.at) / FAIL_HALF_LIFE) + n; f.at = time; } else this.fails.push({ x, y, n, at: time });
+    this.laneFailures++;
+  }
+
   /**
-   * Strike plan. Returns money spent on units. New units are held (rally point if rules.squads, else an
-   * entrench order where they stand); when the held group is worth `target` everyone is released with
-   * matchSpeed. Without any way to hold units the group is bought in one go and matchSpeed-ed.
+   * Strike plan. Returns money spent on units. New units are bought with `hold` (they stay where they appear: the
+   * home reserve); when the reserve is worth `target` it is released as a wave: matched speed, attack-move through
+   * the waypoints of the best lane (route cost x visible towers x past failures) to the opponent HQ. A wave that is
+   * wiped marks its lane as failed (the next push takes another one). The reserve and marching units closer to home
+   * than to the target are recalled with attack-move when the HQ / a key building is hit or enemies stand in my zone.
+   * Low units get a resupply order.
    */
   private plan(v: AiView, sendable: AiUnitInfo[], budget: number, cmds: Command[], full: () => boolean): { spent: number; bought: boolean } {
     const side = v.side;
     const army = v.mine.army ?? [];
-    const alive = new Set(army.map((a) => a.id));
-    for (const id of this.owned) if (!alive.has(id)) { this.owned.delete(id); this.launched.delete(id); }
+    const byId = new Map(army.map((a) => [a.id, a]));
+    for (const id of this.owned) if (!byId.has(id)) { this.owned.delete(id); this.launched.delete(id); this.defending.delete(id); this.resupplied.delete(id); }
     // claim the units bought last think (the newest of each type): scripted waves of the world are left alone
     for (const [def, n] of this.pending) {
       const cands = army.filter((a) => a.def === def && !a.away && !this.owned.has(a.id)).sort((a, b) => b.id - a.id);
@@ -378,114 +467,188 @@ export class ScriptedAi implements AiController {
     this.pending.clear();
     const unitDef = new Map(v.units.map((u) => [u.id, u]));
     const costOf = (a: { def: string }) => unitDef.get(a.def)?.cost ?? 0;
+    const ordered = new Set<number>();
+    const order = (ids: number[], o: Extract<Command, { type: 'orderUnits' }>['order']) => {
+      const ids2 = ids.filter((id) => !ordered.has(id));
+      if (!ids2.length || full()) return false;
+      for (const id of ids2) ordered.add(id);
+      cmds.push({ type: 'orderUnits', side, ids: ids2, order: o });
+      return true;
+    };
+    const home = v.hq;
+    const foe = v.enemyHq;
 
-    const ground = sendable.filter((u) => u.move !== 'air' && u.role !== 'raider');
-    const worn = new Set([...v.units.map((u) => u.armor), ...v.airArmor]);
-    const structClasses = new Set<string>();
-    for (const u of v.units) for (const ac of Object.keys(u.dps)) if (!worn.has(ac)) structClasses.add(ac);
-    const strikeDps = (u: AiUnitInfo) => sum(u.dps, structClasses);
-    const fieldDps = (u: AiUnitInfo) => { let x = 0; for (const [ac, d] of Object.entries(u.dps)) if (!structClasses.has(ac) && !this.isAir(v, ac)) x += d; return x; };
-    const airDps = (u: AiUnitInfo) => sum(u.dps, v.airArmor);
-    const strike = [...ground].sort((a, b) => (strikeDps(b) * b.hp) / b.cost ** 2 - (strikeDps(a) * a.hp) / a.cost ** 2 || a.cost - b.cost)[0];
-    // escorts keep up with the strikers (a column moves at its slowest member's speed)
-    const escort = [...ground].filter((u) => u !== strike && (!strike || u.speed >= 0.75 * strike.speed))
-      .sort((a, b) => (fieldDps(b) * b.hp) / b.cost ** 2 - (fieldDps(a) * a.hp) / a.cost ** 2 || a.cost - b.cost)[0] ?? strike;
-    const aa = this.seenAir > 0.5 ? [...ground].filter((u) => airDps(u) > 0).sort((a, b) => airDps(b) / b.cost - airDps(a) / a.cost)[0] : undefined;
-    if (!strike) return { spent: 0, bought: false };
-
-    // ---- holding: rally point, else entrench (only units that have the order)
-    const rally = v.rally;
-    const canEntrench = (u: AiUnitInfo | undefined) => !!u?.ab?.includes('entrench');
-    const holdable = (u: AiUnitInfo) => !!rally || canEntrench(u);
-    const holdMode = ground.length > 0 && ground.every(holdable);
-
-    const mineArmy = army.filter((a) => this.owned.has(a.id));
-    const held = mineArmy.filter((a) => a.held && !a.away && !this.launched.has(a.id));
-    const fresh = mineArmy.filter((a) => !a.held && !a.away && !this.launched.has(a.id));
-    const marching = mineArmy.filter((a) => this.launched.has(a.id));
-    const heldCost = held.reduce((a, u) => a + costOf(u), 0);
-    this.stagedCost = heldCost;
-    const heldN = held.length;
-
-    // escalation: a wave that is gone without hurting the opponent, or a long stretch without progress
-    if (this.waveAt >= 0 && !marching.length) {
-      if (this.lastProgressAt < this.waveAt) { this.level++; this.lastEscalateAt = v.time; }
-      this.waveAt = -1;
+    // ---- waves: forget the dead; a wiped wave marks its lane as failed
+    for (const w of [...this.waves]) {
+      for (const id of w.ids) if (!byId.has(id)) w.ids.delete(id);
+      if (w.ids.size > Math.floor(0.3 * w.n0)) continue;
+      const progress = this.lastProgressAt >= w.at;
+      const small = w.n0 < 4; // a handful of reinforcements dying says nothing about the lane
+      if (!small) this.noteFail(w.lane, progress ? 0.5 : 1, v.time);
+      if (!progress && !small) { this.level++; this.lastEscalateAt = v.time; }
+      this.waves.splice(this.waves.indexOf(w), 1);
+      // the remnants go home (and become reserve once they stand there)
+      const rest = [...w.ids].filter((id) => !this.defending.has(id));
+      for (const id of rest) this.launched.delete(id);
+      if (home && rest.length) order(rest, { type: 'move', x: home.x, y: home.y, attack: true });
     }
+    for (const id of [...this.launched]) if (!this.waves.some((w) => w.ids.has(id))) this.launched.delete(id);
+
+    // ---- defence: the HQ / a key building is hit, or enemies stand in my zone
+    const hqS = home ? v.mine.structures.find((s) => Math.abs(s.x + 0.5 - home.x) <= 0.6 && Math.abs(s.y + 0.5 - home.y) <= 0.6) : undefined;
+    const keyIds = new Set(v.buildings.map((b) => b.id));
+    const keyHit = v.mine.structures.filter((s) => s.attacked && !s.building && (s === hqS || keyIds.has(s.def)));
+    const nearG = v.enemy.groups.filter((g) => g.near && !g.air);
+    let threat: { x: number; y: number; cost: number } | null = null;
+    if (keyHit.length || nearG.reduce((a, g) => a + g.n, 0) >= 2) {
+      const ref = keyHit[0] ? { x: keyHit[0].x + 0.5, y: keyHit[0].y + 0.5 } : null;
+      const gs = ref ? v.enemy.groups.filter((g) => !g.air && Math.hypot(g.x - ref.x, g.y - ref.y) <= 14) : nearG;
+      const pool = gs.length ? gs : nearG;
+      let cost = 0;
+      for (const g of pool) for (const [d, n] of Object.entries(g.types)) cost += (unitDef.get(d)?.cost ?? 0) * n;
+      const best = [...pool].sort((a, b) => (home ? Math.hypot(a.x - home.x, a.y - home.y) - Math.hypot(b.x - home.x, b.y - home.y) : 0))[0];
+      const at = best ? { x: best.x, y: best.y } : ref;
+      if (at) threat = { ...at, cost: keyHit.length ? Infinity : cost };
+    }
+    if (threat) {
+      this.threatAt = v.time;
+      const need = threat.cost === Infinity ? Infinity : 1.5 * threat.cost + 100;
+      const elig = army.filter((a) => this.owned.has(a.id) && !a.away && !ordered.has(a.id))
+        .filter((a) => !this.launched.has(a.id) || !foe || Math.hypot(a.x - threat!.x, a.y - threat!.y) < Math.hypot(a.x - foe.x, a.y - foe.y))
+        .sort((a, b) => Math.hypot(a.x - threat!.x, a.y - threat!.y) - Math.hypot(b.x - threat!.x, b.y - threat!.y) || a.id - b.id);
+      let have = 0;
+      for (const a of elig) if (this.defending.has(a.id)) have += costOf(a);
+      const send: number[] = [];
+      for (const a of elig) {
+        if (have >= need) break;
+        if (!this.defending.has(a.id)) { send.push(a.id); this.defending.add(a.id); have += costOf(a); }
+      }
+      // new defenders, and old ones when the threat has moved on, go to the threat
+      const retarget = !this.threatPoint || Math.hypot(this.threatPoint.x - threat.x, this.threatPoint.y - threat.y) > 6;
+      const ids = retarget ? [...this.defending].filter((id) => byId.has(id) && !byId.get(id)!.away) : send;
+      if (ids.length && order(ids, { type: 'move', x: threat.x, y: threat.y, attack: true })) {
+        this.recalls++;
+        if (retarget) this.threatPoint = { x: threat.x, y: threat.y };
+      }
+    } else if (this.defending.size && v.time - this.threatAt >= DEFEND_LINGER) {
+      // all clear: the defenders hold where they stand (home reserve again)
+      const ids = [...this.defending].filter((id) => byId.has(id) && !byId.get(id)!.away);
+      for (const w of this.waves) for (const id of ids) w.ids.delete(id);
+      for (const id of ids) this.launched.delete(id);
+      this.defending.clear();
+      this.threatPoint = null;
+      order(ids, { type: 'hold' });
+    }
+
+    // ---- resupply: low units go to a base instead of drifting (the reserve is topped up by trucks first)
+    const dry = army.filter((a) => a.lw && !a.away && this.owned.has(a.id) && v.time - (this.resupplied.get(a.id) ?? -Infinity) >= RESUPPLY_COOLDOWN &&
+      !ordered.has(a.id) && !((a.o === 'h' || a.o === 'e') && !this.launched.has(a.id) && !this.defending.has(a.id) && v.time < 120));
+    if (dry.length && order(dry.map((a) => a.id), { type: 'resupply' })) { for (const a of dry) this.resupplied.set(a.id, v.time); this.resupplies += dry.length; }
+
+    // ---- the reserve: owned, not marching, not defending (bought with hold; anything without an order holds where it is)
+    const mineArmy = army.filter((a) => this.owned.has(a.id));
+    const reserve = mineArmy.filter((a) => !a.away && !this.launched.has(a.id) && !this.defending.has(a.id));
+    const lost = reserve.filter((a) => !a.o && !ordered.has(a.id)).map((a) => a.id);
+    // units without an order: dig in together where the reserve stands if they can (armour at home), else hold
+    const canDig = (a: { def: string }) => !!unitDef.get(a.def)?.ab?.includes('entrench');
+    const digIds = reserve.filter((a) => lost.includes(a.id) && canDig(a)).map((a) => a.id);
+    if (digIds.length) {
+      const cx = reserve.reduce((a, u) => a + u.x, 0) / reserve.length, cy = reserve.reduce((a, u) => a + u.y, 0) / reserve.length;
+      order(digIds, { type: 'entrench', x: cx, y: cy });
+    }
+    const holdIds = lost.filter((id) => !digIds.includes(id));
+    if (holdIds.length) order(holdIds, { type: 'hold' });
+    const heldCost = reserve.reduce((a, u) => a + costOf(u), 0);
+    this.stagedCost = heldCost;
+
+    // escalation: a long stretch without progress
     if (v.time - Math.max(this.lastProgressAt, this.firstLaunchAt, this.lastEscalateAt) >= ESCALATE_AFTER && v.time >= this.firstLaunchAt) {
       this.level++;
       this.lastEscalateAt = v.time;
     }
 
+    const ground = sendable.filter((u) => u.move !== 'air' && u.role !== 'raider');
     const cheapest = ground.reduce((a, u) => Math.min(a, u.cost), Infinity);
     // while a wave is hurting the opponent, reinforcements follow in smaller groups (keep the pressure on)
-    const pressing = marching.length > 0 && v.time - this.lastProgressAt < 60 && this.lastProgressAt >= this.waveAt;
-    const target = this.targetCost(v, rally?.max ?? 0, cheapest) * (pressing ? 0.3 : 1);
+    const pressing = this.waves.length > 0 && v.time - this.lastProgressAt < 60 && this.lastProgressAt >= this.waves[0].at;
+    const target = this.targetCost(v, 0, cheapest) * (pressing ? 0.3 : 1);
     this.target = target;
-
-    // fresh units: hold them where they stand
-    if (holdMode && fresh.length && !full()) {
-      if (rally) {
-        if (!rally.set) {
-          const lb = [...Object.values(v.launch)].find((l) => l.length)?.[0];
-          const st = lb !== undefined ? v.mine.structures.find((s) => s.id === lb) : undefined;
-          const at = st ?? v.hq;
-          if (at) cmds.push({ type: 'setRally', side, point: { x: at.x + 0.5, y: at.y + 0.5 } });
-        }
-      } else {
-        const ids = fresh.filter((a) => canEntrench(unitDef.get(a.def))).map((a) => a.id);
-        if (ids.length) {
-          const cx = fresh.reduce((a, u) => a + u.x, 0) / fresh.length, cy = fresh.reduce((a, u) => a + u.y, 0) / fresh.length;
-          cmds.push({ type: 'orderUnits', side, ids, order: { type: 'entrench', x: cx, y: cy } });
-        }
-      }
-    } else if (!holdMode && fresh.length && !full()) {
-      // no way to hold them: send the freshly bought group together at once
-      const ids = fresh.map((a) => a.id);
-      cmds.push({ type: 'orderUnits', side, ids, order: { type: 'matchSpeed' } });
-      for (const id of ids) this.launched.add(id);
-      this.markLaunch(v);
-    }
 
     // opportunity: the opponent's visible army is much smaller than mine: go now (a win snowballs)
     let enemyCost = 0;
     for (const [d, n] of Object.entries(v.enemy.units)) enemyCost += (unitDef.get(d)?.cost ?? 0) * n;
     const mineCost = army.reduce((a, u) => a + (u.away ? 0 : costOf(u)), 0);
     const ahead = mineCost >= 1.1 * enemyCost + 300;
+    // a push against an even defence just feeds it: the group grows until it clearly outweighs what I see (their army + the
+    // towers on the best lane), at most MAX_GOAL x the base target; after a long stall it goes anyway
+    const laneT = Math.min(...(v.lanes ?? [{ c: 0, t: 0 }]).map((l) => l.t ?? 0));
+    const stalled = v.time - this.lastLaunchAt >= STALL_AFTER;
+    const goal = pressing ? target : Math.min(MAX_GOAL * target, Math.max(target, OUTWEIGH * (enemyCost + 0.5 * laneT) + 200));
 
-    // launch: the held group is worth the target (or I clearly outnumber what the opponent shows)
-    if (holdMode && heldN >= 2 && (heldCost >= 0.9 * target || (ahead && heldCost >= 300)) && !full()) {
-      const ids = held.map((a) => a.id);
+    // ---- launch: the reserve is worth the target (or I clearly outnumber what the opponent shows); never while defending
+    const ready = reserve.filter((a) => (a.o !== 'm' && a.o !== 'a' || a.arr) && !ordered.has(a.id));
+    if (!threat && !this.defending.size && ready.length >= 2 && (heldCost >= 0.9 * goal || (stalled && heldCost >= 0.9 * target) || (ahead && heldCost >= Math.max(300, 0.5 * target))) && !full() && foe) {
+      const ids = ready.map((a) => a.id);
+      const tMin = Math.min(...(v.lanes ?? []).map((l) => l.t ?? 0));
+      const lane = [...(v.lanes ?? [])].sort((a, b) => this.laneScore(a, v.time, tMin) - this.laneScore(b, v.time, tMin))[0] ?? null;
+      const wps: [number, number][] = lane?.w ? [lane.w] : [];
       cmds.push({ type: 'orderUnits', side, ids, order: { type: 'matchSpeed' } });
-      cmds.push({ type: 'orderUnits', side, ids, order: { type: 'resume' } });
-      if (rally) cmds.push({ type: 'releaseSquad', side });
+      if (wps.length) order(ids, { type: 'move', x: wps[0][0], y: wps[0][1], attack: true });
+      else order(ids, { type: 'resume' }); // the direct lane (or classic TD): the default assault march
+      this.waves.push({ ids: new Set(ids), n0: ids.length, lane, wps, wp: 0, at: v.time });
       for (const id of ids) this.launched.add(id);
       this.markLaunch(v);
     }
 
-    // ---- buying: keep staging the mix until the group is worth the target
+    // ---- waves on the march: the next waypoint once most of the wave is there; stragglers are sent after it;
+    //      past the last waypoint (or on the direct lane) the default assault takes over (they path to the HQ, entrench units dig in)
+    for (const w of this.waves) {
+      const mem = [...w.ids].map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && !a.away && !this.defending.has(a.id));
+      if (!mem.length) continue;
+      if (w.wp >= w.wps.length) {
+        // e.g. back from a resupply trip with an attack-move / hold order of its own: resume the march
+        const idle = mem.filter((a) => a.o === 'h' || ((a.o === 'a' || a.o === 'm') && a.arr));
+        if (idle.length) order(idle.map((a) => a.id), { type: 'resume' });
+        continue;
+      }
+      const at = (a: { x: number; y: number }, k: number) => Math.hypot(a.x - w.wps[k][0], a.y - w.wps[k][1]) <= WAYPOINT_REACH;
+      const there = mem.filter((a) => (a.arr && (a.o === 'm' || a.o === 'a')) || at(a, w.wp));
+      if (there.length >= 0.6 * mem.length) {
+        w.wp++;
+        if (w.wp >= w.wps.length) order(mem.map((a) => a.id), { type: 'resume' });
+        else order(mem.map((a) => a.id), { type: 'move', x: w.wps[w.wp][0], y: w.wps[w.wp][1], attack: true });
+        continue;
+      }
+      const stray = mem.filter((a) => ((a.o !== 'm' && a.o !== 'a') || a.arr) && !at(a, w.wp));
+      if (stray.length) order(stray.map((a) => a.id), { type: 'move', x: w.wps[w.wp][0], y: w.wps[w.wp][1], attack: true });
+    }
+
+    // ---- buying: keep staging the mix (bought with hold) until the reserve is worth the target
+    const strike = [...ground].sort((a, b) => (this.strikeDps(v, b) * b.hp) / b.cost ** 2 - (this.strikeDps(v, a) * a.hp) / a.cost ** 2 || a.cost - b.cost)[0];
+    if (!strike) return { spent: 0, bought: false };
+    const fieldDps = (u: AiUnitInfo) => { let x = 0; for (const [ac, d] of Object.entries(u.dps)) if (!this.structClasses(v).has(ac) && !this.isAir(v, ac)) x += d; return x; };
+    const airDps = (u: AiUnitInfo) => sum(u.dps, v.airArmor);
+    // escorts keep up with the strikers (a column moves at its slowest member's speed)
+    const escort = [...ground].filter((u) => u !== strike && (!strike || u.speed >= 0.75 * strike.speed))
+      .sort((a, b) => (fieldDps(b) * b.hp) / b.cost ** 2 - (fieldDps(a) * a.hp) / a.cost ** 2 || a.cost - b.cost)[0] ?? strike;
+    const aa = this.seenAir > 0.5 ? [...ground].filter((u) => airDps(u) > 0).sort((a, b) => airDps(b) / b.cost - airDps(a) / a.cost)[0] : undefined;
+    const unitCanDig = (u: AiUnitInfo) => !!u.ab?.includes('entrench');
     let spent = 0;
     let bought = false;
     const fracs: [AiUnitInfo | undefined, number][] = aa ? [[strike, 0.55], [escort, 0.3], [aa, 0.15]] : [[strike, 0.65], [escort, 0.35]];
     const staged = new Map<string, number>();
-    for (const a of [...held, ...fresh]) staged.set(a.def, (staged.get(a.def) ?? 0) + costOf(a));
-    let total = heldCost + fresh.reduce((a, u) => a + costOf(u), 0);
-    // not holding: save up and buy the whole group in one go
-    const need = holdMode ? target - total : target;
-    if (!holdMode && budget < target) return { spent, bought };
+    for (const a of reserve) staged.set(a.def, (staged.get(a.def) ?? 0) + costOf(a));
+    let left = goal - heldCost;
     if (v.time < 30) return { spent, bought };
-    let left = holdMode ? need : target;
-    const cap = holdMode ? 8 : 12;
-    for (let n = 0; n < cap && left > 0 && !full(); n++) {
+    for (let n = 0; n < 8 && left > 0 && !full(); n++) {
       // the unit type furthest behind its share of the mix goes first
       const pick = fracs.filter(([u]) => !!u).sort((a, b) => ((staged.get(a[0]!.id) ?? 0) / a[1]) - ((staged.get(b[0]!.id) ?? 0) / b[1]))[0]?.[0];
       if (!pick || budget - spent < pick.cost) break;
       const from = pick.needs ? v.launch[pick.needs] : undefined;
-      if (from) cmds.push({ type: 'spawnUnit', side, unitId: pick.id, fromId: from[this.launchIdx++ % from.length] });
-      else cmds.push({ type: 'spawnUnit', side, unitId: pick.id, spawnId: v.spawns[this.spawnIdx++ % v.spawns.length] });
+      if (from) cmds.push({ type: 'spawnUnit', side, unitId: pick.id, fromId: from[this.launchIdx++ % from.length], ...(unitCanDig(pick) ? {} : { hold: true }) });
+      else cmds.push({ type: 'spawnUnit', side, unitId: pick.id, spawnId: v.spawns[this.spawnIdx++ % v.spawns.length], ...(unitCanDig(pick) ? {} : { hold: true }) });
       spent += pick.cost;
       left -= pick.cost;
-      total += pick.cost;
       staged.set(pick.id, (staged.get(pick.id) ?? 0) + pick.cost);
       this.pending.set(pick.id, (this.pending.get(pick.id) ?? 0) + 1);
       bought = true;
@@ -493,10 +656,20 @@ export class ScriptedAi implements AiController {
     return { spent, bought };
   }
 
+  /** armor classes only structures wear (the strikers' targets) */
+  private structClasses(v: AiView): Set<string> {
+    const worn = new Set([...v.units.map((u) => u.armor), ...v.airArmor]);
+    const out = new Set<string>();
+    for (const u of v.units) for (const ac of Object.keys(u.dps)) if (!worn.has(ac)) out.add(ac);
+    return out;
+  }
+
+  private strikeDps(v: AiView, u: AiUnitInfo): number { return sum(u.dps, this.structClasses(v)); }
+
   private isAir(v: AiView, ac: string): boolean { return v.airArmor.includes(ac); }
 
   private markLaunch(v: AiView): void {
-    this.waveAt = v.time;
+    this.lastLaunchAt = v.time;
     if (this.firstLaunchAt === Infinity) this.firstLaunchAt = v.time;
     this.lastEscalateAt = Math.max(this.lastEscalateAt, v.time);
   }

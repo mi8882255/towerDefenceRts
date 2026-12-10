@@ -958,6 +958,7 @@ console.log(`deliveries: player ${stats.deliveries.player} (${stats.roundsDelive
   `  enemy ${stats.deliveries.enemy} (${stats.roundsDelivered.enemy} rds)`);
 console.log(`bot: upgrades ${stats.upgrades}  allied units ${stats.allied}` + (enemyAi ? `   enemy AI commands: ${aiCmds}` : '') +
   (ambushMode() ? `   ambush orders: ${ambushOrders} (at ${JSON.stringify(ambushPoint())})` : ''));
+if (enemyAi || playerAi) console.log(`ai stats (lane failures / recalls / resupplies): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => `${n} ${(a as ScriptedAi).laneFailures}/${(a as ScriptedAi).recalls}/${(a as ScriptedAi).resupplies}`).join('  '));
 console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.trucksLost.enemy}`);
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);
 console.log(`kills by unit type: ${list(stats.kills)}`);

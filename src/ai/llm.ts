@@ -92,7 +92,7 @@ const strList = (v: unknown, known: (id: string) => boolean): string[] | null =>
  * left after the earlier commands of the batch; caps the count. Other rules (lab requirement,
  * research prerequisites, …) are left to the simulation.
  */
-export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, max = LLM_MAX_COMMANDS): { commands: Command[]; dropped: string[] } {
+export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, max = LLM_MAX_COMMANDS, queued = false): { commands: Command[]; dropped: string[] } {
   const { world, defs, grid, state } = sim;
   const ctx = makeStatContext(world, defs, grid, state);
   const commands: Command[] = [];
@@ -105,6 +105,7 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
   const ownSpawns = world.map.spawns.filter((s) => s.side === side);
   let money = state.sides[side].money;
   const afford = (cost: number) => {
+    if (queued) return true; // a queued command pays when it runs
     if (cost > money + 1e-9) return false;
     money -= cost;
     return true;
@@ -145,14 +146,14 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
           const from = ok(asked) ? asked : Object.values(state.entities).filter((e) => e.side === side && ok(e)).sort((a, b) => a.id - b.id)[0];
           if (!from) { drop(`${unitId} needs a finished ${need}`); break; }
           if (!afford(u.cost)) { drop(`cannot afford ${unitId}`); break; }
-          commands.push({ type: 'spawnUnit', side, unitId, fromId: from.id });
+          commands.push({ type: 'spawnUnit', side, unitId, fromId: from.id, ...(o.hold === true ? { hold: true } : {}) });
           break;
         }
         const sp = str(o.spawnId);
         const spawn = sp ? ownSpawns.find((s) => s.id === sp) : ownSpawns[0];
         if (!spawn) { drop(`unknown spawn '${String(o.spawnId)}'`); break; }
         if (!afford(u.cost)) { drop(`cannot afford ${unitId}`); break; }
-        commands.push({ type: 'spawnUnit', side, unitId, spawnId: spawn.id });
+        commands.push({ type: 'spawnUnit', side, unitId, spawnId: spawn.id, ...(o.hold === true ? { hold: true } : {}) });
         break;
       }
       case 'research': {
@@ -203,6 +204,14 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
           }
           case 'matchSpeed': order = { type: 'matchSpeed' }; break;
           case 'resume': order = { type: 'resume' }; break;
+          case 'hold': order = { type: 'hold' }; break;
+          case 'resupply': order = { type: 'resupply' }; break;
+          case 'move': {
+            const x = num(ord.x), y = num(ord.y);
+            if (!inMap(x, y)) { drop('move needs x, y on the map'); break; }
+            order = { type: 'move', x: x!, y: y!, attack: ord.attack === true };
+            break;
+          }
           case 'entrench': case 'ambush': {
             const x = num(ord.x), y = num(ord.y);
             if (!inMap(x, y)) { drop(`${ord.type} needs x, y on the map`); break; }
@@ -228,6 +237,21 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
           default: drop(`unknown order '${String(ord.type)}'`);
         }
         if (order) commands.push({ type: 'orderUnits', side, ids: uniq, order });
+        break;
+      }
+      case 'queue': {
+        // build / research / spawnUnit / upgradeEntity to run when the money is there (the core keeps at most 10)
+        const inner = o.cmd && typeof o.cmd === 'object' ? (o.cmd as Record<string, unknown>) : {};
+        if (!['build', 'research', 'spawnUnit', 'upgradeEntity'].includes(String(inner.type))) { drop('only build / research / spawnUnit / upgradeEntity can be queued'); break; }
+        const r = validateAiCommands([inner], sim, side, 1, true);
+        if (!r.commands.length) { drop(`queued ${r.dropped[0] ?? 'command invalid'}`); break; }
+        commands.push({ type: 'queue', side, cmd: r.commands[0] });
+        break;
+      }
+      case 'unqueue': {
+        const index = int(o.index);
+        if (index === null || index < 0 || index >= 10) { drop('unqueue needs index 0..9'); break; }
+        commands.push({ type: 'unqueue', side, index });
         break;
       }
       case 'sell': {
@@ -275,8 +299,12 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  entrench at x,y = units with ab "entrench" dig in there (within a few tiles) and hold (damage taken reduced); ambush = the same, but they hold fire until',
     '  the trigger (enemy armorClasses / unitIds, minCount in range) and stay hidden if their ab has "camouflage" (research); guard = stay by my structure',
     '  and fight what it sees; resume = back to the normal attack.',
+    '  move x,y = go there and hold (attack:true = attack-move: stop and fight what it meets, false = only return fire); hold = stand and fight here;',
+    '  resupply = go to a base, refill ammo / fuel / hp, then come back. Route a strike through the lanes waypoints "w" (cheaper "c" and fewer enemy towers "t" are better;',
+    '  switch lane after a failed push), then resume; recall units with move attack:true when my HQ is hit (enemy.groups near=true). spawnUnit hold:true = the new unit waits',
+    '  where it appears (stage a group, then send it together). queue = a build / research / spawnUnit / upgradeEntity cmd that runs when affordable (see "queue" in the state, max 10); unqueue by index.',
     '',
-    'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp % (missing = 100), ammo %, attacked, factory producing (null = automatic)/stock %), mine.units, mine.squads (my ground unit groups: x, y, ids, types, dug),',
+    'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp % (missing = 100), ammo %, attacked, factory producing (null = automatic)/stock %), mine.units, mine.squads (my ground unit groups: x, y, ids, types, dug), lanes (attack routes: waypoint w, cost c, enemy tower cost t), queue (my queued commands),',
     'enemy (the human: visible units, clusters "groups" with near=true when inside your zone, towers, antiAir count), spots (free build tiles: spots.tower ranked by covered enemy traffic',
     '"s", spots.base near your HQ, spots.building top-left tiles per footprint, spots.resource deposit tiles per extractor def), towers/buildings/units you can buy (cost, dps, hp, range; units: needs, fuel tank, ab = orders it can take),',
     'research, localUpgrades, ammoNeed, spawns, launch (my launch buildings by def), fuel (when fuel is on: my fuel units / low / dry, stock in stores, refineries making / existing).',
@@ -289,7 +317,8 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  {"type":"setProduction","entityId":<factory id>,"ammoTypeId":"<ammo id from produces>" (pin) or null (automatic)}',
     '  {"type":"upgradeEntity","entityId":<structure id>,"upgradeId":"<local upgrade id>"}',
     '  {"type":"sell","entityId":<structure id>}',
-    '  {"type":"orderUnits","ids":[<unit ids>],"order":{"type":"matchSpeed"|"resume"} | {"type":"speed","limit":<tiles/s> or null}',
+    '  {"type":"queue","cmd":{<build | research | spawnUnit | upgradeEntity as above>}}  {"type":"unqueue","index":<n>}   ("hold":true may be added to spawnUnit)',
+    '  {"type":"orderUnits","ids":[<unit ids>],"order":{"type":"matchSpeed"|"resume"|"hold"|"resupply"} | {"type":"move","x":<n>,"y":<n>,"attack":<bool>} | {"type":"speed","limit":<tiles/s> or null}',
     '      | {"type":"entrench","x":<n>,"y":<n>} | {"type":"ambush","x":<n>,"y":<n>,"trigger":{"armorClasses":[...],"unitIds":[...],"minCount":<int>}} | {"type":"guard","targetId":<structure id>}}',
     `At most ${maxCommands} commands per turn; their total cost must fit your money. Keep ~40 money for ammo production. An empty list is fine when saving up.`,
     '',
@@ -323,24 +352,26 @@ function replySchema(view: AiView, max: number): Record<string, unknown> {
   const fromSpawn = view.units.filter((u) => !u.needs).map((u) => u.id);
   const fromBuilding = view.units.filter((u) => u.needs && view.launch[u.needs]?.length);
   if (fromSpawn.length && view.spawns.length) {
-    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromSpawn), spawnId: e(view.spawns) }, required: ['type', 'unitId', 'spawnId'] });
+    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromSpawn), spawnId: e(view.spawns), hold: { type: 'boolean' } }, required: ['type', 'unitId', 'spawnId'] });
   }
   if (fromBuilding.length) {
     const ids = [...new Set(fromBuilding.flatMap((u) => view.launch[u.needs!]))];
-    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromBuilding.map((u) => u.id)), fromId: { type: 'integer', enum: ids } }, required: ['type', 'unitId', 'fromId'] });
+    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromBuilding.map((u) => u.id)), fromId: { type: 'integer', enum: ids }, hold: { type: 'boolean' } }, required: ['type', 'unitId', 'fromId'] });
   }
   variants.push(
     { type: 'object', properties: { type: { const: 'setProduction' }, entityId: { type: 'integer' }, ammoTypeId: { type: ['string', 'null'] } }, required: ['type', 'entityId', 'ammoTypeId'] },
     { type: 'object', properties: { type: { const: 'upgradeEntity' }, entityId: { type: 'integer' }, upgradeId: e(view.localUpgrades.map((u) => u.id)) }, required: ['type', 'entityId', 'upgradeId'] },
     { type: 'object', properties: { type: { const: 'sell' }, entityId: { type: 'integer' } }, required: ['type', 'entityId'] },
+    { type: 'object', properties: { type: { const: 'queue' }, cmd: { type: 'object', properties: { type: { type: 'string', enum: ['build', 'research', 'spawnUnit', 'upgradeEntity'] } }, required: ['type'] } }, required: ['type', 'cmd'] },
+    { type: 'object', properties: { type: { const: 'unqueue' }, index: { type: 'integer' } }, required: ['type', 'index'] },
   );
   const myUnitIds = view.mine.squads.flatMap((q) => q.ids);
   if (myUnitIds.length) {
     variants.push({ type: 'object', properties: {
       type: { const: 'orderUnits' }, ids: { type: 'array', items: { type: 'integer', enum: myUnitIds } },
       order: { type: 'object', properties: {
-        type: { type: 'string', enum: ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume'] },
-        limit: { type: ['number', 'null'] }, x: { type: 'number' }, y: { type: 'number' }, targetId: { type: 'integer' },
+        type: { type: 'string', enum: ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume', 'move', 'hold', 'resupply'] },
+        limit: { type: ['number', 'null'] }, x: { type: 'number' }, y: { type: 'number' }, attack: { type: 'boolean' }, targetId: { type: 'integer' },
         trigger: { type: 'object', properties: { armorClasses: { type: 'array', items: { type: 'string' } }, unitIds: { type: 'array', items: { type: 'string' } }, minCount: { type: 'integer' } } },
       }, required: ['type'] },
     }, required: ['type', 'ids', 'order'] });
