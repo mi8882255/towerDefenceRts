@@ -132,7 +132,9 @@ const CombatantBase = {
 
 export const TowerSchema = z.object({
   ...CombatantBase,
-  buildTime: z.number().nonnegative().default(3).describe('Construction time, seconds'),
+  buildTime: z.number().nonnegative().default(3).describe('Construction time, seconds (with rules.construction.crews: at the full crew)'),
+  crew: z.number().int().positive().default(2).describe('Phase 13: builders for the full build speed when rules.construction.crews.enabled (fewer = proportionally slower)'),
+  camouflage: z.boolean().default(false).describe('Phase 13: hidden from the enemy (stealth rules.orders.camoStealth) unless revealed by firing (revealTime) or an enemy within rules.construction.camoRevealRange'),
   /** construction materials needed (rules.construction.materials); 0 = none */
   materials: z.number().int().nonnegative().default(0).describe('Construction materials needed when rules.construction.materials is on (e.g. 300 = three 100-cargo trucks); 0 = none'),
   /** upgrades that may be bought for an individual tower */
@@ -143,7 +145,7 @@ export const TowerSchema = z.object({
 export type TowerDef = z.infer<typeof TowerSchema>;
 
 /** Phase 9: player orders a unit may take (see rules.orders). */
-export const UnitAbilitySchema = z.enum(['entrench', 'camouflage', 'repair']);
+export const UnitAbilitySchema = z.enum(['entrench', 'camouflage', 'repair', 'build']);
 export type UnitAbility = z.infer<typeof UnitAbilitySchema>;
 
 export const UnitBehaviorSchema = z.enum([
@@ -185,8 +187,9 @@ export const UnitSchema = z.object({
   retreatFuel: Prob.default(0.25).describe('Retreat to refuel when fuel <= this fraction of capacity (air units also turn back when only the fuel to get home, +25%, is left)'),
   retreatHp: Prob.nullable().default(null).describe('Retreat when hp <= this fraction of max hp (none = fight to the end); retreated units heal at a base at rules.retreat.baseRepairRate'),
   fuelPerShot: z.number().nonnegative().default(0).describe('Fuel units burned per shot fired (rules.fuel)'),
-  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger; repair = as a guard, repairs its structure. Global upgrades can grant them (grantAbility)'),
+  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger; repair = as a guard, repairs its structure; build = construction crew member (rules.construction.crews). Global upgrades can grant them (grantAbility)'),
   requiresBuilding: Ref('buildings').optional().describe('Units sent by a side (not waves) must be launched from a completed own building of this def, e.g. an airfield, and appear next to it'),
+  produceTime: z.number().nonnegative().default(0).describe('Phase 13: seconds to produce one at its launch site when rules.production.enabled (paid up front; one at a time per site); 0 = instant'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
 
@@ -209,7 +212,9 @@ export const BuildingSchema = z.object({
   /** footprint in tiles */
   w: z.number().int().positive().default(2).describe('Footprint width, tiles'),
   h: z.number().int().positive().default(2).describe('Footprint height, tiles'),
-  buildTime: z.number().nonnegative().default(5).describe('Construction time, seconds'),
+  buildTime: z.number().nonnegative().default(5).describe('Construction time, seconds (with rules.construction.crews: at the full crew)'),
+  crew: z.number().int().positive().default(2).describe('Phase 13: builders for the full build speed when rules.construction.crews.enabled (fewer = proportionally slower)'),
+  camouflage: z.boolean().default(false).describe('Phase 13: hidden from the enemy unless revealed by firing or an enemy within rules.construction.camoRevealRange (e.g. a hidden field depot)'),
   /** construction materials needed (rules.construction.materials); 0 = none */
   materials: z.number().int().nonnegative().default(0).describe('Construction materials needed when rules.construction.materials is on (e.g. 300 = three 100-cargo trucks); 0 = none'),
   /** factory: rounds per second produced */
@@ -376,6 +381,12 @@ export const ConstructionRulesSchema = z.object({
   repair: z.boolean().default(true).describe('With materials on: damaged structures request materials and get repaired'),
   repairHpPerMaterial: z.number().nonnegative().default(5).describe('Hp restored per unit of materials'),
   requireEngineers: z.boolean().default(false).describe('Construction only progresses while an engineer unit is next to the structure'),
+  crews: z.object({
+    enabled: z.boolean().default(false).describe('Phase 13: construction progresses only while builders (units with the build ability) work at the site; speed = min(builders, crew) / crew'),
+    recruit: z.boolean().default(true).describe('Idle own builders (no order, not guarding) are sent to new sites automatically, nearest first, up to the crew size'),
+    guardAfter: z.boolean().default(true).describe('Builders become the guard detachment of the finished structure (up to rules.guards.maxPerStructure), the rest go back to idle'),
+  }).default({ enabled: false, recruit: true, guardAfter: true }).describe('Construction crews (phase 13)'),
+  camoRevealRange: z.number().nonnegative().default(3).describe('Phase 13: an enemy unit within this many tiles sees a camouflaged structure'),
 });
 export type ConstructionRules = z.infer<typeof ConstructionRulesSchema>;
 
@@ -461,6 +472,10 @@ export const RulesSchema = z.object({
   repair: RepairRulesSchema.default(RepairRulesSchema.parse({})).describe('Self-repair of structures for money'),
   orders: OrdersRulesSchema.default(OrdersRulesSchema.parse({})).describe('Unit orders: speed limit, entrench, ambush'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
+  production: z.object({
+    enabled: z.boolean().default(false).describe('Phase 13: units take produceTime to make; each launch site (building or spawn point) makes one at a time, in order'),
+    maxQueue: z.number().int().positive().default(20).describe('Max units waiting in production per side'),
+  }).default({ enabled: false, maxQueue: 20 }).describe('Timed unit production (phase 13)'),
   // ---- phase 10
   offRoad: z.boolean().default(true).describe("Phase 12: land units may leave roads (terrain moveCost). Off = classic tower-defense pathing: units with movement 'road' stay on road tiles"),
   infiniteAmmo: z.boolean().default(false).describe('Simple mode: every weapon never runs dry (ammo logistics and the fuel rule are ignored)'),

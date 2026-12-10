@@ -122,6 +122,10 @@ export interface Entity {
   revealed?: number;
   /** units: own structure it guards (rules.guards) */
   guardOf?: EntityId;
+
+  // ---- phase 13
+  /** units: construction site it works on as a crew member (rules.construction.crews) */
+  buildingAt?: EntityId;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -136,6 +140,8 @@ export type UnitOrder =
   /** phase 12: move (attack = attack-move) to (x, y), then hold there (arrived) */
   | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean }
   | { type: 'hold'; x: number; y: number }
+  /** phase 13: attack this enemy entity (path to it, fire at it first, fight others only in self-defence); then hold where it died */
+  | { type: 'attack'; targetId: EntityId }
   /** group = units ordered together spring together; sprung = fire freely (stays dug in) */
   | { type: 'ambush'; x: number; y: number; dug: boolean; digLeft: number; trigger: AmbushTrigger; group: number; sprung: boolean };
 
@@ -179,6 +185,20 @@ export interface SideState {
   queue?: Command[];
   /** rules.squads: where newly sent units gather; null/missing = no rally point */
   rally?: Vec2 | null;
+  /** phase 13 (rules.production): units paid for and being made; each launch site works on its first item only */
+  production?: ProductionItem[];
+}
+
+/** A unit in production (rules.production). site = launch building id (as string) or spawn point id. */
+export interface ProductionItem {
+  unitId: string;
+  site: string;
+  /** seconds left; counts down only for the first item of its site */
+  left: number;
+  spawnId?: string;
+  fromId?: EntityId;
+  guardId?: EntityId;
+  hold?: boolean;
 }
 
 export type Outcome = 'playing' | 'won' | 'lost';
@@ -214,6 +234,8 @@ export type Command =
   /** phase 12 build/research queue: enqueue a build / research / spawnUnit / upgradeEntity to run when affordable; unqueue by index */
   | { type: 'queue'; side: Side; cmd: Command }
   | { type: 'unqueue'; side: Side; index: number }
+  /** phase 13: cancel a unit in production (index in SideState.production), full refund */
+  | { type: 'cancelProduction'; side: Side; index: number }
   /** rules.squads: set (point) or clear (null) the side's rally point */
   | { type: 'setRally'; side: Side; point: Vec2 | null }
   /** rules.squads: every unit holding at the rally point attacks */
@@ -234,6 +256,10 @@ export type Command =
       | { type: 'hold' }
       /** phase 12: go to the nearest base, refill ammo + fuel (+ heal) to full, then come back to the previous order / spot */
       | { type: 'resupply' }
+      /** phase 13: attack a specific visible enemy entity */
+      | { type: 'attack'; targetId: EntityId }
+      /** phase 13: builders join the crew of an own construction site */
+      | { type: 'construct'; siteId: EntityId }
       | { type: 'resume' } };
 
 // ---------------------------------------------------------------- events (sim -> render/UI), per tick
