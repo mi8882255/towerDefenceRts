@@ -312,6 +312,7 @@ export function updateOrderedUnit(ctx: SimContext, e: Entity, spatial?: SpatialH
   if (o.type === 'move') { updateMove(ctx, e, o, spatial); return; }
   if (o.type === 'hold') { updateHold(ctx, e, o); return; }
   if (o.type === 'attack') { updateAttack(ctx, e, o); return; }
+  if (o.type === 'bombard') { updateHold(ctx, e, { type: 'hold', x: e.x, y: e.y }); return; } // phase 15 stub: firing logic lives in combat
   if (o.dug) { e.state = 'entrenched'; return; }
   if (e.state === 'moving') {
     let arrived = Math.hypot(o.x - e.x, o.y - e.y) <= EPS;

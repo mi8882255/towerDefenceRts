@@ -52,7 +52,7 @@ function upgradeNames(sim: SimLike, ids: string[]): string {
 /** Cheap signature of everything order-related on a unit (for panel keys). */
 export function orderSig(e: Entity): string {
   const o = e.order;
-  const os = o?.type === 'move' ? `m${o.attack ? 'a' : ''}${o.arrived ? 'h' : ''}` : o?.type === 'hold' ? 'h' : o?.type === 'attack' ? `t${o.targetId}` : o ? `${o.type[0]}${o.dug ? 'd' : Math.ceil(o.digLeft)}${o.type === 'ambush' && o.sprung ? 's' : ''}${(e.revealed ?? 0) > 0 ? 'r' : ''}` : '';
+  const os = o?.type === 'move' ? `m${o.attack ? 'a' : ''}${o.arrived ? 'h' : ''}` : o?.type === 'hold' ? 'h' : o?.type === 'attack' ? `t${o.targetId}` : o?.type === 'bombard' ? `b${o.x},${o.y}` : o ? `${o.type[0]}${o.dug ? 'd' : Math.ceil(o.digLeft)}${o.type === 'ambush' && o.sprung ? 's' : ''}${(e.revealed ?? 0) > 0 ? 'r' : ''}` : '';
   return `${os}:${e.buildingAt ?? ''}:${e.guardOf ?? ''}:${e.speedLimit ?? ''}${e.supplyBlocked ? 'b' : ''}${e.retreatReason === 'order' ? 'r' : ''}`;
 }
 

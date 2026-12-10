@@ -103,6 +103,10 @@ export const WeaponSchema = z.object({
   damageMul: z.number().nonnegative().default(1).describe('Multiplier applied to the ammo damage'),
   /** weapon can fire only if turret is within this many degrees of target bearing */
   fireArc: z.number().positive().default(5).describe('Fires only if the turret is within this many degrees of the target bearing'),
+  // ---- phase 15: artillery
+  indirect: z.boolean().default(false).describe('Phase 15: indirect fire — may engage targets any own entity detects (spotters), not only what it sees itself; shells land with scatter instead of a hit roll'),
+  scatter: z.number().nonnegative().default(0).describe('Phase 15 (indirect): shell lands uniformly within this radius (tiles) of the aim point; × rules.artillery multipliers when spotted by others / blind'),
+  friendlyFire: z.boolean().default(false).describe('Phase 15: splash also damages own entities (e.g. artillery)'),
   loc: LocSchema,
 });
 export type WeaponDef = z.infer<typeof WeaponSchema>;
@@ -145,7 +149,7 @@ export const TowerSchema = z.object({
 export type TowerDef = z.infer<typeof TowerSchema>;
 
 /** Phase 9: player orders a unit may take (see rules.orders). */
-export const UnitAbilitySchema = z.enum(['entrench', 'camouflage', 'repair', 'build']);
+export const UnitAbilitySchema = z.enum(['entrench', 'camouflage', 'repair', 'build', 'blindFire']);
 export type UnitAbility = z.infer<typeof UnitAbilitySchema>;
 
 export const UnitBehaviorSchema = z.enum([
@@ -187,7 +191,7 @@ export const UnitSchema = z.object({
   retreatFuel: Prob.default(0.25).describe('Retreat to refuel when fuel <= this fraction of capacity (air units also turn back when only the fuel to get home, +25%, is left)'),
   retreatHp: Prob.nullable().default(null).describe('Retreat when hp <= this fraction of max hp (none = fight to the end); retreated units heal at a base at rules.retreat.baseRepairRate'),
   fuelPerShot: z.number().nonnegative().default(0).describe('Fuel units burned per shot fired (rules.fuel)'),
-  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger; repair = as a guard, repairs its structure; build = construction crew member (rules.construction.crews). Global upgrades can grant them (grantAbility)'),
+  abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger; repair = as a guard, repairs its structure; build = construction crew member (rules.construction.crews); blindFire = may bombard a point it cannot see (rules.artillery). Global upgrades can grant them (grantAbility)'),
   requiresBuilding: Ref('buildings').optional().describe('Units sent by a side (not waves) must be launched from a completed own building of this def, e.g. an airfield, and appear next to it'),
   produceTime: z.number().nonnegative().default(0).describe('Phase 13: seconds to produce one at its launch site when rules.production.enabled (paid up front; one at a time per site); 0 = instant'),
 });
@@ -246,7 +250,7 @@ export const StatNameSchema = z.enum([
   'speed', 'evasion', 'stealth', 'cargo',
   'productionRate', 'storage',
   // weapon stats (applied to every weapon of the affected entity)
-  'range', 'reloadTime', 'accuracy', 'damageMul', 'projectileSpeed',
+  'range', 'reloadTime', 'accuracy', 'damageMul', 'projectileSpeed', 'scatter',
 ]);
 export type StatName = z.infer<typeof StatNameSchema>;
 
@@ -477,6 +481,12 @@ export const RulesSchema = z.object({
   squads: SquadRulesSchema.default(SquadRulesSchema.parse({})).describe('Rally points for units a side sends (off by default)'),
   repair: RepairRulesSchema.default(RepairRulesSchema.parse({})).describe('Self-repair of structures for money'),
   orders: OrdersRulesSchema.default(OrdersRulesSchema.parse({})).describe('Unit orders: speed limit, entrench, ambush'),
+  artillery: z.object({
+    ownSightScatterMul: z.number().positive().default(1).describe('Scatter multiplier when the firing entity sees the target itself'),
+    spotterScatterMul: z.number().positive().default(1.5).describe('Scatter multiplier when the target is seen only by other own entities (spotters)'),
+    blindScatterMul: z.number().positive().default(3).describe('Scatter multiplier for bombarding a point nobody sees (needs the blindFire ability)'),
+    autoTarget: z.boolean().default(true).describe('Indirect weapons pick spotted targets on their own; false = only on bombard orders and what they see themselves'),
+  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true }).describe('Artillery / indirect fire (phase 15)'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
   production: z.object({
     enabled: z.boolean().default(false).describe('Phase 13: units take produceTime to make; each launch site (building or spawn point) makes one at a time, in order'),
