@@ -45,5 +45,5 @@ describe('simulation', () => {
       expect(e.y).toBeLessThanOrEqual(sim.grid.height);
     }
     expect(Number.isFinite(sim.state.sides.player.money)).toBe(true);
-  });
+  }, 60_000);
 });

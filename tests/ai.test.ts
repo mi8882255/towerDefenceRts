@@ -929,7 +929,13 @@ describe('ScriptedAi phase 13 (crews, timed production, field depots, nests, amb
     const builders = [9101, 9102].map((id, i) => ({ id, def: 'infantry', x: v.hq!.x + i, y: v.hq!.y, o: 'h' as const, bld: true as const }));
     v.mine.army = [...army, ...builders];
     priv(ai).launched = new Set(army.map((a) => a.id));
-    priv(ai).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 200 }];
+    // phase 14c: the depot goes behind the staged group (the wave's staging point, dug in) and 20..35 route tiles past my last depot
+    const pts = [[v.hq!.x, v.hq!.y], ...route.slice(0, Math.floor(route.length / 2) + 1)];
+    let arc = 0;
+    for (let i = 1; i < pts.length; i++) arc += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    const sp = { x: mid[0], y: mid[1], arc: arc + 8 };
+    const mkWave = () => ({ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 200, sp, dug: true, dugAt: 190 });
+    priv(ai).waves = [mkWave() as never];
     priv(ai).builders = new Set(builders.map((b) => b.id));
     const cmds = ai.decide(v).commands;
     const b = cmds.find((c): c is Extract<Command, { type: 'build' }> => c.type === 'build' && c.defId === 'field_depot');
@@ -951,14 +957,14 @@ describe('ScriptedAi phase 13 (crews, timed production, field depots, nests, amb
     v3.mine.army = army;
     const ai3 = new ScriptedAi({ tauntChance: 0 });
     priv(ai3).launched = new Set(army.map((a) => a.id));
-    priv(ai3).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 200 }];
+    priv(ai3).waves = [mkWave() as never];
     const c3 = ai3.decide(v3).commands;
     expect(c3.some((c) => c.type === 'build' && c.defId === 'field_depot')).toBe(false);
     expect(c3.some((c) => c.type === 'spawnUnit' && c.unitId === 'infantry' && c.hold === true)).toBe(true);
     // idle builders go to a site that lacks its crew with a construct order
     const v4 = structuredClone(v);
     v4.mine.structures.push({ id: site.id, def: 'field_depot', x: 40, y: 20, building: true, done: 0, crew: '0/2' });
-    v4.mine.army = builders;
+    v4.mine.army = [...builders, ...[9201, 9202, 9203].map((id) => ({ id, def: 'tank', x: 41, y: 21, o: 'h' as const }))]; // an escort stands at the site (14c)
     const ai4 = new ScriptedAi({ tauntChance: 0 });
     priv(ai4).builders = new Set(builders.map((x) => x.id));
     const o4 = ordersOf(ai4.decide(v4).commands).find((c) => c.order.type === 'construct');
@@ -969,12 +975,13 @@ describe('ScriptedAi phase 13 (crews, timed production, field depots, nests, amb
   it('ambushes supply units: camouflaged units dug in where they pass, hunters on exposed ones, a nest near a busy route', () => {
     const { v, ai } = staged();
     const here = [50, 30];
-    const reserve = [8001, 8002, 8003, 8004].map((id, i) => ({ id, def: 'infantry', x: Math.round(v.hq!.x) + i, y: Math.round(v.hq!.y), o: 'h' as const }));
+    const reserve = [8001, 8002, 8003, 8004].map((id, i) => ({ id, def: 'infantry', x: here[0] + i, y: here[1] + 1, o: 'h' as const })); // standing at the busy spot: the sites are escorted
     const builders = [9101, 9102].map((id, i) => ({ id, def: 'infantry', x: Math.round(v.hq!.x) + i, y: Math.round(v.hq!.y) + 2, o: 'h' as const, bld: true as const }));
     const caps = structuredClone(v);
     for (const u of caps.units) if (u.id === 'infantry') u.ab = [...(u.ab ?? []), 'camouflage'];
     priv(ai).owned = new Set(reserve.map((r) => r.id));
     priv(ai).builders = new Set(builders.map((b) => b.id));
+    (priv(ai) as unknown as { frontArc: () => number }).frontArc = () => Infinity; // phase 14c: sites must be behind my front: here, the front is far ahead
     let ambush: Extract<Command, { type: 'orderUnits' }> | undefined;
     let nest: Extract<Command, { type: 'build' }> | undefined;
     let hunt: Extract<Command, { type: 'orderUnits' }> | undefined;
@@ -1090,3 +1097,137 @@ describe('ScriptedAi phase 13 (crews, timed production, field depots, nests, amb
 });
 
 const HEAT_TOL = 8;
+
+describe('ScriptedAi phase 14c (logistics scaling, HQ defence, staging, plans)', () => {
+  const rtsDuel = (): World => {
+    const r = validateWorld(structuredClone(rawDuel));
+    if (!r.world) throw new Error(r.errors.join('\n'));
+    r.world.waves = [];
+    return r.world;
+  };
+  type Priv = {
+    owned: Set<number>; launched: Set<number>; builders: Set<number>; waves: { ids: Set<number>; sp?: { x: number; y: number; arc: number } }[];
+    stats: { trucks: number; planCancels: number; defends: number; stages: number };
+  };
+  const priv = (ai: ScriptedAi) => ai as unknown as Priv;
+  const ordersOf = (cmds: Command[]) => cmds.filter((c): c is Extract<Command, { type: 'orderUnits' }> => c.type === 'orderUnits');
+  function staged() {
+    const sim = new Simulation(rtsDuel(), 1);
+    sim.run(100);
+    const v = buildAiView(sim, 'player');
+    v.time = 300; v.money = 3000;
+    return { sim, v, ai: new ScriptedAi({ tauntChance: 0 }) };
+  }
+  const tanks = (n: number, x: number, y: number, extra: Record<string, unknown> = {}) =>
+    Array.from({ length: n }, (_, i) => ({ id: 7000 + i, def: 'tank', x: x + (i % 4), y: y + Math.floor(i / 4), o: 'h' as const, ...extra }));
+
+  it('the view carries the truck to buy, fuel use and per-unit fuel', () => {
+    const { v } = staged();
+    expect(v.truck).toMatchObject({ id: 'supply_truck' });
+    expect(v.truck!.n).toBeGreaterThan(0);
+    expect(v.units.find((u) => u.id === 'tank')!.fu).toBeGreaterThan(0);
+    expect(v.rts?.plans).toBeGreaterThan(0);
+  });
+
+  it('buys supply trucks from a factory: at least 8, then one per 2.5 armoured units, none past the target', () => {
+    const { v, ai } = staged();
+    v.truck!.n = 3;
+    v.mine.army = tanks(30, 30, 30);
+    const cmds = ai.decide(v).commands;
+    const buy = cmds.filter((c) => c.type === 'spawnUnit' && c.unitId === 'supply_truck');
+    expect(buy.length).toBeGreaterThan(0);
+    for (const c of buy) {
+      expect(c.type === 'spawnUnit' && c.fromId).toBeTruthy();
+      expect(v.mine.structures.find((s) => s.id === (c as { fromId: number }).fromId)!.def).toMatch(/factory|refinery|munitions/);
+    }
+    expect(priv(ai).stats.trucks).toBe(buy.length);
+    // 30 tanks want 12 trucks: with 12 there is nothing to buy; with few armoured units the minimum of 8 holds
+    const v2 = structuredClone(v);
+    v2.truck!.n = 12;
+    expect(new ScriptedAi({ tauntChance: 0 }).decide(v2).commands.some((c) => c.type === 'spawnUnit' && c.unitId === 'supply_truck')).toBe(false);
+    const v3 = structuredClone(v);
+    v3.mine.army = tanks(2, 30, 30);
+    v3.truck!.n = 8;
+    expect(new ScriptedAi({ tauntChance: 0 }).decide(v3).commands.some((c) => c.type === 'spawnUnit' && c.unitId === 'supply_truck')).toBe(false);
+    v3.truck!.n = 6;
+    expect(new ScriptedAi({ tauntChance: 0 }).decide(v3).commands.some((c) => c.type === 'spawnUnit' && c.unitId === 'supply_truck')).toBe(true);
+  });
+
+  it('a hit HQ recalls every unit within 30 tiles (held, dug in, not bought by the AI) to attack the threat', () => {
+    const { v, ai } = staged();
+    const hq = v.mine.structures.find((s) => Math.abs(s.x + 0.5 - v.hq!.x) <= 0.6 && Math.abs(s.y + 0.5 - v.hq!.y) <= 0.6)!;
+    hq.attacked = true;
+    const hx = Math.round(v.hq!.x), hy = Math.round(v.hq!.y);
+    v.mine.army = [
+      ...tanks(4, hx + 8, hy, { o: 'h' as const }), // held near the HQ
+      { id: 7100, def: 'tank', x: hx + 20, y: hy + 5, o: 'e' as const, held: true as const }, // dug in
+      { id: 7101, def: 'tank', x: hx + 60, y: hy, o: 'h' as const }, // too far
+    ];
+    v.enemy.groups = [{ x: hx + 12, y: hy + 3, n: 3, types: { tank: 3 }, near: true }];
+    const cmds = ordersOf(ai.decide(v).commands).filter((c) => c.order.type === 'move' && c.order.attack);
+    const ids = new Set(cmds.flatMap((c) => c.ids));
+    for (const id of [7000, 7001, 7002, 7003, 7100]) expect(ids.has(id)).toBe(true);
+    expect(ids.has(7101)).toBe(false);
+    expect(priv(ai).stats.defends).toBeGreaterThanOrEqual(5);
+  });
+
+  it('a wave leaves only with the units whose fuel reaches the staging point; a dry reserve stays home', () => {
+    const run = (f: number) => {
+      const { v, ai } = staged();
+      v.mine.army = tanks(40, Math.round(v.hq!.x) + 3, Math.round(v.hq!.y) + 3, { f });
+      priv(ai).owned = new Set(v.mine.army.map((a) => a.id));
+      v.time = 700; v.enemy.groups = [];
+      const cmds = ai.decide(v).commands;
+      return { ai, cmds };
+    };
+    const dry = run(15);
+    expect(dry.ai && priv(dry.ai).waves.length).toBe(0);
+    const full = run(120);
+    expect(priv(full.ai).waves.length).toBe(1);
+    const w = priv(full.ai).waves[0];
+    expect(w.sp).toBeTruthy(); // marches to a staging point, then digs in
+    expect(ordersOf(full.cmds).some((c) => c.order.type === 'move' && c.order.attack && c.order.x === w.sp!.x)).toBe(true);
+  });
+
+  it('no forward depot while the staged group is not far enough ahead of my last depot', () => {
+    const { v, ai } = staged();
+    const mid = v.route![Math.floor(v.route!.length / 2)];
+    const army = [9001, 9002, 9003].map((id, i) => ({ id, def: 'tank', x: mid[0] + i, y: mid[1], o: 'a' as const }));
+    const builders = [9101, 9102].map((id, i) => ({ id, def: 'infantry', x: v.hq!.x + i, y: v.hq!.y, o: 'h' as const, bld: true as const }));
+    v.mine.army = [...army, ...builders];
+    priv(ai).launched = new Set(army.map((a) => a.id));
+    priv(ai).builders = new Set(builders.map((b) => b.id));
+    priv(ai).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 200, sp: { x: mid[0], y: mid[1], arc: 12 }, dug: true } as never];
+    expect(ai.decide(v).commands.some((c) => c.type === 'build' && c.defId === 'field_depot')).toBe(false);
+  });
+
+  it('sells a stale forward plan for the refund, and keeps open sites within maxPlans', () => {
+    const { v, ai } = staged();
+    const hx = v.hq!.x;
+    v.mine.structures.push({ id: 99999, def: 'field_depot', x: Math.round(hx) + 40, y: Math.round(v.hq!.y), building: true, plan: ['builder'], crew: '0/2' });
+    expect(ai.decide(v).commands.some((c) => c.type === 'sell')).toBe(false); // just seen
+    const v2 = structuredClone(v);
+    v2.time = 300 + 200;
+    const sold = ai.decide(v2).commands.find((c) => c.type === 'sell');
+    expect(sold).toMatchObject({ type: 'sell', entityId: 99999 });
+    expect(priv(ai).stats.planCancels).toBe(1);
+    // plans at the limit: no new build is started
+    const v3 = structuredClone(v);
+    v3.rts!.plans = 1;
+    const cmds = new ScriptedAi({ tauntChance: 0 }).decide(v3).commands;
+    expect(cmds.filter((c) => c.type === 'build')).toEqual([]);
+  });
+
+  it('plays 600 s on the RTS duel with nothing rejected (trucks, plans, staging)', () => {
+    const sim = new Simulation(rtsDuel(), 2);
+    const ais = { player: new ScriptedAi({ tauntChance: 0 }), enemy: new ScriptedAi({ tauntChance: 0 }) };
+    const tr = sim.world.rules.tickRate;
+    const rejected: string[] = [];
+    for (let i = 0; i < 600 * tr && sim.state.outcome === 'playing'; i++) {
+      if (i > 0 && i % (10 * tr) === 0) for (const s of ['player', 'enemy'] as const) for (const c of ais[s].decide(buildAiView(sim, s)).commands) sim.enqueue(c);
+      for (const e of sim.step()) if (e.type === 'commandRejected') rejected.push(`${e.command.side} ${e.command.type}: ${e.reason}`);
+    }
+    expect(rejected).toEqual([]);
+    expect(ais.player.stats.trucks + ais.enemy.stats.trucks).toBeGreaterThan(0);
+  }, 120_000);
+});

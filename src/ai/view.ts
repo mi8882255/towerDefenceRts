@@ -91,6 +91,18 @@ export function entityDps(ctx: SimContext, e: Entity, layers: Map<string, Set<La
   return { dps, range: r1(range) };
 }
 
+/** Phase 15: [range, minRange, scatter] of e's longest-range indirect weapon, or undefined. */
+function indirectInfo(ctx: SimContext, e: Entity): [number, number, number] | undefined {
+  let out: [number, number, number] | undefined;
+  for (const w of entityWeapons(ctx, e)) {
+    const d = ctx.defs.weapons.get(w);
+    if (!d?.indirect) continue;
+    const r = weaponStat(ctx, e, w, 'range');
+    if (!out || r > out[0]) out = [r1(r), r1(d.minRange), r1(weaponStat(ctx, e, w, 'scatter'))];
+  }
+  return out;
+}
+
 function upgradeSummary(sim: AiSimRef, id: string): string {
   const up = sim.defs.upgrades.get(id);
   if (!up) return '';
@@ -227,6 +239,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
           else if (e.state === 'holding' || e.state === 'entrenched' || e.order?.type === 'entrench') a.held = true;
           const o = e.order;
           if (entityAbilities(ctx, e).includes('build')) { a.bld = true; if (e.buildingAt !== undefined) a.at = e.buildingAt; }
+          if (fuelType && e.fuel !== undefined && u.fuel > 0) a.f = r0(e.fuel);
           if (o) {
             a.o = o.type === 'move' ? (o.attack ? 'a' : 'm') : o.type === 'hold' ? 'h' : o.type === 'attack' ? 't' : 'e';
             if (o.type === 'move' && o.arrived) a.arr = true;
@@ -356,8 +369,11 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const crewsOn = world.rules.construction.crews.enabled;
   const prodOn = world.rules.production.enabled;
   const towers: AiTowerInfo[] = world.towers.filter((t) => isUnlocked(ctx, side, t.id)).map((t) => {
-    const { dps, range } = entityDps(ctx, probe(side, 'tower', t.id), layers);
+    const tp = probe(side, 'tower', t.id);
+    const { dps, range } = entityDps(ctx, tp, layers);
     const info: AiTowerInfo = { id: t.id, cost: t.cost, hp: t.hp, range, dps };
+    const ind = indirectInfo(ctx, tp);
+    if (ind) info.ind = ind;
     if (t.camouflage) info.camo = true;
     if (crewsOn) info.crew = t.crew;
     return info;
@@ -388,13 +404,21 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       };
       const ab = entityAbilities(ctx, p);
       if (ab.length) info.ab = [...ab];
-      if (fuelType && u.fuel > 0) info.fuel = u.fuel;
+      if (fuelType && u.fuel > 0) { info.fuel = u.fuel; info.fu = u.fuelUse; }
       if (u.requiresBuilding) info.needs = u.requiresBuilding;
       if (prodOn && u.produceTime > 0) info.pt = u.produceTime;
+      const ind = indirectInfo(ctx, p);
+      if (ind) info.ind = ind;
       return info;
     });
   const launch: Record<string, number[]> = {};
   for (const u of units) if (u.needs) launch[u.needs] = [...(launchFrom.get(u.needs) ?? [])];
+
+  // ---- phase 14c: my supply trucks (the AI scales them with its armour) and the one to buy
+  const truckDefs2 = world.units.filter((u) => u.behavior === 'supply' && u.movement !== 'air' && !u.requiresBuilding && isUnlocked(ctx, side, u.id)).sort((a, b) => a.cost - b.cost);
+  let truckN = 0;
+  for (const e of mineAll) if (e.kind === 'unit' && e.hp > 0 && defs.units.get(e.defId)?.behavior === 'supply') truckN++;
+  const truck = truckDefs2[0] ? { id: truckDefs2[0].id, cost: truckDefs2[0].cost, n: truckN } : undefined;
 
   const needsLab = world.buildings.some((b) => b.kind === 'lab');
   const hasLab = mineAll.some((e) => e.kind === 'building' && e.buildRemaining <= 0 && defs.buildings.get(e.defId)?.kind === 'lab');
@@ -612,7 +636,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     },
     spots: { tower: towerSpots, base: baseSpots, building, resource, ...(field ? { field } : {}), ...(nest ? { nest } : {}) },
     ...(route ? { route } : {}),
-    ...(crewsOn || prodOn ? { rts: { ...(crewsOn ? { crews: true as const } : {}), ...(prodOn ? { prod: world.rules.production.maxQueue } : {}) } } : {}),
+    ...(crewsOn || prodOn ? { rts: { ...(crewsOn ? { crews: true as const } : {}), ...(prodOn ? { prod: world.rules.production.maxQueue } : {}), ...(world.rules.construction.plans.enabled ? { plans: world.rules.construction.plans.maxPlans } : {}) } } : {}),
+    ...(truck ? { truck } : {}),
     towers, buildings, units, research,
     researching: me.researching.map((r) => r.upgradeId),
     needsLab, hasLab, localUpgrades, ammoNeed,

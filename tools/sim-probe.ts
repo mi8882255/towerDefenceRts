@@ -982,6 +982,8 @@ if (enemyAi || playerAi) {
   console.log(`ai stats (lane failures / recalls / resupplies): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => `${n} ${(a as ScriptedAi).laneFailures}/${(a as ScriptedAi).recalls}/${(a as ScriptedAi).resupplies}`).join('  '));
   // phase 13e: field depots, nests, ambushers, hunts (attack orders on supply units), attack orders on key buildings, cancelled production, builders bought, construct orders
   console.log(`ai rts (depots/nests/ambushers/hunts/attacks/cancels/builders/constructs): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats ?? { depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0 }; return `${n} ${t.depots}/${t.nests}/${t.ambushers}/${t.hunts}/${t.attacks}/${t.cancels}/${t.builders}/${t.constructs}`; }).join('  '));
+  // phase 14c: trucks bought, staging legs reached, stale plans sold, defenders sent to a hit HQ / key building
+  console.log(`ai 14c (trucks bought/stages/plan cancels/defenders): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.trucks ?? 0}/${t.stages ?? 0}/${t.planCancels ?? 0}/${t.defends ?? 0}`; }).join('  '));
 }
 console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.trucksLost.enemy}`);
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);

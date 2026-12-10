@@ -66,6 +66,8 @@ export interface AiTowerInfo {
   camo?: true;
   /** phase 13 (rules.construction.crews): builders for the full build speed */
   crew?: number;
+  /** phase 15: indirect-fire (artillery) weapon: [range, minRange, scatter] (fires at spotted targets / setFireTarget) */
+  ind?: [number, number, number];
 }
 
 export interface AiBuildingInfo {
@@ -97,6 +99,8 @@ export interface AiArmyUnit {
   arr?: true;
   /** low on ammo or fuel (ammo <= 25 %, fuel <= 30 %): a resupply order is due */
   lw?: true;
+  /** phase 14c (rules.fuel): fuel left, in fuel units */
+  f?: number;
 }
 
 /**
@@ -116,10 +120,14 @@ export interface AiUnitInfo {
   ab?: string[];
   /** fuel tank (rules.fuel on and the unit burns fuel) */
   fuel?: number;
+  /** phase 14c: fuel burned per tile */
+  fu?: number;
   /** building def it must be launched from (def.requiresBuilding): spawnUnit fromId = one of launch[needs] */
   needs?: string;
   /** phase 13 (rules.production): seconds to produce one */
   pt?: number;
+  /** phase 15: indirect-fire (artillery) weapon: [range, minRange, scatter] (fires at spotted targets / orderUnits bombard) */
+  ind?: [number, number, number];
 }
 
 /** rules.fuel summary for my side (present only when fuel is on). */
@@ -213,8 +221,10 @@ export interface AiView {
   };
   /** phase 13: the direct route from my HQ to the opponent HQ, sampled every ~8 tiles (build anywhere only) */
   route?: [number, number][];
-  /** phase 13 rules: crews = construction needs builders; prod = units are produced over time (maxQueue) */
-  rts?: { crews?: true; prod?: number };
+  /** phase 13 rules: crews = construction needs builders; prod = units are produced over time (maxQueue); plans = maxPlans (builds only mark plans) */
+  rts?: { crews?: true; prod?: number; plans?: number };
+  /** phase 14c: the supply truck I can buy (cheapest ground one) and how many trucks I have */
+  truck?: { id: string; cost: number; n: number };
   towers: AiTowerInfo[];
   buildings: AiBuildingInfo[];
   units: AiUnitInfo[];
