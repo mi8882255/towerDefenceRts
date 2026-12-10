@@ -228,6 +228,19 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
             order = { type: 'ambush', x: x!, y: y!, trigger };
             break;
           }
+          case 'attack': {
+            // phase 13: a visible enemy entity (the simulation rejects hidden camouflaged ones)
+            const t = int(ord.targetId) !== null ? state.entities[int(ord.targetId)!] : undefined;
+            if (!t || t.side === side || t.hp <= 0) { drop(`attack target ${String(ord.targetId)} is not an enemy entity`); break; }
+            order = { type: 'attack', targetId: t.id };
+            break;
+          }
+          case 'construct': {
+            const t = own(int(ord.siteId));
+            if (!t || t.kind === 'unit' || t.buildRemaining <= 0) { drop(`construct site ${String(ord.siteId)} is not my construction site`); break; }
+            order = { type: 'construct', siteId: t.id };
+            break;
+          }
           case 'guard': {
             const t = own(int(ord.targetId));
             if (!t || t.kind === 'unit') { drop(`guard target ${String(ord.targetId)} is not my structure`); break; }
@@ -237,6 +250,13 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
           default: drop(`unknown order '${String(ord.type)}'`);
         }
         if (order) commands.push({ type: 'orderUnits', side, ids: uniq, order });
+        break;
+      }
+      case 'cancelProduction': {
+        const index = int(o.index);
+        const n = state.sides[side].production?.length ?? 0;
+        if (index === null || index < 0 || index >= n) { drop(`cancelProduction needs an index 0..${n - 1}`); break; }
+        commands.push({ type: 'cancelProduction', side, index });
         break;
       }
       case 'queue': {
@@ -303,6 +323,11 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  resupply = go to a base, refill ammo / fuel / hp, then come back. Route a strike through the lanes waypoints "w" (cheaper "c" and fewer enemy towers "t" are better;',
     '  switch lane after a failed push), then resume; recall units with move attack:true when my HQ is hit (enemy.groups near=true). spawnUnit hold:true = the new unit waits',
     '  where it appears (stage a group, then send it together). queue = a build / research / spawnUnit / upgradeEntity cmd that runs when affordable (see "queue" in the state, max 10); unqueue by index.',
+    '- Phase 13 (state has "rts"): rts.crews = a building / tower is built only while builders (units with ab "build", e.g. infantry) work at the site (structure crew "n/crew"),',
+    '  and needs materials from trucks; order them with construct siteId (an own unfinished structure). Build anywhere: spots.field = field depots (x,y,k = places along "route" from my HQ',
+    '  towards the enemy; put one behind the advancing army so units can resupply), spots.nest = camouflaged towers (hidden until they fire) beside the enemy supply route.',
+    '  rts.prod = units are made over time: spawnUnit costs money at once and joins "production" (unit@site:seconds left, a site makes one at a time); cancelProduction index = refund.',
+    '  attack targetId = focus a visible enemy entity (enemy.bldgs: hq / factory / depot ids; enemy.trucks [id,x,y] = their supply units: hunt them with fast units).',
     '',
     'STATE you receive each turn (JSON): time (s), money, income/s, mine.structures (id, def, x, y, hp % (missing = 100), ammo %, attacked, factory producing (null = automatic)/stock %), mine.units, mine.squads (my ground unit groups: x, y, ids, types, dug), lanes (attack routes: waypoint w, cost c, enemy tower cost t), queue (my queued commands),',
     'enemy (the human: visible units, clusters "groups" with near=true when inside your zone, towers, antiAir count), spots (free build tiles: spots.tower ranked by covered enemy traffic',
@@ -319,7 +344,8 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  {"type":"sell","entityId":<structure id>}',
     '  {"type":"queue","cmd":{<build | research | spawnUnit | upgradeEntity as above>}}  {"type":"unqueue","index":<n>}   ("hold":true may be added to spawnUnit)',
     '  {"type":"orderUnits","ids":[<unit ids>],"order":{"type":"matchSpeed"|"resume"|"hold"|"resupply"} | {"type":"move","x":<n>,"y":<n>,"attack":<bool>} | {"type":"speed","limit":<tiles/s> or null}',
-    '      | {"type":"entrench","x":<n>,"y":<n>} | {"type":"ambush","x":<n>,"y":<n>,"trigger":{"armorClasses":[...],"unitIds":[...],"minCount":<int>}} | {"type":"guard","targetId":<structure id>}}',
+    '      | {"type":"entrench","x":<n>,"y":<n>} | {"type":"ambush","x":<n>,"y":<n>,"trigger":{"armorClasses":[...],"unitIds":[...],"minCount":<int>}} | {"type":"guard","targetId":<structure id>}',
+    '      | {"type":"attack","targetId":<enemy entity id>} | {"type":"construct","siteId":<own unfinished structure id>}}   {"type":"cancelProduction","index":<n in production>}',
     `At most ${maxCommands} commands per turn; their total cost must fit your money. Keep ~40 money for ammo production. An empty list is fine when saving up.`,
     '',
     'GOOD PLAY: extractors on free deposits early; build anti-air near the HQ when the enemy has aircraft; build towers strong against the armor you see on spots with high "s" when enemy groups are near;',
@@ -364,14 +390,15 @@ function replySchema(view: AiView, max: number): Record<string, unknown> {
     { type: 'object', properties: { type: { const: 'sell' }, entityId: { type: 'integer' } }, required: ['type', 'entityId'] },
     { type: 'object', properties: { type: { const: 'queue' }, cmd: { type: 'object', properties: { type: { type: 'string', enum: ['build', 'research', 'spawnUnit', 'upgradeEntity'] } }, required: ['type'] } }, required: ['type', 'cmd'] },
     { type: 'object', properties: { type: { const: 'unqueue' }, index: { type: 'integer' } }, required: ['type', 'index'] },
+    { type: 'object', properties: { type: { const: 'cancelProduction' }, index: { type: 'integer' } }, required: ['type', 'index'] },
   );
   const myUnitIds = view.mine.squads.flatMap((q) => q.ids);
   if (myUnitIds.length) {
     variants.push({ type: 'object', properties: {
       type: { const: 'orderUnits' }, ids: { type: 'array', items: { type: 'integer', enum: myUnitIds } },
       order: { type: 'object', properties: {
-        type: { type: 'string', enum: ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume', 'move', 'hold', 'resupply'] },
-        limit: { type: ['number', 'null'] }, x: { type: 'number' }, y: { type: 'number' }, attack: { type: 'boolean' }, targetId: { type: 'integer' },
+        type: { type: 'string', enum: ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume', 'move', 'hold', 'resupply', 'attack', 'construct'] },
+        siteId: { type: 'integer' }, limit: { type: ['number', 'null'] }, x: { type: 'number' }, y: { type: 'number' }, attack: { type: 'boolean' }, targetId: { type: 'integer' },
         trigger: { type: 'object', properties: { armorClasses: { type: 'array', items: { type: 'string' } }, unitIds: { type: 'array', items: { type: 'string' } }, minCount: { type: 'integer' } } },
       }, required: ['type'] },
     }, required: ['type', 'ids', 'order'] });

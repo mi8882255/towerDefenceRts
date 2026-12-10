@@ -87,6 +87,20 @@ function geometry(sim: AiSimRef, mode: PathMode, from: Vec2, to: Vec2): Geo[] {
   return out;
 }
 
+/** The cheapest route from my HQ to the opponent HQ (phase 13: places for field depots / nests); [] when none. Shares the lane cache. */
+export function routePath(sim: AiSimRef, side: Side, hq: Entity | undefined, enemyHq: Entity | undefined): Vec2[] {
+  if (!hq || !enemyHq) return [];
+  const mode = armyMode(sim);
+  if (!mode || mode === 'air') return [];
+  const k = `${side}|${mode}|${sim.grid.version}|${Math.floor(sim.state.time / REFRESH)}|${hq.id}|${enemyHq.id}`;
+  let c = cache.get(sim.grid);
+  if (!c || c.key !== k) {
+    c = { key: k, geo: geometry(sim, mode, { x: hq.x, y: hq.y }, { x: enemyHq.x, y: enemyHq.y }) };
+    cache.set(sim.grid, c);
+  }
+  return c.geo[0]?.path ?? [];
+}
+
 /** Up to MAX_LANES lanes (cheapest first); [] when there is no usable ground route or off-road is disabled (classic TD). */
 export function attackLanes(sim: AiSimRef, side: Side, hq: Entity | undefined, enemyHq: Entity | undefined, foes: Entity[]): AiLane[] {
   if (!hq || !enemyHq || sim.world.rules.offRoad === false) return [];

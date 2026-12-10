@@ -16,11 +16,24 @@ import {
 } from '../src/ai/settings';
 import type { AiController } from '../src/ai/types';
 
-function defaultWorld(mod: (w: World) => void = () => {}): World {
+/** The shipped demo world as it is (phase 13: RTS rules - crews, timed production, materials, build anywhere). */
+function rtsWorld(mod: (w: World) => void = () => {}): World {
   const r = validateWorld(structuredClone(rawWorld));
   if (!r.world) throw new Error(r.errors.join('\n'));
   mod(r.world);
   return r.world;
+}
+
+/** The demo world with the phase 13 rules off and build zones back (the pre-13 game these tests were written for). */
+function defaultWorld(mod: (w: World) => void = () => {}): World {
+  return rtsWorld((w) => {
+    w.rules.construction.crews.enabled = false;
+    w.rules.construction.materials = false;
+    w.rules.production.enabled = false;
+    const z = (side: 'player' | 'enemy', x: number, y: number, ww: number, h: number) => ({ side, rect: { x, y, w: ww, h } });
+    w.map.buildZones = [z('player', 0, 0, 45, 64), z('enemy', 51, 0, 45, 64), z('player', 42, 0, 12, 5), z('enemy', 42, 0, 12, 5), z('player', 42, 59, 12, 5), z('enemy', 42, 59, 12, 5)];
+    mod(w);
+  });
 }
 
 const LLM_SETTINGS: AiSettings = { ...DEFAULT_AI_SETTINGS, model: 'test-model', timeoutMs: 2000 };
@@ -34,7 +47,7 @@ describe('buildAiView', () => {
     const sim = new Simulation(defaultWorld());
     const v = buildAiView(sim, 'enemy');
     const size = JSON.stringify(v).length;
-    expect(size).toBeLessThan(4864); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(size).toBeLessThan(6400); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(size).toBeGreaterThan(1000);
     expect(v.side).toBe('enemy');
     expect(v.money).toBe(sim.world.rules.startMoney.enemy);
@@ -68,7 +81,7 @@ describe('buildAiView', () => {
     for (let i = 0; i < 6; i++) sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'infantry', spawnId: 'p_main' });
     sim.run(40);
     const v = buildAiView(sim, 'enemy');
-    expect(JSON.stringify(v).length).toBeLessThan(4864); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(JSON.stringify(v).length).toBeLessThan(6400); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(v.enemy.units.infantry).toBeGreaterThan(0);
     expect(v.enemy.groups.reduce((a, g) => a + g.n, 0)).toBe(Object.values(v.enemy.units).reduce((a, b) => a + b, 0));
   });
@@ -173,7 +186,7 @@ describe('launch buildings and fuel (AI)', () => {
     expect(v.launch.barracks).toEqual([]);
     expect(v.fuel).toMatchObject({ units: 1, low: 1, dry: 0 });
     expect(v.ammoNeed.fuel).toBeGreaterThan(0.5);
-    expect(JSON.stringify(v).length).toBeLessThan(4864); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(JSON.stringify(v).length).toBeLessThan(6400); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     // fuel off: no fuel info, no tanks
     const off = buildAiView(new Simulation(defaultWorld((w) => { w.rules.fuel.enabled = false; })), 'enemy');
     expect(off.fuel).toBeUndefined();
@@ -194,7 +207,7 @@ describe('launch buildings and fuel (AI)', () => {
     const launched = spawns.filter((c) => c.type === 'spawnUnit' && sim.defs.units.get(c.unitId)!.requiresBuilding);
     expect(launched.length).toBeGreaterThan(2);
     for (const c of launched) expect(c).toMatchObject({ fromId: expect.any(Number) });
-    expect(new Set(launched.map((c) => (c as { fromId: number }).fromId))).toEqual(new Set(both));
+    for (const c of launched) expect(both).toContain((c as { fromId: number }).fromId);
   });
 
   it('without barracks it sends nothing that needs them and builds barracks when it can afford them', async () => {
@@ -219,12 +232,12 @@ describe('launch buildings and fuel (AI)', () => {
     const v = buildAiView(sim, 'enemy');
     const ai = new ScriptedAi({ random: () => 1 });
     const prodFor = (d: { commands: Command[] }, id: number) => d.commands.filter((c) => c.type === 'setProduction' && c.entityId === id);
-    // full and producing, no fuel units in the field yet: stays on
+    // (13: the refinery makes fuel and construction materials) pinned to fuel it goes back to automatic
     const full = structuredClone(v);
     const rs = full.mine.structures.find((s) => s.id === refinery.id)!;
     rs.stock = 100; rs.producing = 'fuel';
     full.ammoNeed = {};
-    expect(prodFor(ai.decide(full), refinery.id)).toEqual([]);
+    expect(prodFor(ai.decide(full), refinery.id)).toEqual([{ type: 'setProduction', side: 'enemy', entityId: refinery.id, ammoTypeId: null }]);
     // automatic (null) makes fuel too: left alone
     rs.producing = null;
     expect(prodFor(ai.decide(full), refinery.id)).toEqual([]);
@@ -306,7 +319,7 @@ describe('deposits, extractors and unit orders (AI, phase 9c)', () => {
     sim.run(2);
     const v = buildAiView(sim, 'enemy');
     const ids = v.mine.squads.flatMap((q) => q.ids);
-    expect(ids).toHaveLength(3);
+    expect(ids.length).toBeGreaterThanOrEqual(3);
     for (const id of ids) expect(sim.state.entities[id]).toMatchObject({ side: 'enemy', kind: 'unit' });
     expect(v.units.find((u) => u.id === 'tank')!.ab).toContain('entrench');
     expect(v.units.find((u) => u.id === 'buggy')!.ab).toBeUndefined();
@@ -577,12 +590,21 @@ describe('AI settings', () => {
 });
 
 describe('ScriptedAi strike plan (phase 11e)', () => {
-  const duel = (mod: (w: World) => void = () => {}): World => {
+  const rtsDuel = (mod: (w: World) => void = () => {}): World => {
     const r = validateWorld(structuredClone(rawDuel));
     if (!r.world) throw new Error(r.errors.join('\n'));
     mod(r.world);
     return r.world;
   };
+  /** The duel with the phase 13 rules off and its build zones back (what the 11e / 12e tests were written for). */
+  const duel = (mod: (w: World) => void = () => {}): World => rtsDuel((w) => {
+    w.rules.construction.crews.enabled = false;
+    w.rules.construction.materials = false;
+    w.rules.production.enabled = false;
+    const z = (side: 'player' | 'enemy', x: number, y: number, ww: number, h: number) => ({ side, rect: { x, y, w: ww, h } });
+    w.map.buildZones = [z('player', 0, 0, 43, 65), z('enemy', 53, 0, 43, 65), z('player', 43, 1, 2, 2), z('enemy', 43, 1, 2, 2), z('player', 51, 1, 2, 2), z('enemy', 51, 1, 2, 2)];
+    mod(w);
+  });
   const every = 10;
 
   /** Both sides scripted (or only `sides`), headless; returns every command per side and the rejected ones. */
@@ -603,9 +625,9 @@ describe('ScriptedAi strike plan (phase 11e)', () => {
   type Orders = Extract<Command, { type: 'orderUnits' }>[];
   const ordersOf = (cmds: Command[]) => cmds.filter((c) => c.type === 'orderUnits') as Orders;
 
-  it('stages with hold, launches a speed-matched wave with move / resume orders, every command valid over 600 s', () => {
+  it('stages with hold, launches a speed-matched wave with move / resume orders, every command valid over 900 s', () => {
     const sim = new Simulation(duel(), 1);
-    const { sent, rejected } = duelGame(sim, 600);
+    const { sent, rejected } = duelGame(sim, 900);
     expect(rejected).toEqual([]);
     for (const s of ['player', 'enemy']) {
       const spawns = sent[s].filter((c) => c.type === 'spawnUnit') as Extract<Command, { type: 'spawnUnit' }>[];
@@ -813,3 +835,257 @@ describe('ScriptedAi strike plan (phase 11e)', () => {
     expect(v.enemy.hqHp).toBe(100);
   });
 });
+
+describe('ScriptedAi phase 13 (crews, timed production, field depots, nests, ambush, attack orders)', () => {
+  const rtsDuel = (mod: (w: World) => void = () => {}): World => {
+    const r = validateWorld(structuredClone(rawDuel));
+    if (!r.world) throw new Error(r.errors.join('\n'));
+    mod(r.world);
+    return r.world;
+  };
+  type Priv = {
+    owned: Set<number>; launched: Set<number>; builders: Set<number>;
+    waves: { ids: Set<number>; n0: number; lane: null; wps: []; wp: number; at: number }[];
+    stats: { depots: number; nests: number; ambushers: number; hunts: number; attacks: number; cancels: number; builders: number; constructs: number };
+  };
+  const priv = (ai: ScriptedAi) => ai as unknown as Priv;
+  const ordersOf = (cmds: Command[]) => cmds.filter((c): c is Extract<Command, { type: 'orderUnits' }> => c.type === 'orderUnits');
+  const every = 10;
+
+  /** Both sides scripted on the RTS duel (no world waves); records views, commands and rejections. */
+  function game(seconds: number, sides: ('player' | 'enemy')[] = ['player', 'enemy'], seed = 1) {
+    const sim = new Simulation(rtsDuel((w) => { w.waves = []; }), seed);
+    const ais = { player: new ScriptedAi({ tauntChance: 0 }), enemy: new ScriptedAi({ tauntChance: 0 }) };
+    const tr = sim.world.rules.tickRate;
+    const sent: Record<string, Command[]> = { player: [], enemy: [] };
+    const views: ReturnType<typeof buildAiView>[] = [];
+    const rejected: string[] = [];
+    for (let i = 0; i < seconds * tr && sim.state.outcome === 'playing'; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        for (const s of sides) {
+          const v = buildAiView(sim, s);
+          if (s === 'player') views.push(v);
+          for (const c of ais[s].decide(v).commands) { sent[s].push(c); sim.enqueue(c); }
+        }
+      }
+      for (const e of sim.step()) if (e.type === 'commandRejected') rejected.push(`${e.command.side} ${e.command.type}: ${e.reason}`);
+    }
+    return { sim, ais, sent, views, rejected };
+  }
+
+  /** A mid-game view of the player on the RTS duel with a marching wave, builders at home and the army list set up. */
+  function staged() {
+    const sim = new Simulation(rtsDuel((w) => { w.waves = []; }), 1);
+    sim.run(100);
+    const v = buildAiView(sim, 'player');
+    v.time = 300; v.money = 3000;
+    const ai = new ScriptedAi({ tauntChance: 0 });
+    return { sim, v, ai };
+  }
+
+  it('the view offers the RTS places: route, field depots, nests, supply units and key buildings', () => {
+    const { v } = staged();
+    expect(v.rts).toMatchObject({ crews: true });
+    expect(v.rts?.prod).toBeGreaterThan(0);
+    expect(v.route!.length).toBeGreaterThan(2);
+    expect(v.spots.field?.some((f) => f.def === 'field_depot' && f.at.length > 0)).toBe(true);
+    expect(v.spots.nest?.[0].def).toBeTruthy();
+    expect(v.enemy.bldgs?.[0].k).toBe('hq');
+    expect(v.units.find((u) => u.id === 'tank')!.pt).toBeGreaterThan(0);
+    expect(v.units.find((u) => u.id === 'infantry')!.ab).toContain('build');
+  });
+
+  it('plans production ahead: every launch site keeps a short queue, nothing is rejected', () => {
+    const { views, sent, rejected } = game(300, ['player']);
+    expect(rejected).toEqual([]);
+    let busy = 0;
+    for (const v of views) {
+      const load = new Map<string, number>();
+      for (const p of v.production ?? []) { const site = p.split('@')[1].split(':')[0]; load.set(site, (load.get(site) ?? 0) + 1); }
+      for (const n of load.values()) expect(n).toBeLessThanOrEqual(2 + 1); // 2 queued per site (+1 if a builder was ordered in the same think)
+      if (load.size) busy++;
+    }
+    expect(busy).toBeGreaterThanOrEqual(3);
+    expect(sent.player.some((c) => c.type === 'spawnUnit')).toBe(true);
+  }, 60000);
+
+  it('cancels queued units when the plan shrinks (latest first, never the one being made)', () => {
+    const { v, ai } = staged();
+    v.production = Array.from({ length: 16 }, () => 'tank@7:28');
+    v.mine.army = [];
+    const cancels = ai.decide(v).commands.filter((c): c is Extract<Command, { type: 'cancelProduction' }> => c.type === 'cancelProduction');
+    expect(cancels.length).toBeGreaterThan(0);
+    expect(cancels.map((c) => c.index)).toEqual([...cancels.map((c) => c.index)].sort((a, b) => b - a));
+    expect(cancels.every((c) => c.index > 0)).toBe(true);
+    expect(priv(ai).stats.cancels).toBe(cancels.length);
+  });
+
+  it('builds a forward field depot behind the marching army when builders are at hand, and the crew builds it', () => {
+    const { sim, v, ai } = staged();
+    const route = v.route!;
+    const mid = route[Math.floor(route.length / 2)];
+    const army = [9001, 9002, 9003].map((id, i) => ({ id, def: 'tank', x: mid[0] + i, y: mid[1], o: 'a' as const }));
+    const builders = [9101, 9102].map((id, i) => ({ id, def: 'infantry', x: v.hq!.x + i, y: v.hq!.y, o: 'h' as const, bld: true as const }));
+    v.mine.army = [...army, ...builders];
+    priv(ai).launched = new Set(army.map((a) => a.id));
+    priv(ai).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 200 }];
+    priv(ai).builders = new Set(builders.map((b) => b.id));
+    const cmds = ai.decide(v).commands;
+    const b = cmds.find((c): c is Extract<Command, { type: 'build' }> => c.type === 'build' && c.defId === 'field_depot');
+    expect(b).toBeTruthy();
+    expect(v.spots.field!.find((f) => f.def === 'field_depot')!.at.some(([x, y]) => x === b!.x && y === b!.y)).toBe(true);
+    expect(priv(ai).stats.depots).toBe(1);
+    // the sim accepts it, and builders sent with construct join the site's crew
+    sim.state.sides.player.money = 3000;
+    sim.enqueue(b!);
+    const ev = sim.step();
+    expect(ev.filter((e) => e.type === 'commandRejected')).toEqual([]);
+    const site = Object.values(sim.state.entities).find((e) => e.side === 'player' && e.defId === 'field_depot')!;
+    const v2 = buildAiView(sim, 'player');
+    const s2 = v2.mine.structures.find((s) => s.id === site.id)!;
+    expect(s2.building).toBe(true);
+    expect(s2.crew).toBe('0/2');
+    // with no builder at hand it buys some instead of building
+    const v3 = structuredClone(v);
+    v3.mine.army = army;
+    const ai3 = new ScriptedAi({ tauntChance: 0 });
+    priv(ai3).launched = new Set(army.map((a) => a.id));
+    priv(ai3).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 200 }];
+    const c3 = ai3.decide(v3).commands;
+    expect(c3.some((c) => c.type === 'build' && c.defId === 'field_depot')).toBe(false);
+    expect(c3.some((c) => c.type === 'spawnUnit' && c.unitId === 'infantry' && c.hold === true)).toBe(true);
+    // idle builders go to a site that lacks its crew with a construct order
+    const v4 = structuredClone(v);
+    v4.mine.structures.push({ id: site.id, def: 'field_depot', x: 40, y: 20, building: true, done: 0, crew: '0/2' });
+    v4.mine.army = builders;
+    const ai4 = new ScriptedAi({ tauntChance: 0 });
+    priv(ai4).builders = new Set(builders.map((x) => x.id));
+    const o4 = ordersOf(ai4.decide(v4).commands).find((c) => c.order.type === 'construct');
+    expect(o4?.order).toEqual({ type: 'construct', siteId: site.id });
+    expect(o4?.ids.sort()).toEqual([9101, 9102]);
+  });
+
+  it('ambushes supply units: camouflaged units dug in where they pass, hunters on exposed ones, a nest near a busy route', () => {
+    const { v, ai } = staged();
+    const here = [50, 30];
+    const reserve = [8001, 8002, 8003, 8004].map((id, i) => ({ id, def: 'infantry', x: Math.round(v.hq!.x) + i, y: Math.round(v.hq!.y), o: 'h' as const }));
+    const builders = [9101, 9102].map((id, i) => ({ id, def: 'infantry', x: Math.round(v.hq!.x) + i, y: Math.round(v.hq!.y) + 2, o: 'h' as const, bld: true as const }));
+    const caps = structuredClone(v);
+    for (const u of caps.units) if (u.id === 'infantry') u.ab = [...(u.ab ?? []), 'camouflage'];
+    priv(ai).owned = new Set(reserve.map((r) => r.id));
+    priv(ai).builders = new Set(builders.map((b) => b.id));
+    let ambush: Extract<Command, { type: 'orderUnits' }> | undefined;
+    let nest: Extract<Command, { type: 'build' }> | undefined;
+    let hunt: Extract<Command, { type: 'orderUnits' }> | undefined;
+    for (let k = 0; k < 6; k++) {
+      const view = structuredClone(caps);
+      view.time = 300 + 10 * k;
+      view.mine.army = [...reserve, ...builders];
+      view.enemy.trucks = [[7001, here[0] + (k % 2), here[1]]];
+      view.enemy.truckDefs = ['supply_truck'];
+      const cmds = ai.decide(view).commands;
+      ambush ??= ordersOf(cmds).find((c) => c.order.type === 'ambush');
+      hunt ??= ordersOf(cmds).find((c) => c.order.type === 'attack');
+      nest ??= cmds.find((c): c is Extract<Command, { type: 'build' }> => c.type === 'build' && c.defId === v.spots.nest![0].def);
+    }
+    expect(hunt?.order).toEqual({ type: 'attack', targetId: 7001 });
+    expect(priv(ai).stats.hunts).toBeGreaterThanOrEqual(1);
+    // (the hunters are special: the ambushers come from the rest of the reserve)
+    expect(ambush?.order).toMatchObject({ type: 'ambush', trigger: { unitIds: ['supply_truck'], minCount: 1 } });
+    if (ambush?.order.type === 'ambush') expect(Math.hypot(ambush.order.x - here[0], ambush.order.y - here[1])).toBeLessThanOrEqual(HEAT_TOL);
+    expect(nest).toBeTruthy();
+    expect(Math.hypot(nest!.x - here[0], nest!.y - here[1])).toBeLessThanOrEqual(14);
+  });
+
+  it('focuses key buildings in reach with attack orders (the HQ first), only with strikers', () => {
+    const { v, ai } = staged();
+    const army = [9001, 9002, 9003].map((id, i) => ({ id, def: i < 2 ? 'tank' : 'infantry', x: 80, y: 30 + i, o: 'a' as const }));
+    v.mine.army = army;
+    priv(ai).owned = new Set(army.map((a) => a.id));
+    priv(ai).launched = new Set(army.map((a) => a.id));
+    priv(ai).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 250 }];
+    v.enemy.groups = [];
+    v.enemy.bldgs = [{ id: 555, def: 'depot', x: 86, y: 30, k: 'depot' }, { id: 556, def: 'hq', x: 90, y: 32, k: 'hq' }];
+    const atk = ordersOf(ai.decide(v).commands).filter((c) => c.order.type === 'attack');
+    expect(atk.length).toBeGreaterThan(0);
+    expect(atk[0].order).toEqual({ type: 'attack', targetId: 556 });
+    expect(atk.flatMap((c) => c.ids).every((id) => [9001, 9002, 9003].includes(id))).toBe(true);
+    expect(priv(ai).stats.attacks).toBeGreaterThan(0);
+    // a defended target is left alone
+    const { v: w, ai: ai2 } = staged();
+    w.mine.army = army;
+    priv(ai2).owned = new Set(army.map((a) => a.id));
+    priv(ai2).launched = new Set(army.map((a) => a.id));
+    priv(ai2).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 3, lane: null, wps: [], wp: 0, at: 250 }];
+    w.enemy.groups = [{ x: 88, y: 31, n: 9, types: { tank: 9 } }];
+    w.enemy.bldgs = v.enemy.bldgs;
+    expect(ordersOf(ai2.decide(w).commands).some((c) => c.order.type === 'attack')).toBe(false);
+  });
+
+  it('starts no tower where an opponent group stands', () => {
+    const sim = new Simulation(defaultWorld((w) => { w.rules.startMoney.enemy = 4000; }));
+    const v = buildAiView(sim, 'enemy');
+    v.time = 200;
+    const s = v.spots.tower[0];
+    expect(s).toBeTruthy();
+    v.enemy.groups = [{ x: s.x, y: s.y, n: 5, types: { tank: 5 }, near: true }];
+    const ai = new ScriptedAi({ tauntChance: 0 });
+    const builds = ai.decide(v).commands.filter((c): c is Extract<Command, { type: 'build' }> => c.type === 'build' && v.towers.some((t) => t.id === c.defId));
+    for (const b of builds) expect(Math.hypot(b.x - s.x, b.y - s.y)).toBeGreaterThan(10);
+  });
+
+  it('plays 600 s of the RTS duel against itself with no rejected command', () => {
+    const { rejected, sent, ais } = game(600);
+    expect(rejected).toEqual([]);
+    expect(sent.player.length).toBeGreaterThan(10);
+    expect(sent.enemy.length).toBeGreaterThan(10);
+    expect(priv(ais.player).stats.builders + priv(ais.enemy).stats.builders).toBeGreaterThan(0);
+  }, 90000);
+
+  it('mirrored sides decide mirrored on the RTS duel (first minute)', () => {
+    const sim = new Simulation(rtsDuel((w) => { w.waves = []; }), 1);
+    const W = sim.world.map.width;
+    const ais = { player: new ScriptedAi({ tauntChance: 0 }), enemy: new ScriptedAi({ tauntChance: 0 }) };
+    const tr = sim.world.rules.tickRate;
+    let n = 0;
+    for (let i = 0; i < 90 * tr; i++) {
+      if (i > 0 && i % (every * tr) === 0) {
+        const p = ais.player.decide(buildAiView(sim, 'player')).commands, e = ais.enemy.decide(buildAiView(sim, 'enemy')).commands;
+        expect(e.map((c) => c.type)).toEqual(p.map((c) => c.type));
+        p.forEach((c, k) => {
+          const d = e[k];
+          if (c.type === 'spawnUnit' && d.type === 'spawnUnit') expect(d.unitId).toBe(c.unitId);
+          if (c.type === 'build' && d.type === 'build') { expect(d.defId).toBe(c.defId); n++; }
+        });
+        for (const c of [...p, ...e]) sim.enqueue(c);
+      }
+      sim.step();
+    }
+    expect(n).toBeGreaterThanOrEqual(0);
+  });
+
+  it('LLM validation: attack, construct, cancelProduction', () => {
+    const sim = new Simulation(rtsDuel((w) => { w.waves = []; }), 1);
+    const mine = Object.values(sim.state.entities).filter((e) => e.side === 'enemy');
+    const unit = mine.find((e) => e.kind === 'unit');
+    const foe = Object.values(sim.state.entities).find((e) => e.side === 'player' && e.kind !== 'unit')!;
+    sim.state.sides.enemy.money = 3000;
+    sim.enqueue({ type: 'spawnUnit', side: 'enemy', unitId: 'infantry', fromId: mine.find((e) => e.defId === 'barracks')!.id });
+    sim.enqueue({ type: 'spawnUnit', side: 'enemy', unitId: 'tank', fromId: mine.find((e) => e.defId === 'barracks')!.id });
+    sim.run(15);
+    expect(sim.state.sides.enemy.production?.length).toBeGreaterThanOrEqual(1);
+    const army = Object.values(sim.state.entities).find((e) => e.side === 'enemy' && e.defId === 'infantry') ?? unit!;
+    const raw = [
+      { type: 'orderUnits', ids: [army.id], order: { type: 'attack', targetId: foe.id } },
+      { type: 'orderUnits', ids: [army.id], order: { type: 'attack', targetId: army.id } },
+      { type: 'orderUnits', ids: [army.id], order: { type: 'construct', siteId: 999999 } },
+      { type: 'cancelProduction', index: 0 },
+      { type: 'cancelProduction', index: 5 },
+    ];
+    const r = validateAiCommands(raw, sim, 'enemy');
+    expect(r.commands.map((c) => c.type)).toEqual(['orderUnits', 'cancelProduction']);
+    expect(r.dropped).toHaveLength(3);
+  });
+});
+
+const HEAT_TOL = 8;

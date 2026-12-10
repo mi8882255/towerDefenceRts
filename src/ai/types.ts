@@ -60,6 +60,10 @@ export interface AiSpot { x: number; y: number; s: number; d: number }
 
 export interface AiTowerInfo {
   id: string; cost: number; hp: number; range: number; dps: Dps;
+  /** phase 13: hidden from the opponent until it fires / an enemy comes close (an ambush nest) */
+  camo?: true;
+  /** phase 13 (rules.construction.crews): builders for the full build speed */
+  crew?: number;
 }
 
 export interface AiBuildingInfo {
@@ -69,6 +73,10 @@ export interface AiBuildingInfo {
   income?: number;
   /** must cover a resource deposit tile: build it only on spots.resource */
   res?: true;
+  /** phase 13: hidden from the opponent (a cache) */
+  camo?: true;
+  /** phase 13 (rules.construction.crews): builders for the full build speed */
+  crew?: number;
 }
 
 /** One of my ground combat units for the scripted army plan (not sent to the LLM): ids for orderUnits. */
@@ -78,8 +86,11 @@ export interface AiArmyUnit {
   held?: true;
   /** retreating / rearming (sustain): leave it alone */
   away?: true;
-  /** standing order: h hold, m move, a attack-move, e entrench / ambush, g guard (missing = none: default advance) */
-  o?: 'h' | 'm' | 'a' | 'e' | 'g';
+  /** standing order: h hold, m move, a attack-move, e entrench / ambush, g guard, t attack a target, c nothing special (missing = none: default advance) */
+  o?: 'h' | 'm' | 'a' | 'e' | 'g' | 't';
+  /** phase 13: can build (construction crew member); `at` = the site it works on (buildingAt) */
+  bld?: true;
+  at?: number;
   /** move / attack-move order: it has reached its point */
   arr?: true;
   /** low on ammo or fuel (ammo <= 25 %, fuel <= 30 %): a resupply order is due */
@@ -105,6 +116,8 @@ export interface AiUnitInfo {
   fuel?: number;
   /** building def it must be launched from (def.requiresBuilding): spawnUnit fromId = one of launch[needs] */
   needs?: string;
+  /** phase 13 (rules.production): seconds to produce one */
+  pt?: number;
 }
 
 /** rules.fuel summary for my side (present only when fuel is on). */
@@ -173,6 +186,14 @@ export interface AiView {
     /** visible opponent structures (buildings + towers) and the opponent HQ's hp %, if visible */
     structs: number;
     hqHp?: number;
+    /** phase 13: visible supply units [id, x, y] (up to 6) */
+    trucks?: [number, number, number][];
+    /** their def ids (an ambush trigger) */
+    truckDefs?: string[];
+    /** phase 13: visible finished opponent towers [x, y, range] (up to 8) */
+    tpos?: [number, number, number][];
+    /** phase 13: visible opponent non-tower buildings (up to 6): hq, factory, depot... first; k = building kind */
+    bldgs?: { id: number; def: string; x: number; y: number; k: string }[];
   };
   spots: {
     /** best 1x1 tower tiles by covered opponent traffic (all reachable by supply trucks) */
@@ -183,7 +204,15 @@ export interface AiView {
     building: { w: number; h: number; at: [number, number][] }[];
     /** free top-left tiles over resource deposits for each building with res (extractors), nearest to my HQ first */
     resource: { def: string; at: [number, number][] }[];
+    /** phase 13 (build anywhere): per field depot / camouflaged building def: free top-left tiles next to route points [x, y, k] (k = index in `route`) */
+    field?: { def: string; at: [number, number, number][] }[];
+    /** phase 13: free 1x1 tiles off the road next to route points for camouflaged towers (ambush nests) [x, y, k] */
+    nest?: { def: string; at: [number, number, number][] }[];
   };
+  /** phase 13: the direct route from my HQ to the opponent HQ, sampled every ~8 tiles (build anywhere only) */
+  route?: [number, number][];
+  /** phase 13 rules: crews = construction needs builders; prod = units are produced over time (maxQueue) */
+  rts?: { crews?: true; prod?: number };
   towers: AiTowerInfo[];
   buildings: AiBuildingInfo[];
   units: AiUnitInfo[];

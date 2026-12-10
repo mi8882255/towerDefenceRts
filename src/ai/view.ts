@@ -9,7 +9,7 @@ import { findPath, nearestRoadTile } from '../core/pathfinding';
 import { computeVisibility } from '../core/visibility';
 import { distTo, entityDist } from '../core/combat';
 import { CREW_RADIUS } from '../core/construction';
-import { attackLanes } from './lanes';
+import { attackLanes, routePath } from './lanes';
 import {
   effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
@@ -28,7 +28,7 @@ const MAX_GROUPS = 6;
 const MAX_SQUADS = 3;
 const MAX_SQUAD_IDS = 6;
 const MAX_RESOURCE_SPOTS = 2;
-const MAX_ARMY = 60;
+const MAX_ARMY = 160;
 const GROUP_RADIUS = 4;
 
 export const opponentOf = (side: Side): Side => (side === 'player' ? 'enemy' : 'player');
@@ -226,8 +226,9 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
           if (e.state === 'retreating' || e.state === 'rearming') a.away = true;
           else if (e.state === 'holding' || e.state === 'entrenched' || e.order?.type === 'entrench') a.held = true;
           const o = e.order;
+          if (entityAbilities(ctx, e).includes('build')) { a.bld = true; if (e.buildingAt !== undefined) a.at = e.buildingAt; }
           if (o) {
-            a.o = o.type === 'move' ? (o.attack ? 'a' : 'm') : o.type === 'hold' ? 'h' : 'e';
+            a.o = o.type === 'move' ? (o.attack ? 'a' : 'm') : o.type === 'hold' ? 'h' : o.type === 'attack' ? 't' : 'e';
             if (o.type === 'move' && o.arrived) a.arr = true;
           } else if (e.guardOf !== undefined) a.o = 'g';
           const cap = entityStat(ctx, e, 'ammoCapacity');
@@ -318,27 +319,55 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     return g;
   });
 
-  // ---- opponent towers / anti-air
+  // ---- opponent towers / anti-air; supply units and key buildings (targets for attack orders)
   const eTowers: Record<string, number> = {};
   let antiAir = 0;
   let eStructs = 0;
+  const trucks: [number, number, number][] = [];
+  const truckDefs = new Set<string>();
+  const tpos: [number, number, number][] = [];
+  for (const e of theirs) {
+    if (e.kind === 'unit' && defs.units.get(e.defId)?.behavior === 'supply' && e.layer === 'ground' && e.hp > 0 && effectiveStealth(ctx, e) <= 0) {
+      trucks.push([e.id, r0(e.x), r0(e.y)]);
+      truckDefs.add(e.defId);
+    }
+  }
+  const KIND_RANK: Record<string, number> = { hq: 0, factory: 1, depot: 2, airfield: 3 };
+  const bldgs = theirs.filter((e) => e.kind === 'building' && e.buildRemaining <= 0 && e.hp > 0)
+    .map((e) => ({ e, k: defs.buildings.get(e.defId)?.kind ?? 'other' }))
+    .sort((a, b) => (KIND_RANK[a.k] ?? 9) - (KIND_RANK[b.k] ?? 9) || a.e.id - b.e.id).slice(0, 6)
+    .map(({ e, k }) => ({ id: e.id, def: e.defId, x: r0(e.x - 0.5), y: r0(e.y - 0.5), k }));
   for (const e of theirs) {
     if (e.kind === 'unit') continue;
     eStructs++;
-    if (e.kind === 'tower') countInto(eTowers, e.defId);
+    if (e.kind === 'tower') {
+      countInto(eTowers, e.defId);
+      if (e.buildRemaining <= 0 && tpos.length < 8) {
+        let r = 0;
+        for (const w of entityWeapons(ctx, e)) r = Math.max(r, weaponStat(ctx, e, w, 'range'));
+        tpos.push([r0(e.x), r0(e.y), r0(r)]);
+      }
+    }
     if (entityWeapons(ctx, e).some((w) => weaponTargets(ctx, e, w).includes('air'))) antiAir++;
   }
 
   // ---- defs available to me
+  const crewsOn = world.rules.construction.crews.enabled;
+  const prodOn = world.rules.production.enabled;
   const towers: AiTowerInfo[] = world.towers.filter((t) => isUnlocked(ctx, side, t.id)).map((t) => {
     const { dps, range } = entityDps(ctx, probe(side, 'tower', t.id), layers);
-    return { id: t.id, cost: t.cost, hp: t.hp, range, dps };
+    const info: AiTowerInfo = { id: t.id, cost: t.cost, hp: t.hp, range, dps };
+    if (t.camouflage) info.camo = true;
+    if (crewsOn) info.crew = t.crew;
+    return info;
   });
   const buildings: AiBuildingInfo[] = world.buildings.filter((b) => b.kind !== 'hq' && isUnlocked(ctx, side, b.id)).map((b) => {
     const info: AiBuildingInfo = { id: b.id, cost: b.cost, kind: b.kind, w: b.w, h: b.h };
     if (b.kind === 'factory') info.produces = [...b.produces];
     if (b.income > 0) info.income = b.income;
     if (b.needsResource) info.res = true;
+    if (b.camouflage) info.camo = true;
+    if (crewsOn) info.crew = b.crew;
     return info;
   });
   // completed own buildings by def (launch points for units with requiresBuilding)
@@ -360,6 +389,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       if (ab.length) info.ab = [...ab];
       if (fuelType && u.fuel > 0) info.fuel = u.fuel;
       if (u.requiresBuilding) info.needs = u.requiresBuilding;
+      if (prodOn && u.produceTime > 0) info.pt = u.produceTime;
       return info;
     });
   const launch: Record<string, number[]> = {};
@@ -442,6 +472,11 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const W = grid.width;
   const zoneTiles: { x: number; y: number }[] = [];
   for (let y = 0; y < grid.height; y++) for (let x = 0; x < W; x++) if (inMyZone(x, y)) zoneTiles.push({ x, y });
+  // phase 13: without build zones deposits up to 25 % further from my HQ than from the opponent's are mine to contest
+  const contest = !world.map.buildZones.some((z) => z.side === side) && hq && enemyHq;
+  const resTiles = contest
+    ? (() => { const out: { x: number; y: number }[] = []; for (let y = 0; y < grid.height; y++) for (let x = 0; x < W; x++) if (Math.hypot(x + 0.5 - hq!.x, y + 0.5 - hq!.y) <= 1.25 * Math.hypot(x + 0.5 - enemyHq!.x, y + 0.5 - enemyHq!.y)) out.push({ x, y }); return out; })()
+    : zoneTiles;
   const roadDist = (cx: number, cy: number) => {
     const r = nearestRoadTile(grid, defs, { x: cx, y: cy });
     return r ? Math.hypot(r.x - cx, r.y - cy) : Infinity;
@@ -496,7 +531,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   // over resource deposits (needsResource buildings: canPlace with the def id checks the deposit)
   const resource = buildings.filter((b) => b.res).map((b) => {
     const cands: { x: number; y: number; d: number; c: number; df: number }[] = [];
-    for (const t of zoneTiles) {
+    for (const t of resTiles) {
       if (!canPlace(grid, defs, world, side, t.x, t.y, b.w, b.h, b.id)) continue;
       let c = 0;
       for (let ty = t.y; ty < t.y + b.h; ty++) for (let tx = t.x; tx < t.x + b.w; tx++) if (isRes(tx, ty)) c++;
@@ -516,6 +551,48 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   });
 
   const lanes = attackLanes(sim, side, hq, enemyHq, theirs);
+  // ---- phase 13: build anywhere (no build zone for my side): the route to the opponent and places for field depots / nests along it
+  let route: [number, number][] | undefined;
+  let field: { def: string; at: [number, number, number][] }[] | undefined;
+  let nest: { def: string; at: [number, number, number][] }[] | undefined;
+  if (hq && enemyHq && !world.map.buildZones.some((z) => z.side === side)) {
+    const path = routePath(sim, side, hq, enemyHq);
+    const pts: [number, number][] = [];
+    let acc = 0;
+    const gap = Math.max(8, path.length / 8);
+    for (let i = 1; i < path.length; i++) {
+      acc += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+      if (acc < gap) continue;
+      acc = 0;
+      const p = path[i];
+      if (Math.hypot(p.x - hq.x, p.y - hq.y) < 6 || Math.hypot(p.x - enemyHq.x, p.y - enemyHq.y) < 6) continue;
+      pts.push([r0(p.x), r0(p.y)]);
+    }
+    if (pts.length) {
+      route = pts.slice(0, 10);
+      const near = (w: number, h: number, defId: string | undefined, k: number): [number, number, number] | undefined => {
+        const [px, py] = route![k];
+        let best: { x: number; y: number; d: number; df: number } | undefined;
+        for (let y = py - 5; y <= py + 5; y++) for (let x = px - 5; x <= px + 5; x++) {
+          if (!canPlace(grid, defs, world, side, x, y, w, h, defId)) continue;
+          const d = Math.hypot(x + w / 2 - px, y + h / 2 - py), df = distFoe(x + w / 2, y + h / 2);
+          if (d < 1.5 || (best && (d > best.d + 1e-9 || (Math.abs(d - best.d) <= 1e-9 && (df > best.df + 1e-9 || (Math.abs(df - best.df) <= 1e-9 && (y > best.y || (y === best.y && x > best.x)))))))) continue;
+          best = { x, y, d, df };
+        }
+        return best && [best.x, best.y, k];
+      };
+      const places = (w: number, h: number, id: string) => route!.map((_, k) => near(w, h, id, k)).filter((q): q is [number, number, number] => !!q);
+      const depots = buildings.filter((b) => b.kind === 'depot' && !b.res).sort((a, b) => a.cost - b.cost);
+      const defsF = [depots.find((b) => !b.camo), depots.find((b) => b.camo)].filter((b): b is AiBuildingInfo => !!b);
+      const f = defsF.map((b) => ({ def: b.id, at: places(b.w, b.h, b.id) })).filter((q) => q.at.length);
+      if (f.length) field = f;
+      const nestDef = [...towers].filter((t) => t.camo).sort((a, b) => a.cost - b.cost)[0];
+      if (nestDef) {
+        const at = places(1, 1, nestDef.id);
+        if (at.length) nest = [{ def: nestDef.id, at }];
+      }
+    }
+  }
   return {
     side,
     time: r0(state.time),
@@ -527,9 +604,14 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     mine: { structures, units: myUnits, squads, army },
     enemy: {
       units: eUnits, byArmor, air, groups, towers: eTowers, antiAir, structs: eStructs,
+      ...(trucks.length ? { trucks: trucks.slice(0, 6), truckDefs: [...truckDefs] } : {}),
+      ...(tpos.length ? { tpos } : {}),
+      ...(bldgs.length ? { bldgs } : {}),
       ...(enemyHq && (!seen || seen.has(enemyHq.id)) ? { hqHp: r0((100 * enemyHq.hp) / Math.max(1, entityStat(ctx, enemyHq, 'hp'))) } : {}),
     },
-    spots: { tower: towerSpots, base: baseSpots, building, resource },
+    spots: { tower: towerSpots, base: baseSpots, building, resource, ...(field ? { field } : {}), ...(nest ? { nest } : {}) },
+    ...(route ? { route } : {}),
+    ...(crewsOn || prodOn ? { rts: { ...(crewsOn ? { crews: true as const } : {}), ...(prodOn ? { prod: world.rules.production.maxQueue } : {}) } } : {}),
     towers, buildings, units, research,
     researching: me.researching.map((r) => r.upgradeId),
     needsLab, hasLab, localUpgrades, ammoNeed,
