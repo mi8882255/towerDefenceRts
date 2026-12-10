@@ -3,11 +3,12 @@
  * (no DOM). Used by hud-orders.ts (panels), game.ts (selection) and the renderer (markers);
  * unit-tested in tests/ui-orders.test.ts.
  */
-import type { Side, UnitAbility, UnitDef } from '../core/schema';
+import type { Side, UnitAbility, UnitDef, UpgradeDef } from '../core/schema';
 import type { AmbushTrigger, Command, DefIndex, Entity, EntityId, GameState, SimContext } from '../core/types';
-import { effectiveStealth, entityAbilities, entityStat } from '../core/stats';
+import { effectiveStealth, entityAbilities, entityStat, hasAbility, weaponStat } from '../core/stats';
+import { bombardReach, hasIndirect, pointSight } from '../core/combat';
 import { moneyRepairActive } from '../core/upkeep';
-import { locName } from '../i18n';
+import { locName, t } from '../i18n';
 
 /** An own living unit that can take orders (not supply / engineer). */
 export function isOrderable(defs: DefIndex, e: Entity | undefined, side: Side | null): e is Entity {
@@ -251,7 +252,10 @@ export type OrderPick =
   | { type: 'attackMove' }
   /** phase 13: click a visible enemy — attack it / click an own unfinished site — builders join its crew */
   | { type: 'attack' }
-  | { type: 'construct' };
+  | { type: 'construct' }
+  /** phase 15c: indirect fire — click a point to bombard / click a centre (then the radius) of a watch zone */
+  | { type: 'bombard' }
+  | { type: 'watch'; center?: { x: number; y: number } };
 
 /** Ambush trigger being edited in the panel (kept across panel rebuilds). */
 export interface AmbushDraft {
@@ -334,4 +338,97 @@ export function queueItems(defs: DefIndex, queue: readonly Command[] | undefined
     }
   });
   return out;
+}
+
+// ------------------------------------------------------------------ phase 15c: artillery
+
+/** Own living completed units / towers of the selection with an indirect weapon (units must be orderable). */
+export function artilleryOf(ctx: SimContext, side: Side | null, sel: readonly EntityId[]): Entity[] {
+  if (!side) return [];
+  const out: Entity[] = [];
+  for (const id of sel) {
+    const e = ctx.state.entities[id];
+    if (!e || e.side !== side || e.hp <= 0 || e.buildRemaining > 0 || e.planned) continue;
+    if (e.kind === 'building') continue;
+    if (e.kind === 'unit' && !isOrderable(ctx.defs, e, side)) continue;
+    if (hasIndirect(ctx, e)) out.push(e);
+  }
+  return out;
+}
+
+/** Fire range ring of an indirect gun: the weapon with the longest range, [minRange, range] tiles. */
+export function gunRange(ctx: SimContext, e: Entity): { minRange: number; range: number } | null {
+  let best: { minRange: number; range: number } | null = null;
+  for (const ws of e.weapons) {
+    const w = ctx.defs.weapons.get(ws.weaponId);
+    if (!w?.indirect) continue;
+    const range = weaponStat(ctx, e, ws.weaponId, 'range');
+    if (!best || range > best.range) best = { minRange: w.minRange, range };
+  }
+  return best;
+}
+
+export interface BombardInfo {
+  /** guns that can fire at the point (in [minRange, range], seen or blindFire) */
+  firing: number;
+  /** guns whose range covers the point */
+  inRange: number;
+  /** nobody of the side sees the point */
+  blind: boolean;
+  /** some gun lacks blindFire for a blind point */
+  noBlindFire: boolean;
+  /** largest shell scatter radius at the point over the guns that can fire (0 = none) */
+  scatter: number;
+  /** dominant sight kind at the point for the first gun */
+  sight: 'own' | 'spotter' | 'blind';
+}
+
+/** What bombarding (x, y) would do for these guns: how many can fire, shell scatter radius there. */
+export function bombardInfo(ctx: SimContext, guns: readonly Entity[], x: number, y: number): BombardInfo {
+  const art = ctx.world.rules.artillery;
+  const info: BombardInfo = { firing: 0, inRange: 0, blind: false, noBlindFire: false, scatter: 0, sight: 'own' };
+  guns.forEach((e, i) => {
+    const sight = pointSight(ctx, e, x, y);
+    if (i === 0) info.sight = sight;
+    if (sight === 'blind') info.blind = true;
+    if (!bombardReach(ctx, e, x, y)) return;
+    info.inRange++;
+    const ok = sight !== 'blind' || hasAbility(ctx, e, 'blindFire');
+    if (!ok) { info.noBlindFire = true; return; }
+    info.firing++;
+    const mul = sight === 'own' ? art.ownSightScatterMul : sight === 'spotter' ? art.spotterScatterMul : art.blindScatterMul;
+    for (const ws of e.weapons) {
+      if (ctx.defs.weapons.get(ws.weaponId)?.indirect) info.scatter = Math.max(info.scatter, weaponStat(ctx, e, ws.weaponId, 'scatter') * mul);
+    }
+  });
+  return info;
+}
+
+/** Radius of a watch zone drawn from `c` to the cursor `p`: at least 1 tile, at most rules.artillery.maxWatchRadius. */
+export function watchRadius(c: { x: number; y: number }, p: { x: number; y: number }, max: number): number {
+  return Math.min(max, Math.max(Math.min(1, max), Math.hypot(p.x - c.x, p.y - c.y)));
+}
+
+/** Commands for bombard / watch of `guns` (units get orderUnits, towers setFireTarget); watchR = null → bombard the point. */
+export function fireCommands(side: Side, guns: readonly Entity[], x: number, y: number, watchR: number | null): Command[] {
+  const out: Command[] = [];
+  const unitIds = guns.filter((e) => e.kind === 'unit').map((e) => e.id);
+  if (unitIds.length) out.push({ type: 'orderUnits', side, ids: unitIds, order: watchR === null ? { type: 'bombard', x, y } : { type: 'watch', x, y, radius: watchR } });
+  for (const e of guns) {
+    if (e.kind === 'unit') continue;
+    out.push({ type: 'setFireTarget', side, entityId: e.id, point: { x, y }, ...(watchR === null ? {} : { watchRadius: watchR }) });
+  }
+  return out;
+}
+
+/** Phase 15c: artillery-related effects of an upgrade as tooltip lines (blind fire, scatter, range), '' if none. */
+export function artilleryEffectNote(u: Pick<UpgradeDef, 'effects'>): string {
+  const lines: string[] = [];
+  for (const f of u.effects) {
+    if (f.type === 'grantAbility' && f.ability === 'blindFire') lines.push(t('art.fx.blindFire'));
+    else if (f.type === 'stat' && f.stat === 'scatter') {
+      lines.push(f.op === 'mul' ? t('art.fx.scatterMul', { v: Math.round(f.value * 100) / 100, pct: Math.round((1 - f.value) * 100) }) : t('art.fx.scatterAdd', { v: f.value }));
+    }
+  }
+  return lines.join('\n');
 }

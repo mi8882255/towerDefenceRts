@@ -37,6 +37,8 @@ export interface HelpWeapon {
   ammo: HelpAmmo[];
   /** first ammo damage × accuracy / reload (before armor) */
   dps: number;
+  /** phase 15: indirect fire — shell scatter radii (tiles) when the gun sees the target itself / a spotter does / nobody does */
+  indirect?: { scatter: number; spotter: number; blind: number; friendlyFire: boolean };
 }
 
 export interface HelpArmorRow {
@@ -227,6 +229,10 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
       targets: weaponTargets(ctx, e, wid),
       ammo,
       dps: round(((ammo[0]?.damage ?? 0) * acc) / reload),
+      indirect: wd.indirect ? (() => {
+        const sc = weaponStat(ctx, e, wid, 'scatter'), art = world.rules.artillery;
+        return { scatter: round(sc * art.ownSightScatterMul), spotter: round(sc * art.spotterScatterMul), blind: round(sc * art.blindScatterMul), friendlyFire: wd.friendlyFire };
+      })() : undefined,
     });
   }
 
@@ -326,7 +332,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
   return card;
 }
 
-const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage', 'repair', 'build'];
+const ABILITIES: readonly UnitAbility[] = ['entrench', 'camouflage', 'repair', 'build', 'blindFire'];
 
 /** Abilities a unit def has innately or can get from global research (grantAbility with matching appliesTo). */
 function unitAbilities(c: HelpContext, defId: string, researched: string[], lang: Lang): NonNullable<HelpCard['unit']>['abilities'] {

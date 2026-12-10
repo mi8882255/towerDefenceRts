@@ -141,6 +141,12 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
       if (w.projectileSpeed === 0) wr.push([t('help.projectile'), t('help.hitscan')]);
       else wr.push([t('help.projectile'), `${num(w.projectileSpeed)} ${t('unit.tilesPerS')}`]);
       if (w.ammoPerShot !== 1) wr.push([t('help.ammoPerShot'), num(w.ammoPerShot)]);
+      if (w.indirect) {
+        wr.push([t('help.indirect'), t('help.indirectVal')]);
+        wr.push([t('help.scatter'), t('help.scatterVal', { own: num(w.indirect.scatter), spotter: num(w.indirect.spotter), blind: num(w.indirect.blind) })]);
+        if (w.minRange > 0) wr.push([t('help.minRange'), `${num(w.minRange)} ${t('unit.tiles')}`]);
+        if (w.indirect.friendlyFire) wr.push([t('help.friendlyFire'), t('help.friendlyFireVal')]);
+      }
       box.append(kv(wr));
       const al = h('div', 'help-ammo');
       for (const a of w.ammo) {
@@ -228,6 +234,8 @@ export function openHelpCard(src: HelpSource, defId: string, onClose?: () => voi
   return m.close;
 }
 
+const ARTILLERY_GUIDE = '__artillery';
+
 /** Encyclopedia: every tower / unit / building of the world, grouped; the picked one's card on the right. */
 export function openEncyclopedia(src: HelpSource, onClose?: () => void, initialId?: string): () => void {
   let picked = initialId ?? src.world.towers[0]?.id ?? src.world.units[0]?.id ?? src.world.buildings[0]?.id ?? '';
@@ -237,10 +245,21 @@ export function openEncyclopedia(src: HelpSource, onClose?: () => void, initialI
     const list = h('div', 'enc-list');
     const cardBox = h('div', 'enc-card');
     const showCard = () => {
+      if (picked === ARTILLERY_GUIDE) {
+        cardBox.replaceChildren(h('h3', '', t('help.artillery.title')), h('p', '', t('help.artillery.body')));
+        for (const b of list.querySelectorAll<HTMLElement>('.enc-item')) b.classList.toggle('active', b.dataset.id === picked);
+        return;
+      }
       const card = buildHelpCard({ world: src.world, defs: src.defs, state: src.state }, picked, src.side);
       cardBox.replaceChildren(card ? renderHelpCard(card, src.defs) : h('div', 'muted', t('help.pick')));
       for (const b of list.querySelectorAll<HTMLElement>('.enc-item')) b.classList.toggle('active', b.dataset.id === picked);
     };
+    if (src.world.weapons.some((w) => w.indirect)) {
+      const b = h('button', 'enc-item', undefined, h('span', 'grow', t('help.artillery.title')));
+      b.dataset.id = ARTILLERY_GUIDE;
+      b.addEventListener('click', () => { picked = ARTILLERY_GUIDE; showCard(); });
+      list.append(b);
+    }
     for (const g of encyclopediaGroups(src.world)) {
       list.append(h('h4', '', t(`help.group.${g.kind}`)));
       for (const e of g.entries) {

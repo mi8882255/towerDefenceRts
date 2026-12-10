@@ -7,14 +7,14 @@
  */
 import type { Side, UnitDef } from '../core/schema';
 import type { AmbushTrigger, Command, Entity, EntityId, SimContext } from '../core/types';
-import { isUnlocked, makeStatContext } from '../core/stats';
+import { hasAbility, isUnlocked, makeStatContext } from '../core/stats';
 import { defOf } from '../render/renderer';
 import { locName, t } from '../i18n';
 import { bar, btn, h } from './dom';
 import type { SimLike } from './sim-factory';
 import {
   abilityGrants, countByDef, draftTrigger, groupCaps, guardCandidates, guardSpawnCommand, guardsOf,
-  repairStatus, speedRange, unitOrderStatus, type AmbushDraft, type OrderPick,
+  artilleryOf, repairStatus, speedRange, unitOrderStatus, type AmbushDraft, type OrderPick,
 } from './orders';
 import { builderIds, depotInfo, planInfo, productionAt, productionEntries, siteInfo } from './site';
 
@@ -105,6 +105,14 @@ export function orderTags(sim: SimLike, ctx: SimContext, e: Entity): Tag[] {
     else if (m.arrived) tags.push({ text: t('ost.arrived', { at }), cls: 'tag good' });
     else tags.push({ text: t(m.kind === 'move' ? 'ost.move' : 'ost.attackMove', { at }), cls: 'tag' });
   }
+  if (e.order?.type === 'bombard') tags.push({ text: t('ost.bombard', { at: `${Math.round(e.order.x)}, ${Math.round(e.order.y)}` }), cls: 'tag bad' });
+  if (e.order?.type === 'watch') tags.push({ text: t('ost.watch', { at: `${Math.round(e.order.x)}, ${Math.round(e.order.y)}`, r: fmt(e.order.radius) }), cls: 'tag warn' });
+  if (e.kind === 'tower') {
+    if (e.fireTarget) {
+      const at = `${Math.round(e.fireTarget.x)}, ${Math.round(e.fireTarget.y)}`;
+      tags.push(e.fireWatchRadius !== undefined ? { text: t('ost.watch', { at, r: fmt(e.fireWatchRadius) }), cls: 'tag warn' } : { text: t('ost.bombard', { at }), cls: 'tag bad' });
+    } else tags.push({ text: t('art.auto'), cls: 'tag good' });
+  }
   if (st.speedLimit !== null) tags.push({ text: t('ost.speed', { v: fmt(st.speedLimit) }), cls: 'tag' });
   if (st.supplyBlocked) tags.push({ text: t('ost.supplyBlocked'), cls: 'tag bad', title: t('ost.supplyBlockedTip') });
   return tags;
@@ -179,6 +187,39 @@ export function groupInfo(ui: OrdersUi, ids: EntityId[], clear: () => void): Nod
 
 // ------------------------------------------------------------------ orders panel
 
+/** Phase 15c: Bombard / Watch zone (click on the map) and, for towers, Auto. Empty without indirect guns. */
+export function artilleryControl(ui: OrdersUi, guns: Entity[]): Node[] {
+  const { sim } = ui;
+  const side = ui.side;
+  if (!side || !guns.length) return [];
+  const pick = ui.getPick();
+  const towers = guns.filter((e) => e.kind !== 'unit');
+  const rules = sim.world.rules.artillery;
+  const ctx = statCtx(sim);
+  const blind = guns.some((e) => hasAbility(ctx, e, 'blindFire'));
+  const mode = (type: 'bombard' | 'watch', label: string, tip: string) => {
+    const on = pick?.type === type;
+    return btn(on ? t('ord.cancel') : label, () => ui.setPick(on ? null : { type }), { class: `small${on ? ' active' : ''}`, title: tip });
+  };
+  const out: (Node | false)[] = [
+    h('h4', { text: t('art.title') }),
+    towers.length === 1 && guns.length === 1 && h('div', { class: 'row wrap' }, h('span', { class: 'lbl', text: t('ost.order') }), ...tagEls(orderTags(sim, ctx, towers[0]))),
+    h('div', { class: 'row wrap' },
+      mode('bombard', t('art.bombard'), `${t('art.bombardTip')}\n${blind ? t('art.blindOk') : t('art.blindNo')}`),
+      mode('watch', t('art.watch'), t('art.watchTip', { max: fmt(rules.maxWatchRadius) })),
+      towers.length > 0 && btn(t('art.autoBtn'), () => { ui.setPick(null); for (const e of towers) ui.issue({ type: 'setFireTarget', side, entityId: e.id, point: null }); }, {
+        class: 'small', disabled: !towers.some((e) => e.fireTarget), title: t('art.autoTip'),
+      }),
+    ),
+  ];
+  return out.filter((n): n is Node => !!n);
+}
+
+export function artilleryKey(ui: OrdersUi, guns: Entity[]): string {
+  const pick = ui.getPick();
+  return guns.map((e) => `${e.id}${e.fireTarget ? `f${e.fireTarget.x},${e.fireTarget.y},${e.fireWatchRadius ?? ''}` : ''}`).join(',') + (pick ? `${pick.type}${pick.type === 'watch' && pick.center ? 'c' : ''}` : '');
+}
+
 export function ordersKey(ui: OrdersUi, ids: EntityId[]): string {
   const { sim } = ui;
   const ctx = statCtx(sim);
@@ -191,7 +232,7 @@ export function ordersKey(ui: OrdersUi, ids: EntityId[]): string {
     caps.slowest.toFixed(2), caps.canDig.length, caps.canCamo.length,
     builderIds(ctx, ui.side, caps.units.map((e) => e.id)).length, sim.world.rules.construction.crews.enabled,
     sim.state.sides[ui.side!].researched.length,
-    pick ? pick.type : '', d.open ? `${d.armorClasses.join('+')}/${d.unitIds.join('+')}/${d.minCount}` : '-',
+    pick ? `${pick.type}${pick.type === 'watch' && pick.center ? 'c' : ''}` : '', d.open ? `${d.armorClasses.join('+')}/${d.unitIds.join('+')}/${d.minCount}` : '-',
   ].join('|');
 }
 
@@ -281,7 +322,8 @@ export function ordersPanel(ui: OrdersUi, ids: EntityId[]): Node[] {
       class: 'small', disabled: !caps.ordered.length && !caps.guards.length, title: t('ord.resumeTip'),
     }),
   ));
-  if (pick) out.push(h('div', { class: 'pick-hint small-text', text: pick.type === 'guard' ? t('ord.pickGuard') : pick.type === 'attack' ? t('ord.pickAttack') : pick.type === 'construct' ? t('ord.pickConstruct') : pick.type === 'move' || pick.type === 'attackMove' ? t('ord.pickMove') : t('ord.pickSpot') }));
+  out.push(...artilleryControl(ui, artilleryOf(statCtx(sim), side, unitIds)));
+  if (pick) out.push(h('div', { class: 'pick-hint small-text', text: pick.type === 'bombard' ? t('art.pickBombard') : pick.type === 'watch' ? t(pick.center ? 'art.pickWatchR' : 'art.pickWatch', { max: fmt(rules.artillery.maxWatchRadius) }) : pick.type === 'guard' ? t('ord.pickGuard') : pick.type === 'attack' ? t('ord.pickAttack') : pick.type === 'construct' ? t('ord.pickConstruct') : pick.type === 'move' || pick.type === 'attackMove' ? t('ord.pickMove') : t('ord.pickSpot') }));
 
   // ---- ambush trigger editor
   if (ui.draft.open && canDig) out.push(ambushEditor(ui, caps.canDig, caps.canCamo));

@@ -15,9 +15,9 @@ import { langSwitcher } from './lang-switch';
 import { bar, btn, h } from './dom';
 import type { AmbushDraft, OrderPick } from './orders';
 import { QUEUE_MAX } from '../core/economy';
-import { needsLab, queueItems, repairStatus } from './orders';
+import { artilleryEffectNote, artilleryOf, needsLab, queueItems, repairStatus } from './orders';
 import {
-  check, groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
+  artilleryControl, artilleryKey, check, groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
   productionList, refreshProduction, structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
 } from './hud-orders';
 import { planQuota, productionEntries, truckUnits } from './site';
@@ -277,6 +277,9 @@ export class Hud {
   }
 
   /** a chat line about the local side's units, rate-limited per kind */
+  /** 15c: landing points (x,y) of own friendlyFire shells in flight -> time fired */
+  private ownShells = new Map<string, number>();
+
   private feedback(kind: string, text: string, force = false, cooldown = FEEDBACK_COOLDOWN): void {
     const now = this.sim.state.time;
     const last = this.feedbackAt.get(kind) ?? -999;
@@ -299,7 +302,22 @@ export class Hud {
     const me = this.side;
     if (!me) return;
     const { state, defs } = this.sim;
+    const ffImpacts: { x: number; y: number; r: number }[] = [];
     for (const ev of events) {
+      // 15c: own friendlyFire shells (matched shot -> impact by landing point); damage to own entities near their impact is flagged
+      if (ev.type === 'shot') {
+        const src = state.entities[ev.sourceId];
+        if (src?.side === me && defs.weapons.get(ev.weaponId)?.friendlyFire) this.ownShells.set(`${ev.tx.toFixed(3)},${ev.ty.toFixed(3)}`, state.time);
+        if (this.ownShells.size > 200) for (const [k, at] of this.ownShells) if (state.time - at > 30) this.ownShells.delete(k);
+      } else if (ev.type === 'impact') {
+        const k = `${ev.x.toFixed(3)},${ev.y.toFixed(3)}`;
+        if (this.ownShells.delete(k)) ffImpacts.push({ x: ev.x, y: ev.y, r: ev.radius });
+      } else if (ev.type === 'damage' && ffImpacts.length) {
+        const v = state.entities[ev.entityId];
+        if (v?.side === me && ffImpacts.some((f) => Math.hypot(v.x - f.x, v.y - f.y) <= f.r + 1.6)) {
+          this.feedback(`ff${v.id}`, t('ev.friendlyFire', { name: `${this.defName(v)} #${v.id}` }), false, 3);
+        }
+      }
       if (ev.type === 'commandRejected' && ev.command.side === me) this.toast(t('hud.rejected', { reason: this.reasonText(ev.reason) }), 'warn');
       else if (ev.type === 'constructionStarted') {
         const e = state.entities[ev.entityId];
@@ -561,7 +579,7 @@ export class Hud {
         return [d ? locName(d) : f.defId];
       });
       const reqAll = u.requires.length ? t('hud.requires', { list: u.requires.map(upName).join(', ') }) : '';
-      const tip = [locDesc(u), reqAll, unlocks.length ? t('hud.unlocks', { list: unlocks.join(', ') }) : ''].filter(Boolean).join('\n');
+      const tip = [locDesc(u), artilleryEffectNote(u), reqAll, unlocks.length ? t('hud.unlocks', { list: unlocks.join(', ') }) : ''].filter(Boolean).join('\n');
       const row = h('div', { class: `research ${st.startsWith('prog') ? 'prog' : st}`, title: tip });
       const head = h('div', { class: 'row' }, h('span', { class: 'grow', text: locName(u) }));
       if (st === 'done') head.append(h('span', { class: 'tag good', text: '✓' }));
@@ -748,12 +766,14 @@ export class Hud {
     const key = [
       e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, !!e.planned, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
+      e.kind === 'tower' ? artilleryKey(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])) : '',
     ].join('|');
     if (key === this.keys.ctrl) return;
     this.keys.ctrl = key;
     const children: Node[] = [];
     const sendsUnits = this.role() !== 'structures'; // phase 10b: no orders / launch / guard requests for role structures
     if (own && sendsUnits && e.kind === 'unit') children.push(...ordersPanel(this.ordersUi, [e.id]));
+    if (own && e.kind === 'tower') children.push(...artilleryControl(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])));
     if (own && bDef?.kind === 'factory') children.push(...productionControl(this.ordersUi, e));
     // launch units from this building
     if (own && sendsUnits && bDef && e.buildRemaining <= 0) {
@@ -800,7 +820,7 @@ export class Hud {
         ul.append(btn(has ? `✓ ${locName(u)}` : `${locName(u)} · ${u.cost}$`, (ev) => this.sendCmd(e.side, { type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }, ev, poor), {
           class: `small${has ? ' owned' : ''}${poor && !has ? ' poor' : ''}`,
           disabled: has || !reqOk || e.buildRemaining > 0,
-          title: locDesc(u) + (reqOk ? '' : `\n${t('hud.requires', { list: u.requires.map((q) => { const r = defs.upgrades.get(q); return r ? locName(r) : q; }).join(', ') })}`),
+          title: [locDesc(u), artilleryEffectNote(u)].filter(Boolean).join('\n') + (reqOk ? '' : `\n${t('hud.requires', { list: u.requires.map((q) => { const r = defs.upgrades.get(q); return r ? locName(r) : q; }).join(', ') })}`),
         }));
       }
       children.push(h('h4', { text: t('hud.upgrades') }), ul);

@@ -21,7 +21,7 @@ import { openSettingsDialog } from './settings-dialog';
 import type { LaunchOptions } from '../net/protocol';
 import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
-import { canDigIn, isOrderable, liveSelection, moveCommands, toggleInSelection, unitsInRect, type OrderPick } from './orders';
+import { artilleryOf, bombardInfo, canDigIn, fireCommands, gunRange, isOrderable, liveSelection, moveCommands, toggleInSelection, unitsInRect, watchRadius, type OrderPick } from './orders';
 import { builderIds, hiddenFromViewer, planBlock } from './site';
 import { Minimap } from './minimap';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
@@ -521,7 +521,8 @@ export class Game {
       if (this.fog.viewer()) live = live.filter((id) => this.fog.sees(this.sim.state.entities[id])); // hidden enemies drop out
       if (live.length !== this.selection.length) this.selection = live;
     }
-    if (this.orderPick && !this.selection.some((id) => isOrderable(this.sim.defs, this.sim.state.entities[id], this.localSide))) this.orderPick = null;
+    if (this.orderPick && !this.selection.some((id) => isOrderable(this.sim.defs, this.sim.state.entities[id], this.localSide)) &&
+      !(this.isFirePick(this.orderPick) && this.artillerySelection().length)) this.orderPick = null;
     this.hoverId = this.mouse.inside && !this.drag && !this.box?.moved ? this.pick(this.mouse.x, this.mouse.y)?.id ?? null : null;
     this.effects.update(nowSec);
 
@@ -748,6 +749,10 @@ export class Game {
         this.minimap.toggle();
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && ['KeyG', 'KeyQ', 'KeyX', 'KeyR'].includes(e.code) && this.orderableSelection().length) {
         this.orderHotkey(e.code);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'KeyB' || e.code === 'KeyV') && this.artillerySelection().length) {
+        const type = e.code === 'KeyB' ? 'bombard' : 'watch';
+        this.orderPick = this.orderPick?.type === type ? null : { type };
+        if (this.orderPick) { this.buildDef = null; this.buildQueue = false; this.rallyPick = false; }
       } else if (/^Digit[1-9]$/.test(e.code)) {
         if (!this.localSide || this.sim.world.rules.roles?.[this.localSide] === 'units') return; // phase 10b: role units never builds
         const list = buildableDefs(this.sim.world, this.sim.defs, this.sim.state.sides[this.localSide]);
@@ -917,11 +922,45 @@ export class Game {
     return this.selection.filter((id) => isOrderable(defs, state.entities[id], this.localSide));
   }
 
+  private isFirePick(p: OrderPick): boolean { return p.type === 'bombard' || p.type === 'watch'; }
+
+  /** Phase 15c: selected own guns (units and towers) with an indirect weapon. */
+  private artillerySelection(): Entity[] {
+    return artilleryOf(makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state), this.localSide, this.selection);
+  }
+
+  /** Phase 15c: click in bombard / watch mode (watch: first click = centre, second = radius). */
+  private fireClick(sx: number, sy: number, shift: boolean): void {
+    const side = this.localSide!;
+    const pick = this.orderPick!;
+    const guns = this.artillerySelection();
+    if (!guns.length) { this.orderPick = null; return; }
+    const m = this.cam.screenToWorld(sx, sy);
+    const { width, height } = this.sim.grid;
+    if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
+    const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
+    if (pick.type === 'watch') {
+      if (!pick.center) {
+        if (bombardInfo(ctx, guns, m.x, m.y).inRange === 0) { this.hud.toast(t('art.cannotFire'), 'warn'); return; }
+        this.orderPick = { type: 'watch', center: { x: m.x, y: m.y } };
+        return;
+      }
+      const r = watchRadius(pick.center, m, this.sim.world.rules.artillery.maxWatchRadius);
+      for (const c of fireCommands(side, guns, pick.center.x, pick.center.y, r)) this.issue(c);
+      this.orderPick = shift ? { type: 'watch' } : null;
+      return;
+    }
+    if (bombardInfo(ctx, guns, m.x, m.y).firing === 0) { this.hud.toast(t('art.cannotFire'), 'warn'); return; }
+    for (const c of fireCommands(side, guns, m.x, m.y, null)) this.issue(c);
+    if (!shift) this.orderPick = null;
+  }
+
   /** Click in an order-pick mode: entrench / ambush at the point, or guard the clicked own structure. */
   private orderClick(sx: number, sy: number, shift: boolean): void {
     const side = this.localSide!;
     const ids = this.orderableSelection();
     const pick = this.orderPick!;
+    if (this.isFirePick(pick)) { this.fireClick(sx, sy, shift); return; }
     if (!ids.length) { this.orderPick = null; return; }
     if (pick.type === 'move' || pick.type === 'attackMove') {
       const m = this.cam.screenToWorld(sx, sy);
@@ -995,6 +1034,7 @@ export class Game {
     const pick = this.orderPick;
     if (!pick || !this.mouse.inside) return null;
     const m = this.cam.screenToWorld(this.mouse.x, this.mouse.y);
+    if (pick.type === 'bombard' || pick.type === 'watch') return this.firePreview(pick, m);
     const ids = this.orderableSelection();
     if (pick.type === 'guard') {
       const s = this.pick(this.mouse.x, this.mouse.y);
@@ -1014,6 +1054,23 @@ export class Game {
     if (pick.type === 'move' || pick.type === 'attackMove') return { kind: pick.type, x: m.x, y: m.y, ids, radius: 0, targetId: null };
     const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
     return { kind: pick.type, x: m.x, y: m.y, ids: ids.filter((id) => canDigIn(ctx, this.sim.state.entities[id])), radius: this.sim.world.rules.orders.entrenchRadius, targetId: null };
+  }
+
+  private firePreview(pick: OrderPick, m: { x: number; y: number }): OrderPreview | null {
+    const guns = this.artillerySelection();
+    if (!guns.length) return null;
+    const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
+    const rings: { id: number; minRange: number; range: number }[] = [];
+    for (const e of guns) { const g = gunRange(ctx, e); if (g) rings.push({ id: e.id, ...g }); }
+    const base = { x: m.x, y: m.y, ids: guns.map((e) => e.id), radius: 0, targetId: null, guns: rings };
+    if (pick.type === 'watch') {
+      const c = pick.center;
+      const maxR = this.sim.world.rules.artillery.maxWatchRadius;
+      const blocked = !c && bombardInfo(ctx, guns, m.x, m.y).inRange === 0;
+      return { kind: 'watch', ...base, blocked, watchCenter: c, watchRadius: c ? watchRadius(c, m, maxR) : maxR };
+    }
+    const info = bombardInfo(ctx, guns, m.x, m.y);
+    return { kind: 'bombard', ...base, scatter: info.scatter, blocked: info.firing === 0 };
   }
 
   private panByKeys(dt: number): void {

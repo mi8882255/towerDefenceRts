@@ -51,7 +51,7 @@ export interface BuildGhost {
 
 /** Phase 9c: preview of an order being placed (entrench / ambush spot, guard target). */
 export interface OrderPreview {
-  kind: 'entrench' | 'ambush' | 'guard' | 'move' | 'attackMove' | 'attack' | 'construct';
+  kind: 'entrench' | 'ambush' | 'guard' | 'move' | 'attackMove' | 'attack' | 'construct' | 'bombard' | 'watch';
   /** cursor, world tiles */
   x: number;
   y: number;
@@ -61,6 +61,15 @@ export interface OrderPreview {
   radius: number;
   /** guard / attack / construct: valid target under the cursor */
   targetId: number | null;
+  /** phase 15c (bombard / watch): range rings [minRange, range] of the selected guns */
+  guns?: { id: number; minRange: number; range: number }[];
+  /** bombard: shell scatter radius at the cursor, tiles (0 = unknown) */
+  scatter?: number;
+  /** bombard / watch centre: no gun can fire there (out of range / blind without blindFire) */
+  blocked?: boolean;
+  /** watch: centre already chosen, and the radius being drawn */
+  watchCenter?: { x: number; y: number };
+  watchRadius?: number;
 }
 
 export interface RenderOptions {
@@ -253,6 +262,7 @@ export class Renderer {
     if (world.rules.squads.enabled) this.drawRally(src, cam, opt.localSide === undefined ? 'player' : opt.localSide, opt.now);
     if (opt.ghost) this.drawGhost(src, cam, opt.ghost);
     if (opt.orderPreview) this.drawOrderPreview(src, cam, opt.orderPreview, pos);
+    this.drawFireMarks(src, cam, opt, pos, localSide);
     for (const pg of opt.pings ?? []) this.drawPing(cam, pg);
     if (opt.selectBox) this.drawSelectBox(opt.selectBox);
     ctx.restore();
@@ -1183,11 +1193,120 @@ export class Renderer {
     ctx.setLineDash([]);
   }
 
+  /** Phase 15c: bombard point (crosshair) / watch circle of the selected own guns, with a dashed line from each gun. */
+  private drawFireMarks(src: RenderSource, cam: Camera, opt: RenderOptions, pos: (e: Entity) => EntitySnapshot, localSide: Side | null | undefined): void {
+    const ids = new Set<number>(opt.selectedIds ?? []);
+    if (opt.selectedId != null) ids.add(opt.selectedId);
+    if (!ids.size) return;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const e = src.state.entities[id];
+      if (!e || e.hp <= 0 || (localSide != null && e.side !== localSide)) continue;
+      const o = e.kind === 'unit' ? e.order : undefined;
+      let pt: { x: number; y: number } | null = null;
+      let radius: number | null = null;
+      if (o?.type === 'bombard') pt = o;
+      else if (o?.type === 'watch') { pt = o; radius = o.radius; }
+      else if (e.kind === 'tower' && e.fireTarget) { pt = e.fireTarget; radius = e.fireWatchRadius ?? null; }
+      if (!pt) continue;
+      const c = cam.worldToScreen(pt.x, pt.y);
+      const a = cam.worldToScreen(pos(e).x, pos(e).y);
+      const col = radius === null ? '255,90,79' : '255,200,80';
+      ctx.strokeStyle = `rgba(${col},0.55)`;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke();
+      ctx.setLineDash([]);
+      const key = `${pt.x},${pt.y},${radius}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (radius === null) {
+        const m = Math.max(7, s * 0.45);
+        ctx.strokeStyle = `rgb(${col})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(c.x, c.y, m * 0.6, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(c.x - m * 1.3, c.y); ctx.lineTo(c.x - m * 0.3, c.y);
+        ctx.moveTo(c.x + m * 0.3, c.y); ctx.lineTo(c.x + m * 1.3, c.y);
+        ctx.moveTo(c.x, c.y - m * 1.3); ctx.lineTo(c.x, c.y - m * 0.3);
+        ctx.moveTo(c.x, c.y + m * 0.3); ctx.lineTo(c.x, c.y + m * 1.3);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = `rgba(${col},0.10)`;
+        ctx.strokeStyle = `rgba(${col},0.9)`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8, 5]);
+        ctx.lineDashOffset = -opt.now * 10;
+        ctx.beginPath(); ctx.arc(c.x, c.y, radius * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgb(${col})`;
+        ctx.beginPath(); ctx.arc(c.x, c.y, 2.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  /** Phase 15c preview of bombard / watch: gun range rings, scatter circle at the cursor, watch circle. */
+  private drawArtilleryPreview(src: RenderSource, cam: Camera, pv: OrderPreview, pos: (e: Entity) => EntitySnapshot): void {
+    const ctx = this.ctx;
+    const s = cam.scale;
+    const cur = cam.worldToScreen(pv.x, pv.y);
+    const bad = pv.blocked === true;
+    for (const g of pv.guns ?? []) {
+      const e = src.state.entities[g.id];
+      if (!e) continue;
+      const a = cam.worldToScreen(pos(e).x, pos(e).y);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255,170,90,0.55)';
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(a.x, a.y, g.range * s, 0, Math.PI * 2); ctx.stroke();
+      if (g.minRange > 0) {
+        ctx.strokeStyle = 'rgba(255,90,79,0.55)';
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath(); ctx.arc(a.x, a.y, g.minRange * s, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    const col = bad ? '255,70,60' : pv.kind === 'watch' ? '255,200,80' : '255,150,70';
+    if (pv.kind === 'watch') {
+      const c = pv.watchCenter ? cam.worldToScreen(pv.watchCenter.x, pv.watchCenter.y) : cur;
+      const r = (pv.watchRadius ?? 0) * s;
+      ctx.fillStyle = `rgba(${col},0.10)`;
+      ctx.strokeStyle = `rgba(${col},0.95)`;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(c.x, c.y, Math.max(3, r), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (pv.watchCenter) {
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(cur.x, cur.y); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      return;
+    }
+    const r = (pv.scatter ?? 0) * s;
+    ctx.fillStyle = `rgba(${col},0.14)`;
+    ctx.strokeStyle = `rgba(${col},0.95)`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cur.x, cur.y, Math.max(4, r), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const m = Math.max(6, s * 0.35);
+    ctx.beginPath();
+    ctx.moveTo(cur.x - m, cur.y); ctx.lineTo(cur.x + m, cur.y);
+    ctx.moveTo(cur.x, cur.y - m); ctx.lineTo(cur.x, cur.y + m);
+    ctx.stroke();
+    if (bad) {
+      ctx.beginPath();
+      ctx.moveTo(cur.x - m, cur.y - m); ctx.lineTo(cur.x + m, cur.y + m);
+      ctx.moveTo(cur.x + m, cur.y - m); ctx.lineTo(cur.x - m, cur.y + m);
+      ctx.stroke();
+    }
+  }
+
   private drawOrderPreview(src: RenderSource, cam: Camera, pv: OrderPreview, pos: (e: Entity) => EntitySnapshot): void {
     const ctx = this.ctx;
     const s = cam.scale;
     const { state, defs } = src;
     const cur = cam.worldToScreen(pv.x, pv.y);
+    if (pv.kind === 'bombard' || pv.kind === 'watch') { this.drawArtilleryPreview(src, cam, pv, pos); return; }
     if (pv.kind === 'guard' || pv.kind === 'attack' || pv.kind === 'construct') {
       const st = pv.targetId != null ? state.entities[pv.targetId] : undefined;
       const hue = pv.kind === 'attack' ? '255,90,79' : pv.kind === 'construct' ? '232,210,122' : '95,211,95';

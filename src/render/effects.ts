@@ -43,7 +43,10 @@ export class Effects {
         }
         case 'impact': {
           const ammo = this.defs.ammoTypes.get(ev.ammoTypeId);
-          this.add({ kind: 'ring', x: ev.x, y: ev.y, r: Math.max(0.35, ev.radius), color: ammo?.color ?? '#ffaa33', t0, life: 0.3 });
+          // 15c: big (artillery) shells leave a longer-lived ring plus a flash
+          const big = ev.radius >= 1;
+          this.add({ kind: 'ring', x: ev.x, y: ev.y, r: Math.max(0.35, ev.radius), color: ammo?.color ?? '#ffaa33', t0, life: big ? 0.8 : 0.3 });
+          if (big) this.add({ kind: 'burst', x: ev.x, y: ev.y, r: ev.radius * 0.8, color: ammo?.color ?? '#ffaa33', t0, life: 0.5, seed: (Math.round(ev.x * 100) * 31 + Math.round(ev.y * 100)) >>> 0 });
           break;
         }
         case 'destroyed': {
