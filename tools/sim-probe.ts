@@ -213,7 +213,10 @@ let lastSquadAt = -999;
 
 function zoneTiles(): Tile[] {
   const zones = world.map.buildZones.filter((z) => z.side === ME).map((z) => z.rect);
-  const rects = zones.length ? zones : [{ x: 0, y: 0, w: world.map.width, h: world.map.height }];
+  // phase 13e: no zones (RTS worlds build anywhere) — the bot stays within a third of the map from its own HQ
+  const hq0 = world.map.structures.find((s) => s.side === ME && world.buildings.find((b) => b.id === s.defId)?.kind === 'hq');
+  const near = hq0 ? Math.round(world.map.width / 3) : world.map.width;
+  const rects = zones.length ? zones : [{ x: Math.max(0, (hq0?.x ?? 0) - near), y: 0, w: Math.min(world.map.width, near * 2 + 3), h: world.map.height }];
   const out: Tile[] = [];
   for (const r of rects) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) out.push({ x, y });
   return out;
@@ -326,8 +329,25 @@ function bestSpot(t: TowerDef): Tile | null {
   return best;
 }
 
+// phase 13e (rules.construction.crews): sites progress only with builders and delivered materials, so the bot works a couple of
+// sites at a time (open sites < 3) and keeps a few free builder infantry (spawnUnit hold) next to its barracks.
+const CREWS = world.rules.construction.crews.enabled;
+const openSites = () => mine((e) => e.kind !== 'unit' && e.buildRemaining > 0 && e.hp > 0).length;
+function botBuilders(): void {
+  if (!CREWS || ROLE === 'units') return;
+  const builderDef = world.units.find((u) => u.abilities.includes('build') && u.movement !== 'air' && !u.locked);
+  if (!builderDef) return;
+  const side = sim.state.sides[ME];
+  const mineBuilders = mine((e) => e.kind === 'unit' && entityAbilities(statCtx(), e).includes('build'));
+  const free = mineBuilders.filter((e) => e.guardOf === undefined && e.buildingAt === undefined && (!e.order || e.order.type === 'hold')).length;
+  const queued = (side.production ?? []).filter((it) => it.unitId === builderDef.id).length;
+  if (free + queued >= 6 || side.money < builderDef.cost + 60) return;
+  sim.enqueue({ type: 'spawnUnit', side: ME, unitId: builderDef.id, hold: true });
+}
+
 function build(defId: string, at: Tile | null): boolean {
   if (!at || ROLE === 'units') return false;
+  if (CREWS && openSites() >= 3) return false;
   sim.enqueue({ type: 'build', side: ME, defId, x: at.x, y: at.y });
   stats.towersBuilt++;
   return true;
@@ -915,7 +935,7 @@ const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0 }) :
 const aiEvery = Math.max(1, Math.round(world.ai.thinkInterval * tickRate));
 let aiCmds = 0;
 for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
-  if (bot && i % botEvery === 0) { botProduction(); botColumnOrders(); botBuild(); }
+  if (bot && i % botEvery === 0) { botProduction(); botColumnOrders(); botBuilders(); botBuild(); }
   if (bot && i % tickRate === 0 && ambushMode()) ambushArrivals();
   // Both AIs think on the same tick. Before ARCHITECTURE 11f the side enqueued first got the lower entity ids and an
   // edge; the core now applies the sides in a per-tick seeded order, so --order player-first / enemy-first give the
@@ -958,7 +978,11 @@ console.log(`deliveries: player ${stats.deliveries.player} (${stats.roundsDelive
   `  enemy ${stats.deliveries.enemy} (${stats.roundsDelivered.enemy} rds)`);
 console.log(`bot: upgrades ${stats.upgrades}  allied units ${stats.allied}` + (enemyAi ? `   enemy AI commands: ${aiCmds}` : '') +
   (ambushMode() ? `   ambush orders: ${ambushOrders} (at ${JSON.stringify(ambushPoint())})` : ''));
-if (enemyAi || playerAi) console.log(`ai stats (lane failures / recalls / resupplies): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => `${n} ${(a as ScriptedAi).laneFailures}/${(a as ScriptedAi).recalls}/${(a as ScriptedAi).resupplies}`).join('  '));
+if (enemyAi || playerAi) {
+  console.log(`ai stats (lane failures / recalls / resupplies): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => `${n} ${(a as ScriptedAi).laneFailures}/${(a as ScriptedAi).recalls}/${(a as ScriptedAi).resupplies}`).join('  '));
+  // phase 13e: field depots, nests, ambushers, hunts (attack orders on supply units), attack orders on key buildings, cancelled production, builders bought, construct orders
+  console.log(`ai rts (depots/nests/ambushers/hunts/attacks/cancels/builders/constructs): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats ?? { depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0 }; return `${n} ${t.depots}/${t.nests}/${t.ambushers}/${t.hunts}/${t.attacks}/${t.cancels}/${t.builders}/${t.constructs}`; }).join('  '));
+}
 console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.trucksLost.enemy}`);
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);
 console.log(`kills by unit type: ${list(stats.kills)}`);

@@ -64,8 +64,10 @@ describe('default world', () => {
     expect(ore.length).toBeGreaterThan(0);
     const tiles: [number, number][] = [];
     w.map.rows.forEach((r, y) => [...r].forEach((c, x) => { if (ore.includes(c)) tiles.push([x, y]); }));
-    for (const side of ['player', 'enemy']) expect(tiles.filter(([x, y]) => inZone(side, x, y)).length, side).toBeGreaterThanOrEqual(6);
-    expect(tiles.some(([x, y]) => inZone('player', x, y) && inZone('enemy', x, y))).toBe(true); // contested
+    // phase 13e: no build zones (build anywhere) — the halves of the map stand in for the zones
+    const half = (side: string, x: number) => (side === 'player' ? x < w.map.width / 2 : x >= w.map.width / 2);
+    for (const side of ['player', 'enemy']) expect(tiles.filter(([x, y]) => (w.map.buildZones.length ? inZone(side, x, y) : half(side, x))).length, side).toBeGreaterThanOrEqual(6);
+    expect(tiles.some(([x, y]) => Math.abs(x - w.map.width / 2) <= 6)).toBe(true); // contested: by the river
     const ex = w.buildings.filter((b) => b.kind === 'extractor');
     expect(ex.length).toBeGreaterThan(0);
     for (const b of ex) { expect(b.needsResource).toBe(true); expect(b.income).toBeGreaterThan(0); }
@@ -75,10 +77,45 @@ describe('default world', () => {
   it('a gentle start: more money, free towers, small first waves, no raiders in the first two minutes', () => {
     expect(w.rules.startMoney.player).toBeGreaterThanOrEqual(700);
     expect(w.map.structures.filter((s) => s.side === 'player' && w.towers.some((t) => t.id === s.defId)).length).toBeGreaterThanOrEqual(3);
-    const first = [...w.waves].sort((a, b) => a.at - b.at)[0];
+    const first = [...w.waves].filter((x) => x.at > 0).sort((a, b) => a.at - b.at)[0]; // (at 0: the starting builders)
     expect(first.at).toBeGreaterThanOrEqual(20);
     expect(first.groups.reduce((a, g) => a + g.count, 0)).toBeLessThanOrEqual(6);
     for (const wv of w.waves) if (wv.at < 120) for (const g of wv.groups) expect(unit(g.unitId).behavior, `wave at ${wv.at}`).not.toBe('raider');
+  });
+
+  it('RTS rules (13e): build anywhere with crews and materials, timed production, the start builders, new field / hidden defs', () => {
+    expect(w.map.buildZones).toEqual([]);
+    expect(w.rules.construction.crews.enabled).toBe(true);
+    expect(w.rules.construction.materials).toBe(true);
+    expect(w.rules.production.enabled).toBe(true);
+    expect(w.ammoTypes.some((a) => a.id === w.rules.construction.materialsAmmoType)).toBe(true);
+    for (const f of w.buildings.filter((b) => b.kind === 'factory')) expect(f.produces).toContain('materials');
+    expect(unit('infantry').abilities).toContain('build');
+    expect(unit('infantry').produceTime).toBeGreaterThanOrEqual(2);
+    expect(unit('infantry').produceTime).toBeLessThanOrEqual(3);
+    for (const id of ['buggy', 'apc']) expect(unit(id).produceTime, id).toBeGreaterThanOrEqual(12);
+    expect(unit('supply_truck').produceTime).toBe(10);
+    expect(unit('tank').produceTime).toBeGreaterThanOrEqual(25);
+    expect(unit('attack_plane').produceTime).toBe(45);
+    for (const t of w.towers) { expect(t.buildTime, t.id).toBeGreaterThanOrEqual(30); expect(t.buildTime, t.id).toBeLessThanOrEqual(90); expect(t.crew).toBe(2); }
+    expect(w.towers.find((t) => t.id === 'flak_tower')!.buildTime).toBeGreaterThanOrEqual(40);
+    for (const b of w.buildings.filter((x) => x.kind !== 'hq')) { expect(b.buildTime, b.id).toBeGreaterThanOrEqual(40); expect(b.buildTime, b.id).toBeLessThanOrEqual(120); }
+    // starting builders: a free wave at 0 per side that starts two sites
+    for (const side of ['player', 'enemy']) {
+      const s = w.waves.find((x) => x.at === 0 && x.side === side)!;
+      expect(s.builds.length).toBe(2);
+      expect(s.groups[0].count).toBe(4);
+      expect(w.units.find((u) => u.id === s.groups[0].unitId)!.abilities).toContain('build');
+    }
+    // field depot / cache depot / ambush nest / AT post: cheap, quick, hidden where meant, texts in ru / uk
+    const fd = w.buildings.find((b) => b.id === 'field_depot')!, cd = w.buildings.find((b) => b.id === 'cache_depot')!, dp = w.buildings.find((b) => b.id === 'depot')!;
+    expect(fd.kind).toBe('depot');
+    expect(fd.cost).toBeLessThan(dp.cost); expect(fd.storage).toBeLessThan(dp.storage); expect(fd.hp).toBeLessThan(dp.hp); expect(fd.crew).toBe(2);
+    expect(fd.camouflage).toBe(false);
+    expect(cd.camouflage).toBe(true); expect(cd.cost).toBeGreaterThan(fd.cost);
+    for (const id of ['ambush_nest', 'at_post']) expect(w.towers.find((t) => t.id === id)!.camouflage, id).toBe(true);
+    expect(w.towers.find((t) => t.id === 'ambush_nest')!.weapons).toEqual(['mg']); // short range: hunts trucks and infantry
+    for (const t of w.towers.filter((x) => x.camouflage)) expect(t.hp, t.id).toBeLessThan(w.towers.find((x) => x.id === 'cannon_tower')!.hp);
   });
 
   it('infantry is much slower than vehicles; tanks burn fuel when firing and run dry in a long fight', () => {

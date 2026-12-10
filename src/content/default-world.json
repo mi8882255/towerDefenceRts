@@ -4,17 +4,17 @@
     "name": "Demo: River Crossing",
     "author": "tdrts",
     "description": "Hold the river line. Keep the ammo trucks rolling.",
-    "briefing": "The enemy attacks across the river by three roads, then by air. Towers fire only what trucks bring them: keep the ammo factory producing what your towers lack and protect the trucks. Tanks need shells and fuel — build a refinery before you send your own armor from the barracks. Golden ore deposits pay: an Ore Extractor on one earns money every second (one already works behind your HQ). Damaged structures repair themselves for money. Your troops can dig in on order; a lab opens camouflage for ambushes, missiles, the airfield and combat aviation. The two armies start equal and the map is mirrored: every wave that hits you also hits the enemy from your side. Survive, and destroy the enemy HQ.",
+    "briefing": "The enemy attacks across the river by three roads, then by air. Towers fire only what trucks bring them: keep the ammo factory producing what your towers lack and protect the trucks. Tanks need shells and fuel — build a refinery before you send your own armor from the barracks. Golden ore deposits pay: an Ore Extractor on one earns money every second (one already works behind your HQ). Damaged structures repair themselves for money. Your troops can dig in on order; a lab opens camouflage for ambushes, missiles, the airfield and combat aviation. You may build anywhere, but slowly: infantry builders work at the site while trucks bring materials from the factory (the builders stay on guard afterwards); units take time to train. Plan your logistics: an offensive needs field depots along the way, a defender hunts trucks from camouflaged nests. The two armies start equal and the map is mirrored: every wave that hits you also hits the enemy from your side. Survive, and destroy the enemy HQ.",
     "loc": {
       "ru": {
         "name": "Демо: Переправа",
         "description": "Удержите рубеж реки. Грузовики с патронами должны ехать.",
-        "briefing": "Враг наступает через реку по трём дорогам, потом с воздуха. Башни стреляют только тем, что им привезли грузовики: пусть завод выпускает то, чего башням не хватает, и берегите грузовики. Танкам нужны снаряды и топливо — постройте НПЗ, прежде чем отправлять свою бронетехнику из казарм. Золотистые месторождения приносят доход: рудник на месторождении даёт деньги каждую секунду (один уже работает за штабом). Повреждённые строения чинятся сами за деньги. Войска по приказу окапываются; лаборатория открывает маскировку для засад, ракеты, аэродром и боевую авиацию. Армии начинают на равных, карта зеркальна: каждая волна против вас идёт и на врага — с вашей стороны. Выживите и уничтожьте вражеский штаб."
+        "briefing": "Враг наступает через реку по трём дорогам, потом с воздуха. Башни стреляют только тем, что им привезли грузовики: пусть завод выпускает то, чего башням не хватает, и берегите грузовики. Танкам нужны снаряды и топливо — постройте НПЗ, прежде чем отправлять свою бронетехнику из казарм. Золотистые месторождения приносят доход: рудник на месторождении даёт деньги каждую секунду (один уже работает за штабом). Повреждённые строения чинятся сами за деньги. Войска по приказу окапываются; лаборатория открывает маскировку для засад, ракеты, аэродром и боевую авиацию. Строить можно где угодно, но медленно: пехотинцы-строители работают на площадке, а грузовики привозят материалы с завода (после стройки строители остаются охраной); войска обучаются не мгновенно. Планируйте снабжение: наступлению нужны полевые склады по пути, а обороняющийся охотится на грузовики из замаскированных гнёзд. Армии начинают на равных, карта зеркальна: каждая волна против вас идёт и на врага — с вашей стороны. Выживите и уничтожьте вражеский штаб."
       },
       "uk": {
         "name": "Демо: Переправа",
         "description": "Утримайте рубіж річки. Вантажівки з набоями мають їхати.",
-        "briefing": "Ворог наступає через річку трьома дорогами, потім з повітря. Вежі стріляють лише тим, що їм привезли вантажівки: хай завод випускає те, чого вежам бракує, і бережіть вантажівки. Танкам потрібні снаряди й пальне — збудуйте НПЗ, перш ніж відправляти власну бронетехніку з казарм. Золотаві родовища приносять дохід: рудня на родовищі дає гроші щосекунди (одна вже працює за штабом). Пошкоджені споруди лагодяться самі за гроші. Війська за наказом окопуються; лабораторія відкриває маскування для засідок, ракети, аеродром і бойову авіацію. Армії починають нарівні, мапа дзеркальна: кожна хвиля проти вас іде й на ворога — з вашого боку. Вціліть і знищте ворожий штаб."
+        "briefing": "Ворог наступає через річку трьома дорогами, потім з повітря. Вежі стріляють лише тим, що їм привезли вантажівки: хай завод випускає те, чого вежам бракує, і бережіть вантажівки. Танкам потрібні снаряди й пальне — збудуйте НПЗ, перш ніж відправляти власну бронетехніку з казарм. Золотаві родовища приносять дохід: рудня на родовищі дає гроші щосекунди (одна вже працює за штабом). Пошкоджені споруди лагодяться самі за гроші. Війська за наказом окопуються; лабораторія відкриває маскування для засідок, ракети, аеродром і бойову авіацію. Будувати можна де завгодно, але повільно: піхотинці-будівельники працюють на майданчику, а вантажівки привозять матеріали із заводу (після будівництва будівельники лишаються охороною); війська навчаються не миттєво. Плануйте постачання: наступу потрібні польові склади дорогою, а той, хто обороняється, полює на вантажівки із замаскованих гнізд. Армії починають нарівні, мапа дзеркальна: кожна хвиля проти вас іде й на ворога — з вашого боку. Вціліть і знищте ворожий штаб."
       }
     }
   },
@@ -61,6 +61,20 @@
       "delay": 15,
       "rate": 0.007,
       "costPerHp": 0.06
+    },
+    "construction": {
+      "materials": true,
+      "materialsAmmoType": "materials",
+      "repair": false,
+      "crews": {
+        "enabled": true,
+        "recruit": true,
+        "guardAfter": true
+      }
+    },
+    "production": {
+      "enabled": true,
+      "maxQueue": 20
     }
   },
   "armorClasses": [
@@ -255,6 +269,23 @@
         },
         "uk": {
           "name": "Пальне"
+        }
+      }
+    },
+    {
+      "id": "materials",
+      "name": "Building Materials",
+      "damage": 0,
+      "vsArmor": {},
+      "splashRadius": 0,
+      "cost": 0.25,
+      "color": "#a8957a",
+      "loc": {
+        "ru": {
+          "name": "Стройматериалы"
+        },
+        "uk": {
+          "name": "Будматеріали"
         }
       }
     }
@@ -499,7 +530,7 @@
         "mg"
       ],
       "ammoCapacity": 600,
-      "buildTime": 3,
+      "buildTime": 30,
       "upgrades": [
         "up_turret_motor",
         "up_radar",
@@ -517,7 +548,9 @@
           "name": "Кулеметне гніздо",
           "description": "Дешева кулеметна точка, косить піхоту на короткій дистанції. Броню майже не бере і по авіації не стріляє; її знищують танки й бомбардувальники."
         }
-      }
+      },
+      "crew": 2,
+      "materials": 100
     },
     {
       "id": "cannon_tower",
@@ -532,7 +565,7 @@
         "cannon_heavy"
       ],
       "ammoCapacity": 120,
-      "buildTime": 6,
+      "buildTime": 60,
       "upgrades": [
         "up_turret_motor",
         "up_radar",
@@ -550,7 +583,9 @@
           "name": "Гарматна вежа",
           "description": "Важка далекобійна гармата: бронебійні снаряди пробивають танки, фугасні викошують піхоту й легку техніку. Дуже міцна, але повільно повертається і багато їсть; потрібен постійний підвіз снарядів."
         }
-      }
+      },
+      "crew": 2,
+      "materials": 200
     },
     {
       "id": "flak_tower",
@@ -565,7 +600,7 @@
         "flak_gun"
       ],
       "ammoCapacity": 300,
-      "buildTime": 5,
+      "buildTime": 40,
       "upgrades": [
         "up_turret_motor",
         "up_radar",
@@ -582,7 +617,9 @@
           "name": "Зенітна вежа",
           "description": "Зенітка: швидкі черги шрапнелі по літаках, дронах і гелікоптерах. По наземних цілях не стріляє, прикривайте її іншими вежами; щоб бачити стелс-дрони, потрібен радар."
         }
-      }
+      },
+      "crew": 2,
+      "materials": 150
     },
     {
       "id": "missile_tower",
@@ -597,7 +634,7 @@
         "sam_launcher"
       ],
       "ammoCapacity": 48,
-      "buildTime": 8,
+      "buildTime": 90,
       "locked": true,
       "upgrades": [
         "up_radar",
@@ -613,6 +650,70 @@
         "uk": {
           "name": "Ракетна вежа",
           "description": "Далекобійна ракетна установка, сильно б'є і по повітрю, і по землі, добре бачить. Дорога, малий боєкомплект і дорогі ракети; відкривається дослідженням."
+        }
+      },
+      "crew": 2,
+      "materials": 300
+    },
+    {
+      "armorClass": "structure",
+      "turnRate": 180,
+      "upgrades": [],
+      "id": "ambush_nest",
+      "name": "Ambush Nest",
+      "cost": 140,
+      "hp": 300,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 400,
+      "buildTime": 40,
+      "crew": 2,
+      "materials": 100,
+      "camouflage": true,
+      "color": "#3f5f3a",
+      "description": "Camouflaged machine-gun position with a short range: invisible until it fires or an enemy comes close. Built beside enemy supply routes to shoot trucks and infantry; useless against armor.",
+      "loc": {
+        "ru": {
+          "name": "Засадное гнездо",
+          "description": "Замаскированная пулемётная точка малой дальности: невидима, пока не выстрелит или враг не подойдёт вплотную. Строится у вражеских путей снабжения — бьёт грузовики и пехоту; против брони бесполезна."
+        },
+        "uk": {
+          "name": "Засадне гніздо",
+          "description": "Замаскована кулеметна точка малої дальності: невидима, доки не вистрелить або ворог не підійде впритул. Будується біля ворожих шляхів постачання — б'є вантажівки й піхоту; проти броні марна."
+        }
+      }
+    },
+    {
+      "armorClass": "structure",
+      "turnRate": 180,
+      "upgrades": [],
+      "id": "at_post",
+      "name": "AT Post",
+      "cost": 300,
+      "hp": 350,
+      "detectionRange": 6,
+      "detectionAccuracy": 0.65,
+      "weapons": [
+        "tank_gun"
+      ],
+      "ammoCapacity": 60,
+      "buildTime": 60,
+      "crew": 2,
+      "materials": 200,
+      "camouflage": true,
+      "color": "#4a4f36",
+      "description": "Camouflaged anti-tank gun: stays hidden until it fires or an enemy comes close. One ambush salvo hurts a column, but the gun is fragile once it is found.",
+      "loc": {
+        "ru": {
+          "name": "ПТ-засада",
+          "description": "Замаскированное противотанковое орудие: скрыто, пока не выстрелит или враг не подойдёт вплотную. Первый залп из засады бьёт по колонне, но найденное орудие хрупко."
+        },
+        "uk": {
+          "name": "ПТ-засідка",
+          "description": "Замасковане протитанкове знаряддя: приховане, доки не вистрелить або ворог не підійде впритул. Перший залп із засідки б'є по колоні, але знайдене знаряддя тендітне."
         }
       }
     }
@@ -653,9 +754,11 @@
       },
       "abilities": [
         "entrench",
-        "repair"
+        "repair",
+        "build"
       ],
-      "mobility": "foot"
+      "mobility": "foot",
+      "produceTime": 2.5
     },
     {
       "id": "apc",
@@ -696,7 +799,8 @@
       "abilities": [
         "entrench"
       ],
-      "mobility": "wheeled"
+      "mobility": "wheeled",
+      "produceTime": 15
     },
     {
       "id": "tank",
@@ -739,7 +843,8 @@
       "abilities": [
         "entrench"
       ],
-      "mobility": "tracked"
+      "mobility": "tracked",
+      "produceTime": 28
     },
     {
       "id": "buggy",
@@ -777,7 +882,8 @@
           "description": "Швидкий вертлявий рейдер-позашляховик, полює на вантажівки постачання, заводи й склади. Крихкий: кулемети й фугаси його зупиняють."
         }
       },
-      "mobility": "wheeled"
+      "mobility": "wheeled",
+      "produceTime": 12
     },
     {
       "id": "attack_plane",
@@ -816,7 +922,8 @@
           "name": "Штурмовик",
           "description": "Швидкий ударний літак з ракетами проти броні та споруд; злітає з аеродрому і повертається туди по боєприпаси й пальне. Дорогий; його збивають зенітки та ракети."
         }
-      }
+      },
+      "produceTime": 45
     },
     {
       "id": "bomber",
@@ -855,7 +962,8 @@
           "name": "Бомбардувальник",
           "description": "Повільний важкий бомбардувальник, бомби розносять вежі й скупчення військ; злітає з аеродрому. Дорогий і легка ціль для зеніток і ракетних веж."
         }
-      }
+      },
+      "produceTime": 45
     },
     {
       "id": "stealth_drone",
@@ -895,7 +1003,8 @@
           "name": "Стелс-дрон",
           "description": "Малопомітний вертлявий дрон-рейдер, обстрілює вантажівки та склади. Невидимий для веж без добрих сенсорів: ставте радар на ППО."
         }
-      }
+      },
+      "produceTime": 45
     },
     {
       "id": "supply_truck",
@@ -924,7 +1033,8 @@
           "description": "Беззбройна вантажівка: возить набої, пальне й матеріали із заводів і складів до веж і юнітів. Найшвидше дорогами, бездоріжжям повільно (болота й гори непрохідні); об'їжджає відому небезпеку; на неї полюють рейдери."
         }
       },
-      "mobility": "wheeled"
+      "mobility": "wheeled",
+      "produceTime": 10
     },
     {
       "id": "supply_heli",
@@ -955,7 +1065,8 @@
           "name": "Гелікоптер постачання",
           "description": "Гелікоптер постачання летить до споживача напряму й не обмежений дальністю обслуговування, тож постачає вежі далеко від доріг. Мало вантажу; вразливий до ППО."
         }
-      }
+      },
+      "produceTime": 30
     }
   ],
   "buildings": [
@@ -1003,7 +1114,8 @@
         "ap_shells",
         "he_shells",
         "aa_flak",
-        "missiles"
+        "missiles",
+        "materials"
       ],
       "storage": 600,
       "truckUnit": "supply_truck",
@@ -1020,7 +1132,10 @@
           "name": "Збройовий завод",
           "description": "Перетворює гроші на боєприпаси (набої, снаряди, зенітні, ракети) і тримає вантажівки постачання. Типово автоматично робить те, чого бракує вежам і військам; можна закріпити один тип. Без нього вежі стріляють лише тим, що є; бережіть від рейдерів."
         }
-      }
+      },
+      "buildTime": 90,
+      "crew": 4,
+      "materials": 300
     },
     {
       "id": "depot",
@@ -1043,7 +1158,10 @@
           "name": "Склад",
           "description": "Передовий склад: заводи надсилають сюди надлишки, вантажівки завантажуються ближче до фронту, юніти, що відступили, поповнюють тут набої й пальне."
         }
-      }
+      },
+      "buildTime": 60,
+      "crew": 3,
+      "materials": 200
     },
     {
       "id": "barracks",
@@ -1064,7 +1182,10 @@
           "name": "Казарми",
           "description": "Військова база, дозволяє відправляти власні наземні війська: піхоту, БТР, танки й баггі."
         }
-      }
+      },
+      "buildTime": 60,
+      "crew": 3,
+      "materials": 250
     },
     {
       "id": "airfield",
@@ -1090,7 +1211,10 @@
           "name": "Аеродром",
           "description": "Звідси злітає ваша авіація; зберігає для неї боєприпаси й пальне — літаки повертаються сюди переозброїтися й заправитися. Відкривається дослідженням; головна ціль ворожих бомбардувальників."
         }
-      }
+      },
+      "buildTime": 120,
+      "crew": 4,
+      "materials": 400
     },
     {
       "id": "extractor",
@@ -1102,7 +1226,7 @@
       "h": 2,
       "hp": 500,
       "cost": 200,
-      "buildTime": 8,
+      "buildTime": 50,
       "armorClass": "structure",
       "detectionRange": 0,
       "weapons": [],
@@ -1117,7 +1241,9 @@
           "name": "Рудня",
           "description": "Видобуває руду на родовищі й приносить гроші щосекунди, поки стоїть (+1/с, окупається приблизно за 3,5 хвилини). Будується лише поверх клітинки родовища; родовища біля фронту варті того, щоб за них битися."
         }
-      }
+      },
+      "crew": 2,
+      "materials": 200
     },
     {
       "id": "lab",
@@ -1138,7 +1264,10 @@
           "name": "Лабораторія",
           "description": "Дослідницька лабораторія: потрібна для глобальних досліджень — зенітні снаряди, ракети, аеродром і авіація."
         }
-      }
+      },
+      "buildTime": 80,
+      "crew": 3,
+      "materials": 300
     },
     {
       "id": "munitions_plant",
@@ -1156,7 +1285,8 @@
         "he_shells",
         "ap_shells",
         "aa_flak",
-        "missiles"
+        "missiles",
+        "materials"
       ],
       "storage": 300,
       "truckUnit": "supply_truck",
@@ -1172,7 +1302,10 @@
           "name": "Снарядний цех",
           "description": "Невеликий завод снарядів, зенітних і ракет з однією вантажівкою. Дешева друга лінія важких боєприпасів."
         }
-      }
+      },
+      "buildTime": 90,
+      "crew": 3,
+      "materials": 300
     },
     {
       "id": "refinery",
@@ -1187,7 +1320,8 @@
       "weapons": [],
       "productionRate": 3,
       "produces": [
-        "fuel"
+        "fuel",
+        "materials"
       ],
       "storage": 400,
       "truckUnit": "supply_truck",
@@ -1204,6 +1338,68 @@
         "uk": {
           "name": "НПЗ",
           "description": "Виробляє пальне для танків, техніки й авіації, має власний паливозаправник. Без пального техніка стає, а літаки падають."
+        }
+      },
+      "buildTime": 90,
+      "crew": 3,
+      "materials": 300
+    },
+    {
+      "kind": "depot",
+      "w": 1,
+      "h": 1,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "rearmRate": 20,
+      "id": "field_depot",
+      "name": "Field Depot",
+      "cost": 60,
+      "hp": 250,
+      "storage": 150,
+      "buildTime": 40,
+      "crew": 2,
+      "materials": 100,
+      "color": "#8a7f55",
+      "description": "Cheap forward store: a small stock of ammo and fuel next to the advance, where trucks reload and retreating units rearm. Quick to build, but fragile and easy to see.",
+      "loc": {
+        "ru": {
+          "name": "Полевой склад",
+          "description": "Дешёвый передовой склад: небольшой запас патронов и топлива у наступающих, где грузовики загружаются, а отступившие юниты пополняются. Строится быстро, но хрупок и заметен."
+        },
+        "uk": {
+          "name": "Польовий склад",
+          "description": "Дешевий передовий склад: невеликий запас набоїв і пального біля наступаючих, де вантажівки завантажуються, а юніти, що відступили, поповнюються. Будується швидко, але тендітний і помітний."
+        }
+      }
+    },
+    {
+      "kind": "depot",
+      "w": 1,
+      "h": 1,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "rearmRate": 20,
+      "id": "cache_depot",
+      "name": "Cache Depot",
+      "cost": 150,
+      "hp": 200,
+      "storage": 250,
+      "buildTime": 60,
+      "crew": 2,
+      "materials": 150,
+      "camouflage": true,
+      "color": "#5c6648",
+      "description": "Camouflaged cache: a hidden stock of ammo and fuel deep in enemy reach. Does not shoot and is seen only by enemies who come close; build it ahead of an offensive.",
+      "loc": {
+        "ru": {
+          "name": "Тайник",
+          "description": "Замаскированный тайник: скрытый запас патронов и топлива в глубине вражеской досягаемости. Не стреляет и заметен только вблизи; стройте заранее, до наступления."
+        },
+        "uk": {
+          "name": "Схованка",
+          "description": "Замаскована схованка: прихований запас набоїв і пального в глибині ворожої досяжності. Не стріляє й помітна лише зблизька; будуйте заздалегідь, до наступу."
         }
       }
     }
@@ -2039,64 +2235,57 @@
         "y": 25
       }
     ],
-    "buildZones": [
-      {
-        "side": "player",
-        "rect": {
-          "x": 0,
-          "y": 0,
-          "w": 45,
-          "h": 64
-        }
-      },
-      {
-        "side": "enemy",
-        "rect": {
-          "x": 51,
-          "y": 0,
-          "w": 45,
-          "h": 64
-        }
-      },
-      {
-        "side": "player",
-        "rect": {
-          "x": 42,
-          "y": 0,
-          "w": 12,
-          "h": 5
-        }
-      },
-      {
-        "side": "enemy",
-        "rect": {
-          "x": 42,
-          "y": 0,
-          "w": 12,
-          "h": 5
-        }
-      },
-      {
-        "side": "player",
-        "rect": {
-          "x": 42,
-          "y": 59,
-          "w": 12,
-          "h": 5
-        }
-      },
-      {
-        "side": "enemy",
-        "rect": {
-          "x": 42,
-          "y": 59,
-          "w": 12,
-          "h": 5
-        }
-      }
-    ]
+    "buildZones": []
   },
   "waves": [
+    {
+      "at": 0,
+      "side": "player",
+      "spawnId": "p_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 4,
+          "interval": 0.5
+        }
+      ],
+      "builds": [
+        {
+          "defId": "mg_nest",
+          "x": 8,
+          "y": 27
+        },
+        {
+          "defId": "mg_nest",
+          "x": 8,
+          "y": 36
+        }
+      ]
+    },
+    {
+      "at": 0,
+      "side": "enemy",
+      "spawnId": "e_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 4,
+          "interval": 0.5
+        }
+      ],
+      "builds": [
+        {
+          "defId": "mg_nest",
+          "x": 87,
+          "y": 27
+        },
+        {
+          "defId": "mg_nest",
+          "x": 87,
+          "y": 36
+        }
+      ]
+    },
     {
       "at": 30,
       "spawnId": "e_north",

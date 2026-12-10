@@ -21,16 +21,18 @@ export interface MapGenOptions {
   startMoney: number;
   income: number;
   waves: 'none' | 'mirrored';
+  /** phase 13e: multiplies the unit counts of the mirrored waves (1 = as designed; groups that round to 0 vanish) */
+  waveScale: number;
 }
 
 export const MAPGEN_LIMITS = {
   width: [32, 160], height: [20, 100], lanes: [1, 4], bridges: [0, 4], obstacles: [0, 1], mountains: [0, 1], swamps: [0, 1],
-  deposits: [0, 6], startMoney: [0, 5000], income: [0, 50],
+  deposits: [0, 6], startMoney: [0, 5000], income: [0, 50], waveScale: [0, 3],
 } as const;
 
 export const DEFAULT_MAPGEN_OPTIONS: MapGenOptions = {
   seed: 1, width: 64, height: 36, symmetry: 'mirror', lanes: 2, rivers: true, bridges: 1,
-  obstacles: 0.5, mountains: 0.4, swamps: 0.3, deposits: 3, startMoney: 700, income: 3, waves: 'mirrored',
+  obstacles: 0.5, mountains: 0.4, swamps: 0.3, deposits: 3, startMoney: 700, income: 3, waves: 'mirrored', waveScale: 1,
 };
 
 const clampNum = (v: unknown, lo: number, hi: number, def: number): number => {
@@ -59,5 +61,6 @@ export function normalizeOptions(o: Partial<MapGenOptions> = {}): MapGenOptions 
     startMoney: Math.round(clampNum(o.startMoney, L.startMoney[0], L.startMoney[1], d.startMoney)),
     income: clampNum(o.income, L.income[0], L.income[1], d.income),
     waves: o.waves === 'none' ? 'none' : 'mirrored',
+    waveScale: clampNum(o.waveScale, L.waveScale[0], L.waveScale[1], d.waveScale),
   };
 }

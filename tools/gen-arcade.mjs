@@ -5,6 +5,7 @@
 // files are written only when this script is run directly.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { rtsDefs, rtsRules, startBuildersWave } from './rts-overlay.mjs';
 const root = new URL('..', import.meta.url).pathname;
 export const DEFS = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
 const OUT = root + 'src/content/arcade/';
@@ -110,6 +111,17 @@ export const wave = (at, spawnId, ...groups) => ({ at, spawnId, groups: groups.m
  * Every other level is RTS-ish: land units cross terrain by their mobility (phase 12d).
  */
 export const RTS_LEVELS = new Set(['06-counterattack', '09-fuel', '10-full-arsenal', '05-assault-breach', '06-assault-armor', '07-assault-two-fronts', '08-assault-air']);
+
+/**
+ * Phase 13e: levels that play with construction crews, materials and timed production (the RTS ones: the player builds anywhere but slowly).
+ * Value: starting MG-nest sites per side ([x, y]; their builders become guards); the enemy gets builders only where it has money;
+ * `placed`: finished player towers at the start (crews make new ones slow); `delay`: seconds added to every wave (time to organise).
+ */
+export const CREW_LEVELS = {
+  '06-counterattack': { player: [[4, 5], [4, 8]], delay: 90, placed: [['mg_nest', 12, 8], ['mg_nest', 12, 10], ['cannon_tower', 14, 7], ['mg_nest', 15, 10]] },
+  '09-fuel': { player: [[4, 5], [4, 8]], delay: 120, placed: [['mg_nest', 12, 8], ['mg_nest', 12, 10], ['mg_nest', 15, 8], ['mg_nest', 15, 10], ['cannon_tower', 14, 7], ['cannon_tower', 14, 11], ['flak_tower', 9, 7]] },
+  '10-full-arsenal': { player: [[4, 5], [4, 8]], enemy: [[35, 4], [35, 8]], delay: 120, placed: [['mg_nest', 12, 8], ['mg_nest', 12, 10], ['mg_nest', 15, 8], ['mg_nest', 15, 10], ['cannon_tower', 14, 11], ['flak_tower', 9, 7]] },
+};
 
 export const rules = (o = {}) => ({
   tickRate: 20, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: true,
@@ -302,7 +314,7 @@ LEVELS.push({
       'З казарм можна відправляти війська: дешеву піхоту, БТР і танки. Вони йдуть дорогою до ворожого штабу й б\'ють усе, що зустрінуть; ' +
       'танки окопуються біля ворожих споруд. Танк без снарядів повертається до заводу переозброїтися. Знищіть ворожий штаб, щоб перемогти достроково, — або просто переживіть усі хвилі. ' +
       'Підказка: спершу вежі; потім відправляйте танки з піхотним прикриттям однією групою — поодинці юніти й гинуть поодинці.']),
-  defs: subset({ towers: ['mg_nest', 'cannon_tower'], units: ['infantry', 'apc', 'tank'], buildings: ['hq', 'ammo_factory', 'barracks'],
+  defs: subset({ towers: ['mg_nest', 'cannon_tower'], units: ['infantry', 'apc', 'tank'], buildings: ['hq', 'ammo_factory', 'barracks', 'field_depot'],
     upgrades: ['up_turret_motor', 'up_ammo_rack'] }, { hq: { hp: 1500 } }),
   rules: rules({ startMoney: { player: 600, enemy: 0 }, income: { player: 4, enemy: 0 } }),
   map: makeMap({ roads: [MAIN, NORTH, REAR], forests: [[14, 15, 2], [33, 13, 2]], rocks: [[18, 2, 1]], spawns: sp('p_main', 'e_main', 'e_north'),
@@ -416,7 +428,7 @@ LEVELS.push({
       'Пошкоджені або порожні юніти відходять до найближчого заводу чи складу; ворожі танки теж — їхнє постачання можна перерізати. ' +
       'Підказка: збудуйте НПЗ до відправлення танків; склад на півдорозі до фронту вдвічі скорочує рейси вантажівок.']),
   defs: subset({ towers: ['mg_nest', 'cannon_tower', 'flak_tower'], units: ['infantry', 'apc', 'tank', 'buggy', 'attack_plane'],
-    buildings: ['hq', 'ammo_factory', 'refinery', 'depot', 'barracks', 'munitions_plant', 'airfield'],
+    buildings: ['hq', 'ammo_factory', 'refinery', 'depot', 'field_depot', 'barracks', 'munitions_plant', 'airfield'],
     upgrades: ['up_turret_motor', 'up_ammo_rack'] }, { hq: { hp: 1500 } }, ['fuel']),
   rules: rules({ startMoney: { player: 650, enemy: 300 }, income: { player: 4.5, enemy: 3 }, fuel: { enabled: true, ammoType: 'fuel' } }),
   map: makeMap({ roads: [MAIN, NORTH, SOUTH, REAR, [[35, 9], [35, 13]]], river: 27, forests: [[14, 16, 2], [33, 17, 1]], rocks: [[18, 2, 1]],
@@ -433,6 +445,7 @@ LEVELS.push({
     wave(150, 'e_main', ['apc', 3, 2], ['infantry', 12, 0.7]),
     wave(200, 'e_south', ['tank', 2, 3], ['buggy', 3, 1.5]),
     wave(250, 'e_north', ['tank', 2, 3], ['apc', 3, 2], ['infantry', 14, 0.6]),
+    wave(290, 'e_main', ['tank', 4, 3], ['apc', 3, 2], ['infantry', 16, 0.6]),
   ],
 });
 
@@ -482,6 +495,16 @@ export function writeLevels(dir, levels) {
   fs.mkdirSync(dir, { recursive: true });
   for (const f of fs.readdirSync(dir)) if (/^\d\d-.*\.json$/.test(f)) fs.unlinkSync(dir + f);
   for (const L of levels) {
+    const crew = CREW_LEVELS[L.slug];
+    if (crew) {
+      rtsDefs(L.defs, DEFS.ammoTypes.find((a) => a.id === 'materials'));
+      rtsRules(L.rules);
+      L.map.buildZones = []; // build anywhere
+      for (const [defId, x, y] of crew.placed ?? []) L.map.structures.push({ defId, side: 'player', x, y });
+      for (const w of L.waves) w.at += crew.delay ?? 0;
+      const sp = { player: 'p_main', enemy: 'e_main' };
+      for (const side of ['player', 'enemy']) if (crew[side]) L.waves.unshift(startBuildersWave(side, sp[side], 'infantry', 4, crew[side].map(([x, y]) => ['mg_nest', x, y])));
+    }
     const world = {
       formatVersion: 1, meta: L.meta, rules: { ...L.rules, offRoad: RTS_LEVELS.has(L.slug) }, ...L.defs, terrainTypes: TERRAIN, map: L.map, waves: L.waves,
       ai: L.ai ?? { enemy: 'none', thinkInterval: 10, personality: '' },

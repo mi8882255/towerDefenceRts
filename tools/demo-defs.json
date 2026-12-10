@@ -193,6 +193,23 @@
           "name": "Пальне"
         }
       }
+    },
+    {
+      "id": "materials",
+      "name": "Building Materials",
+      "damage": 0,
+      "vsArmor": {},
+      "splashRadius": 0,
+      "cost": 0.25,
+      "color": "#a8957a",
+      "loc": {
+        "ru": {
+          "name": "Стройматериалы"
+        },
+        "uk": {
+          "name": "Будматеріали"
+        }
+      }
     }
   ],
   "weapons": [
@@ -549,6 +566,68 @@
         "uk": {
           "name": "Ракетна вежа",
           "description": "Далекобійна ракетна установка, сильно б'є і по повітрю, і по землі, добре бачить. Дорога, малий боєкомплект і дорогі ракети; відкривається дослідженням."
+        }
+      }
+    },
+    {
+      "armorClass": "structure",
+      "turnRate": 180,
+      "upgrades": [],
+      "id": "ambush_nest",
+      "name": "Ambush Nest",
+      "cost": 140,
+      "hp": 300,
+      "detectionRange": 4.5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "mg"
+      ],
+      "ammoCapacity": 400,
+      "buildTime": 40,
+      "crew": 2,
+      "materials": 100,
+      "camouflage": true,
+      "color": "#3f5f3a",
+      "description": "Camouflaged machine-gun position with a short range: invisible until it fires or an enemy comes close. Built beside enemy supply routes to shoot trucks and infantry; useless against armor.",
+      "loc": {
+        "ru": {
+          "name": "Засадное гнездо",
+          "description": "Замаскированная пулемётная точка малой дальности: невидима, пока не выстрелит или враг не подойдёт вплотную. Строится у вражеских путей снабжения — бьёт грузовики и пехоту; против брони бесполезна."
+        },
+        "uk": {
+          "name": "Засадне гніздо",
+          "description": "Замаскована кулеметна точка малої дальності: невидима, доки не вистрелить або ворог не підійде впритул. Будується біля ворожих шляхів постачання — б'є вантажівки й піхоту; проти броні марна."
+        }
+      }
+    },
+    {
+      "armorClass": "structure",
+      "turnRate": 180,
+      "upgrades": [],
+      "id": "at_post",
+      "name": "AT Post",
+      "cost": 300,
+      "hp": 350,
+      "detectionRange": 6,
+      "detectionAccuracy": 0.65,
+      "weapons": [
+        "tank_gun"
+      ],
+      "ammoCapacity": 60,
+      "buildTime": 60,
+      "crew": 2,
+      "materials": 200,
+      "camouflage": true,
+      "color": "#4a4f36",
+      "description": "Camouflaged anti-tank gun: stays hidden until it fires or an enemy comes close. One ambush salvo hurts a column, but the gun is fragile once it is found.",
+      "loc": {
+        "ru": {
+          "name": "ПТ-засада",
+          "description": "Замаскированное противотанковое орудие: скрыто, пока не выстрелит или враг не подойдёт вплотную. Первый залп из засады бьёт по колонне, но найденное орудие хрупко."
+        },
+        "uk": {
+          "name": "ПТ-засідка",
+          "description": "Замасковане протитанкове знаряддя: приховане, доки не вистрелить або ворог не підійде впритул. Перший залп із засідки б'є по колоні, але знайдене знаряддя тендітне."
         }
       }
     }
@@ -1140,6 +1219,65 @@
         "uk": {
           "name": "НПЗ",
           "description": "Виробляє пальне для танків, техніки й авіації, має власний паливозаправник. Без пального техніка стає, а літаки падають."
+        }
+      }
+    },
+    {
+      "kind": "depot",
+      "w": 1,
+      "h": 1,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "rearmRate": 20,
+      "id": "field_depot",
+      "name": "Field Depot",
+      "cost": 60,
+      "hp": 250,
+      "storage": 150,
+      "buildTime": 40,
+      "crew": 2,
+      "materials": 100,
+      "color": "#8a7f55",
+      "description": "Cheap forward store: a small stock of ammo and fuel next to the advance, where trucks reload and retreating units rearm. Quick to build, but fragile and easy to see.",
+      "loc": {
+        "ru": {
+          "name": "Полевой склад",
+          "description": "Дешёвый передовой склад: небольшой запас патронов и топлива у наступающих, где грузовики загружаются, а отступившие юниты пополняются. Строится быстро, но хрупок и заметен."
+        },
+        "uk": {
+          "name": "Польовий склад",
+          "description": "Дешевий передовий склад: невеликий запас набоїв і пального біля наступаючих, де вантажівки завантажуються, а юніти, що відступили, поповнюються. Будується швидко, але тендітний і помітний."
+        }
+      }
+    },
+    {
+      "kind": "depot",
+      "w": 1,
+      "h": 1,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "rearmRate": 20,
+      "id": "cache_depot",
+      "name": "Cache Depot",
+      "cost": 150,
+      "hp": 200,
+      "storage": 250,
+      "buildTime": 60,
+      "crew": 2,
+      "materials": 150,
+      "camouflage": true,
+      "color": "#5c6648",
+      "description": "Camouflaged cache: a hidden stock of ammo and fuel deep in enemy reach. Does not shoot and is seen only by enemies who come close; build it ahead of an offensive.",
+      "loc": {
+        "ru": {
+          "name": "Тайник",
+          "description": "Замаскированный тайник: скрытый запас патронов и топлива в глубине вражеской досягаемости. Не стреляет и заметен только вблизи; стройте заранее, до наступления."
+        },
+        "uk": {
+          "name": "Схованка",
+          "description": "Замаскована схованка: прихований запас набоїв і пального в глибині ворожої досяжності. Не стріляє й помітна лише зблизька; будуйте заздалегідь, до наступу."
         }
       }
     }

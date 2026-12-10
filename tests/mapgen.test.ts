@@ -94,7 +94,7 @@ describe('mapgen', () => {
     expect(p.length).toBeGreaterThan(5);
     expect(p.map((x) => [x.at, x.groups])).toEqual(e.map((x) => [x.at, x.groups]));
     expect(p.every((x) => x.spawnId.startsWith('p_'))).toBe(true);
-    expect(generateWorld(base, { seed: 3, waves: 'none' }).waves).toEqual([]);
+    expect(generateWorld(base, { seed: 3, waves: 'none' }).waves.filter((x) => x.at > 0)).toEqual([]); // (at 0: the starting builders)
   });
 
   it('picks terrain roles and defs by properties (renamed ids still work)', () => {
@@ -115,7 +115,26 @@ describe('mapgen', () => {
     const w = generateWorld(base, { seed: 11, deposits: 3 });
     const ex = w.map.structures.filter((s) => s.defId === 'extractor');
     expect(ex.map((s) => s.side).sort()).toEqual(['enemy', 'player']);
-    expect(w.map.buildZones.length).toBeGreaterThanOrEqual(2);
+    expect(w.map.buildZones).toEqual([]); // 13e: crews → build anywhere
+    expect(generateWorld({ ...base, rules: { ...base.rules, construction: { ...base.rules.construction, crews: { ...base.rules.construction.crews, enabled: false } } } }, { seed: 11, deposits: 3 })
+      .map.buildZones.length).toBeGreaterThanOrEqual(2); // without crews: zones as before
+  });
+
+  it('13e: starting builders (two tower sites + 4 builder infantry per side, mirrored), waveScale scales the waves, ambush towers are never picked', () => {
+    const w = generateWorld(base, { seed: 5 });
+    const starts = w.waves.filter((x) => x.at === 0);
+    expect(starts.map((x) => x.side).sort()).toEqual(['enemy', 'player']);
+    for (const s of starts) { expect(s.builds.length).toBe(2); expect(s.groups[0].count).toBe(4); expect(s.spawnId).toBe(s.side === 'player' ? 'p_main' : 'e_main'); }
+    const [p, e] = [starts.find((x) => x.side === 'player')!, starts.find((x) => x.side === 'enemy')!];
+    expect(e.builds.map((b) => [b.defId, b.x, b.y])).toEqual(p.builds.map((b) => [b.defId, w.map.width - 1 - b.x, b.y]));
+    for (const b of p.builds) expect(w.towers.find((t) => t.id === b.defId)!.camouflage).toBe(false);
+    const sum = (x: World) => x.waves.filter((v) => v.at > 0).reduce((a, v) => a + v.groups.reduce((c, g) => c + g.count, 0), 0);
+    const full = sum(w), small = sum(generateWorld(base, { seed: 5, waveScale: 0.4 }));
+    expect(small).toBeLessThan(full * 0.5);
+    expect(small).toBeGreaterThan(0);
+    expect(JSON.stringify(generateWorld(base, { seed: 5, waveScale: 1 }))).toBe(JSON.stringify(w));
+    expect(normalizeOptions({ waveScale: 9 }).waveScale).toBe(3);
+    expect(normalizeOptions({}).waveScale).toBe(1);
   });
 
   it('many seeds: always valid and symmetric', () => {

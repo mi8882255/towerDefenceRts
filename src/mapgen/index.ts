@@ -110,6 +110,8 @@ interface Picked {
   extractor?: BuildingDef;
   towers: TowerDef[];
   waveUnits: UnitDef[];
+  /** phase 13e (rules.construction.crews): the cheapest unit that can build — the starting builders (they start two sites of towers[0]) */
+  builder?: UnitDef;
 }
 
 function pickDefs(base: World): Picked {
@@ -127,9 +129,10 @@ function pickDefs(base: World): Picked {
   const barracks = byCost(bs.filter((b) => b.kind === 'barracks'))[0];
   const extractor = byCost(bs.filter((b) => b.needsResource && b.income > 0))[0] ?? byCost(bs.filter((b) => b.kind === 'extractor'))[0];
   const weaponGround = new Map(base.weapons.map((w) => [w.id, w.targets.includes('ground')]));
-  const towers = byCost(base.towers.filter((t) => !t.locked && t.weapons.some((w) => weaponGround.get(w))));
+  const towers = byCost(base.towers.filter((t) => !t.locked && !t.camouflage && t.weapons.some((w) => weaponGround.get(w))));
+  const builder = byCost(base.units.filter((u) => !u.locked && u.movement !== 'air' && u.abilities.includes('build')))[0];
   const waveUnits = byCost(base.units.filter((u) => !u.locked && u.movement !== 'air' && (u.behavior === 'assault' || u.behavior === 'entrench' || u.behavior === 'raider')));
-  return { hq, factory, refinery, barracks, extractor, towers, waveUnits };
+  return { hq, factory, refinery, barracks, extractor, towers, waveUnits, builder };
 }
 
 // ---------------------------------------------------------------- the generator
@@ -364,10 +367,36 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   laneYs.forEach((y, i) => addPair(`lane${i + 1}`, hubX, y));
 
   // ---- build zones: own half minus the neutral strip (+ contested patches added above)
-  zones.unshift(
+  // phase 13e: with construction crews (RTS rules) both sides may build anywhere — there are no zones at all
+  const crewsOn = base.rules.construction.crews.enabled;
+  if (crewsOn) zones.length = 0;
+  else zones.unshift(
     { side: 'player', rect: { x: 0, y: 0, w: zoneW, h: H } },
     { side: 'enemy', rect: { x: W - zoneW, y: 0, w: zoneW, h: H } },
   );
+  // starting builders (crews): two depot sites behind the HQ, started free at t = 0 with builder infantry that is recruited by them
+  const startWaves: WaveDef[] = [];
+  if (crewsOn && picked.towers[0] && picked.builder) {
+    const dep = picked.towers[0], sites: [number, number][] = [];
+    for (const dy of [-4, 4]) {
+      let best: [number, number] | null = null, bestD = Infinity;
+      for (let y = 0; y + 1 <= H; y++) for (let x = 0; x + 1 <= zoneW; x++) {
+        const d = (x - (hqX + 3)) ** 2 + (y - (cyI + dy)) ** 2;
+        if (d < bestD && freeFor(x, y, 1, 1, false)) { best = [x, y]; bestD = d; }
+      }
+      if (!best) throw new Error('no room for the starting depot');
+      reserve(best[0], best[1], 1, 1);
+      sites.push(best);
+    }
+    const mk = (side: 'player' | 'enemy', sp: string, pos: (x: number, y: number) => [number, number]): WaveDef => ({
+      at: 0, side, spawnId: sp, groups: [{ unitId: picked.builder!.id, count: 4, interval: 0.5 }],
+      builds: sites.map(([x, y]) => { const [bx, by] = pos(x, y); return { defId: dep.id, x: bx, y: by }; }),
+    });
+    startWaves.push(
+      mk('player', 'p_main', (x, y) => [x, y]),
+      mk('enemy', 'e_main', (x, y) => imageFootprint(mode, W, H, x, y, 1, 1)),
+    );
+  }
 
   // ---- waves: identical groups from both bases, at the images of the same spawns
   const waves: WaveDef[] = [];
@@ -381,10 +410,13 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
       const groups: WaveDef['groups'] = [{ unitId: t0.id, count: Math.min(20, 3 + k), interval: 1.2 }];
       if (k % 3 === 2 && t1.id !== t0.id) groups.push({ unitId: t1.id, count: 1 + Math.floor(k / 3), interval: 2.5 });
       if (k >= 6 && t2.id !== t0.id) groups.push({ unitId: t2.id, count: Math.min(8, Math.floor((k - 4) / 2)), interval: 3 });
-        waves.push({ at: at_, side: 'player', spawnId: `p_lane${lane + 1}`, groups: structuredClone(groups), builds: [] });
+      if (o.waveScale !== 1) { for (const g of groups) g.count = Math.round(g.count * o.waveScale); groups.splice(0, groups.length, ...groups.filter((g) => g.count > 0)); }
+      if (!groups.length) continue;
+      waves.push({ at: at_, side: 'player', spawnId: `p_lane${lane + 1}`, groups: structuredClone(groups), builds: [] });
       waves.push({ at: at_, side: 'enemy', spawnId: `e_lane${lane + 1}`, groups, builds: [] });
     }
   }
+  waves.unshift(...startWaves);
 
   // ---- world
   const name = `Random map #${o.seed}`;

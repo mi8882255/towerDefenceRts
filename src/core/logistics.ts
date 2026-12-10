@@ -145,6 +145,7 @@ function alive(ctx: SimContext, id: EntityId | null | undefined): Entity | null 
  * trucks never load at an airfield, see sources()).
  */
 export function isStore(ctx: SimContext, e: Entity): boolean {
+  if (e.buildRemaining > 0) return false; // a depot site is a materials consumer, not a store, until finished
   const k = buildingKind(ctx, e);
   if (k === 'depot') return true;
   return k === 'airfield' && entityStat(ctx, e, 'storage') > 0;

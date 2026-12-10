@@ -60,6 +60,20 @@
       "player": 7.2,
       "enemy": 0
     },
+    "construction": {
+      "materials": true,
+      "materialsAmmoType": "materials",
+      "repair": false,
+      "crews": {
+        "enabled": true,
+        "recruit": true,
+        "guardAfter": true
+      }
+    },
+    "production": {
+      "enabled": true,
+      "maxQueue": 20
+    },
     "offRoad": true
   },
   "armorClasses": [
@@ -191,6 +205,23 @@
         },
         "uk": {
           "name": "Фугасні снаряди"
+        }
+      }
+    },
+    {
+      "id": "materials",
+      "name": "Building Materials",
+      "damage": 0,
+      "vsArmor": {},
+      "splashRadius": 0,
+      "cost": 0.25,
+      "color": "#a8957a",
+      "loc": {
+        "ru": {
+          "name": "Стройматериалы"
+        },
+        "uk": {
+          "name": "Будматеріали"
         }
       }
     }
@@ -336,7 +367,7 @@
         "mg"
       ],
       "ammoCapacity": 600,
-      "buildTime": 3,
+      "buildTime": 30,
       "upgrades": [
         "up_turret_motor",
         "up_ammo_rack"
@@ -352,7 +383,9 @@
           "name": "Кулеметне гніздо",
           "description": "Дешева кулеметна точка, косить піхоту на короткій дистанції. Броню майже не бере і по авіації не стріляє; її знищують танки й бомбардувальники."
         }
-      }
+      },
+      "crew": 2,
+      "materials": 100
     },
     {
       "id": "cannon_tower",
@@ -367,7 +400,7 @@
         "cannon_heavy"
       ],
       "ammoCapacity": 120,
-      "buildTime": 6,
+      "buildTime": 60,
       "upgrades": [
         "up_turret_motor",
         "up_ammo_rack"
@@ -383,7 +416,9 @@
           "name": "Гарматна вежа",
           "description": "Важка далекобійна гармата: бронебійні снаряди пробивають танки, фугасні викошують піхоту й легку техніку. Дуже міцна, але повільно повертається і багато їсть; потрібен постійний підвіз снарядів."
         }
-      }
+      },
+      "crew": 2,
+      "materials": 200
     }
   ],
   "units": [
@@ -422,9 +457,11 @@
       },
       "abilities": [
         "entrench",
-        "repair"
+        "repair",
+        "build"
       ],
-      "mobility": "foot"
+      "mobility": "foot",
+      "produceTime": 2.5
     },
     {
       "id": "apc",
@@ -465,7 +502,8 @@
       "abilities": [
         "entrench"
       ],
-      "mobility": "wheeled"
+      "mobility": "wheeled",
+      "produceTime": 15
     },
     {
       "id": "tank",
@@ -508,7 +546,8 @@
       "abilities": [
         "entrench"
       ],
-      "mobility": "tracked"
+      "mobility": "tracked",
+      "produceTime": 28
     },
     {
       "id": "supply_truck",
@@ -537,7 +576,8 @@
           "description": "Беззбройна вантажівка: возить набої, пальне й матеріали із заводів і складів до веж і юнітів. Найшвидше дорогами, бездоріжжям повільно (болота й гори непрохідні); об'їжджає відому небезпеку; на неї полюють рейдери."
         }
       },
-      "mobility": "wheeled"
+      "mobility": "wheeled",
+      "produceTime": 10
     }
   ],
   "buildings": [
@@ -583,7 +623,8 @@
       "produces": [
         "rifle_rounds",
         "ap_shells",
-        "he_shells"
+        "he_shells",
+        "materials"
       ],
       "storage": 600,
       "truckUnit": "supply_truck",
@@ -600,7 +641,10 @@
           "name": "Збройовий завод",
           "description": "Перетворює гроші на боєприпаси (набої, снаряди, зенітні, ракети) і тримає вантажівки постачання. Типово автоматично робить те, чого бракує вежам і військам; можна закріпити один тип. Без нього вежі стріляють лише тим, що є; бережіть від рейдерів."
         }
-      }
+      },
+      "buildTime": 90,
+      "crew": 4,
+      "materials": 300
     },
     {
       "id": "barracks",
@@ -620,6 +664,38 @@
         "uk": {
           "name": "Казарми",
           "description": "Військова база, дозволяє відправляти власні наземні війська: піхоту, БТР, танки й баггі."
+        }
+      },
+      "buildTime": 60,
+      "crew": 3,
+      "materials": 250
+    },
+    {
+      "kind": "depot",
+      "w": 1,
+      "h": 1,
+      "armorClass": "structure",
+      "detectionRange": 0,
+      "weapons": [],
+      "rearmRate": 20,
+      "id": "field_depot",
+      "name": "Field Depot",
+      "cost": 60,
+      "hp": 250,
+      "storage": 150,
+      "buildTime": 40,
+      "crew": 2,
+      "materials": 100,
+      "color": "#8a7f55",
+      "description": "Cheap forward store: a small stock of ammo and fuel next to the advance, where trucks reload and retreating units rearm. Quick to build, but fragile and easy to see.",
+      "loc": {
+        "ru": {
+          "name": "Полевой склад",
+          "description": "Дешёвый передовой склад: небольшой запас патронов и топлива у наступающих, где грузовики загружаются, а отступившие юниты пополняются. Строится быстро, но хрупок и заметен."
+        },
+        "uk": {
+          "name": "Польовий склад",
+          "description": "Дешевий передовий склад: невеликий запас набоїв і пального біля наступаючих, де вантажівки завантажуються, а юніти, що відступили, поповнюються. Будується швидко, але тендітний і помітний."
         }
       }
     }
@@ -970,32 +1046,61 @@
         "side": "enemy",
         "x": 34,
         "y": 7
-      }
-    ],
-    "buildZones": [
-      {
-        "side": "player",
-        "rect": {
-          "x": 0,
-          "y": 0,
-          "w": 20,
-          "h": 20
-        }
       },
       {
-        "side": "enemy",
-        "rect": {
-          "x": 30,
-          "y": 0,
-          "w": 10,
-          "h": 20
-        }
+        "defId": "mg_nest",
+        "side": "player",
+        "x": 12,
+        "y": 8
+      },
+      {
+        "defId": "mg_nest",
+        "side": "player",
+        "x": 12,
+        "y": 10
+      },
+      {
+        "defId": "cannon_tower",
+        "side": "player",
+        "x": 14,
+        "y": 7
+      },
+      {
+        "defId": "mg_nest",
+        "side": "player",
+        "x": 15,
+        "y": 10
       }
-    ]
+    ],
+    "buildZones": []
   },
   "waves": [
     {
-      "at": 20,
+      "at": 0,
+      "side": "player",
+      "spawnId": "p_main",
+      "groups": [
+        {
+          "unitId": "infantry",
+          "count": 4,
+          "interval": 0.5
+        }
+      ],
+      "builds": [
+        {
+          "defId": "mg_nest",
+          "x": 4,
+          "y": 5
+        },
+        {
+          "defId": "mg_nest",
+          "x": 4,
+          "y": 8
+        }
+      ]
+    },
+    {
+      "at": 110,
       "spawnId": "e_main",
       "groups": [
         {
@@ -1006,7 +1111,7 @@
       ]
     },
     {
-      "at": 55,
+      "at": 145,
       "spawnId": "e_north",
       "groups": [
         {
@@ -1022,7 +1127,7 @@
       ]
     },
     {
-      "at": 90,
+      "at": 180,
       "spawnId": "e_main",
       "groups": [
         {
@@ -1038,7 +1143,7 @@
       ]
     },
     {
-      "at": 130,
+      "at": 220,
       "spawnId": "e_north",
       "groups": [
         {
@@ -1054,7 +1159,7 @@
       ]
     },
     {
-      "at": 170,
+      "at": 260,
       "spawnId": "e_main",
       "groups": [
         {
@@ -1070,7 +1175,7 @@
       ]
     },
     {
-      "at": 210,
+      "at": 300,
       "spawnId": "e_north",
       "groups": [
         {

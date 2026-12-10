@@ -43,7 +43,7 @@ describe('arcade levels', () => {
         const zones = w.map.buildZones.filter((z) => z.side === 'player').map((z) => z.rect);
         let n = 0;
         w.map.rows.forEach((row, y) => [...row].forEach((c, x) => {
-          if (ore.has(c) && zones.some((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h)) n++;
+          if (ore.has(c) && (!zones.length || zones.some((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h))) n++;
         }));
         expect(n).toBeGreaterThanOrEqual(2);
       });
@@ -52,7 +52,7 @@ describe('arcade levels', () => {
         const w = r.world!;
         expect(w.rules.winOnWavesCleared).toBe(true);
         expect(w.waves.some((x) => x.side === 'enemy' && x.groups.length > 0)).toBe(true);
-        expect(Math.max(...w.waves.map((x) => x.at))).toBeLessThanOrEqual(300);
+        expect(Math.max(...w.waves.map((x) => x.at))).toBeLessThanOrEqual(w.rules.construction.crews.enabled ? 420 : 300); // 13e: RTS levels get time to organise (crews)
         expect(w.meta.briefing.length).toBeGreaterThan(40);
         for (const lang of ['ru', 'uk']) {
           const l = w.meta.loc[lang];

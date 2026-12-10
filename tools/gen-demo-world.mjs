@@ -1,8 +1,16 @@
 // Generates src/content/default-world.json from tools/demo-defs.json + a procedurally drawn map.
-// Usage: node tools/gen-demo-world.mjs
+// Usage: node tools/gen-demo-world.mjs [--waves 0.4] [--out path]
+//   --waves S  multiplies the unit counts of every wave (default 1 = the shipped waves); --out writes elsewhere (e.g. for probes).
 import fs from 'node:fs';
+import { rtsDefs, rtsRules, startBuildersWave, scaleWaves } from './rts-overlay.mjs';
 const root = new URL('..', import.meta.url).pathname;
 const defs = JSON.parse(fs.readFileSync(root + 'tools/demo-defs.json', 'utf8'));
+const argv = process.argv.slice(2);
+const argOf = (name, def) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : def);
+const WAVE_SCALE = Number(argOf('--waves', 1));
+const OUT = argOf('--out', root + 'src/content/default-world.json');
+// phase 13e: the demo is an RTS world: crews, materials, timed production (the structures' / units' times re-set from the TD values)
+rtsDefs(defs, defs.ammoTypes.find((a) => a.id === 'materials'));
 
 const W = 96, H = 64;
 const g = Array.from({ length: H }, () => Array(W).fill('.'));
@@ -72,6 +80,8 @@ const world = {
       'before you send your own armor from the barracks. Golden ore deposits pay: an Ore Extractor on one earns money every second ' +
       '(one already works behind your HQ). Damaged structures repair themselves for money. Your troops can dig in on order; ' +
       'a lab opens camouflage for ambushes, missiles, the airfield and combat aviation. ' +
+      'You may build anywhere, but slowly: infantry builders work at the site while trucks bring materials from the factory (the builders stay on guard afterwards); units take time to train. ' +
+      'Plan your logistics: an offensive needs field depots along the way, a defender hunts trucks from camouflaged nests. ' +
       'The two armies start equal and the map is mirrored: every wave that hits you also hits the enemy from your side. Survive, and destroy the enemy HQ.',
     loc: {
       ru: { name: 'Демо: Переправа', description: 'Удержите рубеж реки. Грузовики с патронами должны ехать.',
@@ -80,6 +90,8 @@ const world = {
           'прежде чем отправлять свою бронетехнику из казарм. Золотистые месторождения приносят доход: рудник на месторождении даёт деньги ' +
           'каждую секунду (один уже работает за штабом). Повреждённые строения чинятся сами за деньги. Войска по приказу окапываются; ' +
           'лаборатория открывает маскировку для засад, ракеты, аэродром и боевую авиацию. ' +
+          'Строить можно где угодно, но медленно: пехотинцы-строители работают на площадке, а грузовики привозят материалы с завода (после стройки строители остаются охраной); войска обучаются не мгновенно. ' +
+          'Планируйте снабжение: наступлению нужны полевые склады по пути, а обороняющийся охотится на грузовики из замаскированных гнёзд. ' +
           'Армии начинают на равных, карта зеркальна: каждая волна против вас идёт и на врага — с вашей стороны. Выживите и уничтожьте вражеский штаб.' },
       uk: { name: 'Демо: Переправа', description: 'Утримайте рубіж річки. Вантажівки з набоями мають їхати.',
         briefing: 'Ворог наступає через річку трьома дорогами, потім з повітря. Вежі стріляють лише тим, що їм привезли вантажівки: ' +
@@ -87,10 +99,12 @@ const world = {
           'перш ніж відправляти власну бронетехніку з казарм. Золотаві родовища приносять дохід: рудня на родовищі дає гроші ' +
           'щосекунди (одна вже працює за штабом). Пошкоджені споруди лагодяться самі за гроші. Війська за наказом окопуються; ' +
           'лабораторія відкриває маскування для засідок, ракети, аеродром і бойову авіацію. ' +
+          'Будувати можна де завгодно, але повільно: піхотинці-будівельники працюють на майданчику, а вантажівки привозять матеріали із заводу (після будівництва будівельники лишаються охороною); війська навчаються не миттєво. ' +
+          'Плануйте постачання: наступу потрібні польові склади дорогою, а той, хто обороняється, полює на вантажівки із замаскованих гнізд. ' +
           'Армії починають нарівні, мапа дзеркальна: кожна хвиля проти вас іде й на ворога — з вашого боку. Вціліть і знищте ворожий штаб.' },
     },
   },
-  rules: { tickRate: 20, startMoney: { player: 750, enemy: 750 }, income: { player: 3.5, enemy: 3.5 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: false,
+  rules: rtsRules({ tickRate: 20, startMoney: { player: 750, enemy: 750 }, income: { player: 3.5, enemy: 3.5 }, sellRefund: 0.5, resupplyThreshold: 0.5, winOnWavesCleared: false,
     // stationary defences start with a little ammo and stockpile it (topUpStructures); units start full
     startAmmo: { builtStructures: 0.3, placedStructures: 0.6, units: 1 },
     logistics: { maxServiceDistance: 90, dangerMemory: 45, dangerRadius: 3, avoidVisibleThreats: true, topUpStructures: true },
@@ -98,20 +112,14 @@ const world = {
     retreat: { enabled: true, resumeFraction: 0.9, maxWait: 30, baseRepairRate: 0.01 },
     squads: { enabled: false },
     // a fully repaired cannon tower costs ~80, well under its price; slow (0.7 %/s after 15 s: a HQ cannot out-heal an attack)
-    repair: { enabled: true, delay: 15, rate: 0.007, costPerHp: 0.06 } },
+    repair: { enabled: true, delay: 15, rate: 0.007, costPerHp: 0.06 } }),
   ...defs,
   terrainTypes: defs.terrainTypes,
 
   map: {
     width: W, height: H, rows: g.map((r) => r.join('')),
     spawns, structures,
-    buildZones: [
-      { side: 'player', rect: { x: 0, y: 0, w: 45, h: H } },
-      { side: 'enemy', rect: { x: 51, y: 0, w: 45, h: H } },
-      // the contested deposits by the crossing (both banks): both sides may build there
-      { side: 'player', rect: { x: 42, y: 0, w: 12, h: 5 } }, { side: 'enemy', rect: { x: 42, y: 0, w: 12, h: 5 } },
-      { side: 'player', rect: { x: 42, y: 59, w: 12, h: 5 } }, { side: 'enemy', rect: { x: 42, y: 59, w: 12, h: 5 } },
-    ],
+    buildZones: [], // phase 13e: build anywhere (slowly: crews + materials)
   },
   // gentle start: small infantry waves first, no raiders before 2:30, armor from 3:00
   waves: [
@@ -131,6 +139,12 @@ const world = {
   ],
 };
 // every wave also has a player-side copy that attacks the enemy (the sides are equal)
-world.waves = world.waves.flatMap((w) => [w, { ...w, side: 'player', spawnId: w.spawnId.replace('e_', 'p_') }]);
-fs.writeFileSync(root + 'src/content/default-world.json', JSON.stringify(world, null, 2) + '\n');
+world.waves = scaleWaves(world.waves, WAVE_SCALE).flatMap((w) => [w, { ...w, side: 'player', spawnId: w.spawnId.replace('e_', 'p_') }]);
+// starting builders: each side starts two MG nests behind its HQ with two builders each (they stay as the nests' guards)
+const START_SITES = [[8, 27], [8, 36]];
+world.waves.unshift(
+  startBuildersWave('player', 'p_main', 'infantry', 4, START_SITES.map(([x, y]) => ['mg_nest', x, y])),
+  startBuildersWave('enemy', 'e_main', 'infantry', 4, START_SITES.map(([x, y]) => ['mg_nest', MX(x), y])),
+);
+fs.writeFileSync(OUT, JSON.stringify(world, null, 2) + '\n');
 console.log(world.map.rows.join('\n'));
