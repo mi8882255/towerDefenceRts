@@ -208,7 +208,7 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       const bad = (c.ids as unknown[]).filter((id) => !mineId(id));
       if (bad.length) return { err: `ids not mine/alive: ${bad.join(',')}` };
       const o = c.order as Record<string, unknown> | undefined;
-      const types = ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'move', 'hold', 'resupply', 'attack', 'construct', 'resume'];
+      const types = ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'move', 'hold', 'resupply', 'attack', 'construct', 'resume', 'bombard', 'watch'];
       if (!o || !types.includes(String(o.type))) return { err: `bad order type (${types.join('/')})` };
       if (o.type === 'ambush') o.trigger ??= {};
       if (o.type === 'speed') o.limit ??= null;
@@ -222,6 +222,10 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       }
       break;
     }
+    case 'setFireTarget':
+      if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
+      c.point ??= null;
+      break;
     case 'setRally': case 'releaseSquad':
       break;
     default:
