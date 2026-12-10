@@ -1,0 +1,455 @@
+/**
+ * Step-by-step duel CLI (phase 11d, "Claude plays itself"): one side is played by hand (commands in JSON files),
+ * the other by the ScriptedAi; the game lives in a directory of save files between calls.
+ *
+ *   npx tsx tools/duel.ts init <world.json> --side player --seed N --out <dir> [--fog off|territory|vision]
+ *   npx tsx tools/duel.ts step <dir> [--cmds cmds.json | --cmds '<inline JSON>'] [--sec 30] [--full]
+ *   npx tsx tools/duel.ts map  <dir> [x0 y0 x1 y1]      ASCII map with structures/units
+ *   npx tsx tools/duel.ts view <dir>                     full AiView of my side (JSON)
+ *   npx tsx tools/duel.ts selftest <world.json> [--sec 120] [--seed N]   save/load round-trip check
+ *
+ * <dir> holds world.json (with overrides), state.json (GameState, exact), meta.json (my side, AI state and schedule,
+ * cumulative stats, command log for repro). cmds.json: a Command or an array of them; `side` may be omitted (= mine);
+ * every command is checked (type, own side, known ids) before enqueueing, and the sim's own `commandRejected` events
+ * are reported. The opponent AI thinks every world.ai.thinkInterval s of game time (first after 3 s, like AiRunner).
+ * Under fog (rules.fog != off) only what my side sees of the opponent is printed.
+ */
+import { mkdirSync, readFileSync, writeFileSync, existsSync, copyFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Side, World } from '../src/core/schema';
+import type { Command, Entity, GameEvent, GameState } from '../src/core/types';
+import { validateWorld } from '../src/core/validate';
+import { Simulation } from '../src/core/sim';
+import { stateHash } from '../src/core/hash';
+import { computeVisibility } from '../src/core/visibility';
+import { entityStat, makeStatContext } from '../src/core/stats';
+import { ScriptedAi } from '../src/ai/scripted';
+import { buildAiView, opponentOf } from '../src/ai/view';
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+const strOpt = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const numOpt = (name: string, def: number): number => { const v = strOpt(name); return v !== undefined ? Number(v) : def; };
+
+// ---------------------------------------------------------------- persistence
+
+interface Meta {
+  side: Side;
+  seed: number;
+  /** game time of the next AI think */
+  nextThinkAt: number;
+  ai: unknown;
+  stats: { kills: Record<string, number>; losses: Record<string, number>; rejected: number; aiCommands: number; spent: number };
+  /** every command I issued: tick it was enqueued for + the command (repro) */
+  log: { tick: number; cmd: Command }[];
+}
+
+/** JSON with Infinity / NaN / Set / Map preserved (ScriptedAi state). */
+function enc(v: unknown): unknown {
+  if (typeof v === 'number' && !Number.isFinite(v)) return { $num: String(v) };
+  if (v instanceof Set) return { $set: [...v].map(enc) };
+  if (v instanceof Map) return { $map: [...v].map(([k, x]) => [enc(k), enc(x)]) };
+  if (Array.isArray(v)) return v.map(enc);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, enc(x)]));
+  return v;
+}
+function dec(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(dec);
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    if ('$num' in o) return Number(o.$num);
+    if ('$set' in o) return new Set((o.$set as unknown[]).map(dec));
+    if ('$map' in o) return new Map((o.$map as [unknown, unknown][]).map(([k, x]) => [dec(k), dec(x)]));
+    return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, dec(x)]));
+  }
+  return v;
+}
+const SKIP_AI_KEYS = new Set(['opts', 'random']);
+const newAi = () => new ScriptedAi({ tauntChance: 0, random: () => 0, language: 'en' });
+function dumpAi(ai: ScriptedAi): unknown {
+  return enc(Object.fromEntries(Object.entries(ai).filter(([k]) => !SKIP_AI_KEYS.has(k))));
+}
+function loadAi(data: unknown): ScriptedAi {
+  const ai = newAi();
+  Object.assign(ai, dec(data));
+  return ai;
+}
+
+/** GameState may hold non-finite numbers too (defensive); encode them the same way. */
+const saveState = (st: GameState) => JSON.stringify(enc(st));
+const loadStateJson = (s: string) => dec(JSON.parse(s)) as GameState;
+
+function loadWorld(path: string): World {
+  const parsed = validateWorld(JSON.parse(readFileSync(path, 'utf8')));
+  if (!parsed.ok || !parsed.world) {
+    console.error(`invalid world ${path}:\n${parsed.errors.join('\n')}`);
+    process.exit(1);
+  }
+  return parsed.world;
+}
+
+interface Game { dir: string; world: World; sim: Simulation; meta: Meta; ai: ScriptedAi }
+
+function openGame(dir: string): Game {
+  const world = loadWorld(join(dir, 'world.json'));
+  const state = loadStateJson(readFileSync(join(dir, 'state.json'), 'utf8'));
+  const sim = Simulation.fromState(world, state);
+  const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as Meta;
+  return { dir, world, sim, meta, ai: loadAi(meta.ai) };
+}
+
+function saveGame(g: Game): void {
+  g.meta.ai = dumpAi(g.ai);
+  writeFileSync(join(g.dir, 'state.json'), saveState(g.sim.state));
+  writeFileSync(join(g.dir, 'meta.json'), JSON.stringify(g.meta));
+}
+
+// ---------------------------------------------------------------- running
+
+/** Advances `seconds`; the AI side thinks on schedule. Returns all events. */
+function advance(g: Game, seconds: number): GameEvent[] {
+  const { sim, world, meta } = g;
+  const aiSide = opponentOf(meta.side);
+  const n = Math.round(seconds * world.rules.tickRate);
+  const out: GameEvent[] = [];
+  for (let i = 0; i < n && sim.state.outcome === 'playing'; i++) {
+    // think before the step, so no command is left in the sim queue at save time (loadState drops the queue)
+    if (sim.state.time >= meta.nextThinkAt - 1e-9) {
+      meta.nextThinkAt = sim.state.time + world.ai.thinkInterval;
+      for (const c of g.ai.decide(buildAiView(sim, aiSide)).commands) { sim.enqueue(c); meta.stats.aiCommands++; }
+    }
+    out.push(...sim.step());
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- command validation
+
+function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
+  if (!raw || typeof raw !== 'object') return { err: 'not an object' };
+  const c = { ...(raw as Record<string, unknown>) };
+  c.side ??= g.meta.side;
+  if (c.side !== g.meta.side) return { err: `side must be ${g.meta.side}` };
+  const { defs, state } = g.sim;
+  const mineId = (id: unknown) => typeof id === 'number' && state.entities[id]?.side === g.meta.side;
+  switch (c.type) {
+    case 'build':
+      if (!defs.towers.has(String(c.defId)) && !defs.buildings.has(String(c.defId))) return { err: `unknown def ${c.defId}` };
+      if (!Number.isInteger(c.x) || !Number.isInteger(c.y)) return { err: 'x/y must be integer tiles (top-left)' };
+      break;
+    case 'sell': case 'upgradeEntity':
+      if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine/alive` };
+      if (c.type === 'upgradeEntity' && !defs.upgrades.has(String(c.upgradeId))) return { err: `unknown upgrade ${c.upgradeId}` };
+      break;
+    case 'research':
+      if (!defs.upgrades.has(String(c.upgradeId))) return { err: `unknown upgrade ${c.upgradeId}` };
+      break;
+    case 'spawnUnit':
+      if (!defs.units.has(String(c.unitId))) return { err: `unknown unit ${c.unitId}` };
+      if (c.fromId !== undefined && !mineId(c.fromId)) return { err: `fromId ${c.fromId} is not mine` };
+      if (c.guardId !== undefined && !mineId(c.guardId)) return { err: `guardId ${c.guardId} is not mine` };
+      break;
+    case 'setProduction':
+      if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
+      c.ammoTypeId ??= null;
+      break;
+    case 'orderUnits': {
+      if (!Array.isArray(c.ids) || !c.ids.length) return { err: 'ids must be a non-empty array' };
+      const bad = (c.ids as unknown[]).filter((id) => !mineId(id));
+      if (bad.length) return { err: `ids not mine/alive: ${bad.join(',')}` };
+      const o = c.order as { type?: string } | undefined;
+      if (!o || !['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'resume'].includes(String(o.type))) return { err: 'bad order type' };
+      if (o.type === 'ambush') (o as { trigger?: unknown }).trigger ??= {};
+      if (o.type === 'speed') (o as { limit?: unknown }).limit ??= null;
+      break;
+    }
+    case 'setRally': case 'releaseSquad':
+      break;
+    default:
+      return { err: `unknown command type ${c.type}` };
+  }
+  return { cmd: c as unknown as Command };
+}
+
+// ---------------------------------------------------------------- report
+
+const r0 = (n: number) => Math.round(n);
+const pct = (a: number, b: number) => r0((100 * a) / Math.max(1e-9, b));
+const inc = (o: Record<string, number>, k: string, n = 1) => { o[k] = (o[k] ?? 0) + n; };
+const fmtCounts = (o: Record<string, number>) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}${v > 1 ? '×' + v : ''}`).join(' ') || '-';
+
+function report(g: Game, events: GameEvent[], before: Record<number, Entity>, rejectedPre: string[], full: boolean): string {
+  const { sim, world, meta } = g;
+  const me = meta.side, opp = opponentOf(me);
+  const ctx = makeStatContext(world, sim.defs, sim.grid, sim.state);
+  const ents = Object.values(sim.state.entities);
+  const view = buildAiView(sim, me);
+  const lines: string[] = [];
+  const hqOf = (s: Side) => ents.find((e) => e.side === s && sim.defs.buildings.get(e.defId)?.kind === 'hq');
+  const seen = world.rules.fog !== 'off' ? computeVisibility(sim, me, world.rules.fog).entities : null;
+  const visible = (e: Entity) => e.side === me || !seen || seen.has(e.id);
+  const ammoPct = (e: Entity) => {
+    const cap = entityStat(ctx, e, 'ammoCapacity');
+    if (!(cap > 0) || sim.defs.buildings.get(e.defId)?.kind === 'factory') return '';
+    let a = 0; for (const k in e.ammo) a += e.ammo[k];
+    return ` a${pct(a, cap)}`;
+  };
+  const hpPct = (e: Entity) => pct(e.hp, entityStat(ctx, e, 'hp'));
+  const eh = hqOf(opp);
+  lines.push(`t=${sim.state.time.toFixed(0)} ${sim.state.outcome} | money ${r0(sim.state.sides[me].money)} +${view.income}/s | HQ ${hqOf(me) ? hpPct(hqOf(me)!) : 0}%` +
+    ` | enemy HQ ${eh && visible(eh) ? hpPct(eh) + '%' : eh ? '?' : 'DEAD'}` +
+    (sim.state.sides[me].researching.length ? ` | researching ${sim.state.sides[me].researching.map((r) => `${r.upgradeId}(${r0(r.remaining)}s)`).join(',')}` : '') +
+    (sim.state.sides[me].researched.length ? ` | done ${sim.state.sides[me].researched.join(',')}` : ''));
+
+  // my structures
+  const sdesc = (e: Entity) => {
+    let s = `${e.defId}#${e.id}@${e.tile!.x},${e.tile!.y}`;
+    const hp = hpPct(e); if (hp < 100) s += ` hp${hp}`;
+    if (e.buildRemaining > 0) s += ` BUILD${r0(e.buildRemaining)}s`;
+    s += ammoPct(e);
+    if (sim.defs.buildings.get(e.defId)?.kind === 'factory') {
+      let a = 0; for (const k in e.ammo) a += e.ammo[k];
+      s += ` stock${pct(a, entityStat(ctx, e, 'storage'))}%${e.producing ? '[' + e.producing + ']' : ''} trucks${e.trucks?.length ?? 0}`;
+    }
+    const guards = ents.filter((u) => u.guardOf === e.id).length; if (guards) s += ` g${guards}`;
+    if (e.upgrades.length) s += ` +${e.upgrades.join('+')}`;
+    return s;
+  };
+  const myS = ents.filter((e) => e.side === me && e.kind !== 'unit');
+  lines.push(`MY STRUCT(${myS.length}): ` + myS.map(sdesc).join('; '));
+
+  // my units
+  const myU = ents.filter((e) => e.side === me && e.kind === 'unit');
+  const supply = myU.filter((e) => sim.defs.units.get(e.defId)?.behavior === 'supply');
+  const combat = myU.filter((e) => sim.defs.units.get(e.defId)?.behavior !== 'supply');
+  const udesc = (e: Entity) => {
+    let s = `${e.defId}#${e.id}@${r0(e.x)},${r0(e.y)} ${e.state ?? ''}`;
+    const hp = hpPct(e); if (hp < 100) s += ` hp${hp}`;
+    s += ammoPct(e);
+    const fcap = sim.defs.units.get(e.defId)?.fuel ?? 0;
+    if (e.fuel !== undefined && fcap > 0 && e.fuel < fcap) s += ` f${pct(e.fuel, fcap)}`;
+    if (e.order) s += ` ${e.order.type}${e.order.dug ? '-dug' : ''}${e.order.type === 'ambush' && e.order.sprung ? '-SPRUNG' : ''}`;
+    if (e.guardOf) s += ` guard#${e.guardOf}`;
+    if (e.speedLimit) s += ` v${e.speedLimit.toFixed(2)}`;
+    if (e.retreatReason) s += ` ret:${e.retreatReason}`;
+    return s;
+  };
+  if (combat.length <= 14 || full) lines.push(`MY UNITS(${combat.length}): ` + (combat.map(udesc).join('; ') || '-'));
+  else {
+    const by: Record<string, Entity[]> = {};
+    for (const e of combat) (by[e.defId] ??= []).push(e);
+    lines.push(`MY UNITS(${combat.length}): ` + Object.entries(by).map(([d, l]) => {
+      const st: Record<string, number> = {};
+      for (const e of l) inc(st, (e.state ?? '?') + (e.order ? '/' + e.order.type : '') + (e.guardOf ? '/guard' : ''));
+      const cx = r0(l.reduce((a, e) => a + e.x, 0) / l.length), cy = r0(l.reduce((a, e) => a + e.y, 0) / l.length);
+      return `${d}×${l.length} ~${cx},${cy} [${fmtCounts(st)}] ids ${l.map((e) => e.id).join(',')}`;
+    }).join('; '));
+  }
+  lines.push(`trucks ${supply.length}: ${fmtCounts(Object.fromEntries(Object.entries(supply.reduce((o, e) => { inc(o, e.state ?? '?'); return o; }, {} as Record<string, number>))))}`);
+
+  // enemy
+  const eS = ents.filter((e) => e.side === opp && e.kind !== 'unit' && visible(e));
+  lines.push(`ENEMY STRUCT(${eS.length}${seen ? ' visible' : ''}): ` + eS.map((e) => {
+    let s = `${e.defId}#${e.id}@${e.tile!.x},${e.tile!.y}`;
+    const hp = hpPct(e); if (hp < 100) s += ` hp${hp}`;
+    if (e.buildRemaining > 0) s += ' BUILD';
+    const guards = ents.filter((u) => u.guardOf === e.id).length; if (guards) s += ` g${guards}`;
+    return s;
+  }).join('; '));
+  const eU = ents.filter((e) => e.side === opp && e.kind === 'unit' && visible(e) && sim.defs.units.get(e.defId)?.behavior !== 'supply');
+  const clusters: { x: number; y: number; n: number; t: Record<string, number>; st: Record<string, number> }[] = [];
+  for (const e of eU) {
+    let c = clusters.find((c) => Math.hypot(c.x / c.n - e.x, c.y / c.n - e.y) <= 5);
+    if (!c) { c = { x: 0, y: 0, n: 0, t: {}, st: {} }; clusters.push(c); }
+    c.x += e.x; c.y += e.y; c.n++; inc(c.t, e.defId); inc(c.st, (e.state ?? '?') + (e.guardOf ? '/guard' : ''));
+  }
+  clusters.sort((a, b) => b.n - a.n);
+  lines.push(`ENEMY UNITS(${eU.length}): ` + (clusters.slice(0, 8).map((c) => `@${r0(c.x / c.n)},${r0(c.y / c.n)} ${fmtCounts(c.t)} [${fmtCounts(c.st)}]`).join('; ') || '-'));
+
+  // events
+  const lost: Record<string, number> = {}, killed: Record<string, number> = {};
+  const misc: string[] = [];
+  const rej: string[] = [...rejectedPre];
+  const tally: Record<string, number> = {};
+  for (const ev of events) {
+    switch (ev.type) {
+      case 'destroyed':
+        if (ev.side === me) { inc(lost, ev.defId + (ev.cause === 'fuel' ? '(crash)' : '')); inc(meta.stats.losses, ev.defId); }
+        else { inc(killed, ev.defId); inc(meta.stats.kills, ev.defId); }
+        break;
+      case 'commandRejected':
+        if (ev.command.side === me) {
+          const { side: _s, ...c } = ev.command as Command & Record<string, unknown>;
+          rej.push(`${JSON.stringify(c)} → ${ev.reason}`); meta.stats.rejected++;
+        }
+        break;
+      case 'retreat': case 'rearmed': case 'outOfFuel': case 'outOfAmmo': case 'departed': {
+        const e = sim.state.entities[ev.entityId] ?? before[ev.entityId];
+        if (e?.side === me) inc(tally, `${ev.type}${'reason' in ev ? ':' + ev.reason : ''} ${e.defId}`);
+        break;
+      }
+      case 'ambushSprung': misc.push(`${ev.side === me ? 'MY' : 'ENEMY'} ambush sprung @${r0(ev.x)},${r0(ev.y)}`); break;
+      case 'researched': if (ev.side === me) misc.push(`researched ${ev.upgradeId}`); break;
+      case 'built': { const e = sim.state.entities[ev.entityId]; if (e?.side === me) misc.push(`built ${e.defId}#${e.id}`); else if (e) inc(tally, `enemy built ${e.defId}`); break; }
+      case 'outcome': misc.push(`OUTCOME ${ev.outcome}`); break;
+      default: break;
+    }
+  }
+  lines.push(`EVENTS: lost ${fmtCounts(lost)} | killed ${fmtCounts(killed)}` + (misc.length ? ' | ' + misc.join('; ') : '') +
+    (Object.keys(tally).length ? ' | ' + fmtCounts(tally) : ''));
+  if (rej.length) lines.push('REJECTED: ' + rej.join(' ;; '));
+
+  // compact AiView bits
+  const vbits: string[] = [];
+  vbits.push(`towerSpots ${view.spots.tower.map((s) => `${s.x},${s.y}(s${s.s})`).join(' ')}`);
+  vbits.push(`res ${view.spots.resource.map((r) => r.def + ':' + r.at.map((a) => a.join(',')).join(' ')).join(' ')}`);
+  vbits.push(`bldg ${view.spots.building.map((b) => `${b.w}x${b.h}:` + b.at.map((a) => a.join(',')).join(' ')).join(' ')}`);
+  if (Object.keys(view.ammoNeed).length) vbits.push(`ammoNeed ${JSON.stringify(view.ammoNeed)}`);
+  if (view.needsLab && !view.hasLab) vbits.push('research needs a lab (none)');
+  if (view.fuel) vbits.push(`fuel u${view.fuel.units} low${view.fuel.low} dry${view.fuel.dry} stock${view.fuel.stock}`);
+  if (full) vbits.push(`research ${view.research.map((r) => `${r.id}:${r.cost}`).join(' ')} | units ${view.units.map((u) => `${u.id}:${u.cost}${u.needs ? '@' + u.needs : ''}`).join(' ')} | towers ${view.towers.map((t) => `${t.id}:${t.cost}`).join(' ')}`);
+  lines.push('VIEW: ' + vbits.join(' | '));
+  lines.push(`TOTAL: killed ${Object.values(meta.stats.kills).reduce((a, b) => a + b, 0)} lost ${Object.values(meta.stats.losses).reduce((a, b) => a + b, 0)} (${fmtCounts(meta.stats.losses)}) spent ${r0(meta.stats.spent)} enemyMoney ${r0(sim.state.sides[opp].money)}`);
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------- map
+
+const GLYPH: Record<string, string> = {
+  hq: 'H', ammo_factory: 'F', refinery: 'R', barracks: 'B', extractor: 'X', mg_nest: 'M', cannon_tower: 'C', flak_tower: 'A',
+  missile_tower: 'S', depot: 'D', lab: 'L', munitions_plant: 'P', airfield: 'W',
+};
+function drawMap(g: Game, box?: number[]): string {
+  const { sim, world, meta } = g;
+  const rows = world.map.rows.map((r) => r.split(''));
+  const seen = world.rules.fog !== 'off' ? computeVisibility(sim, meta.side, world.rules.fog).entities : null;
+  for (const e of Object.values(sim.state.entities)) {
+    if (e.side !== meta.side && seen && !seen.has(e.id)) continue;
+    const mine = e.side === meta.side;
+    if (e.tile) {
+      const ch = GLYPH[e.defId] ?? '?';
+      for (let y = e.tile.y; y < e.tile.y + e.tile.h; y++) for (let x = e.tile.x; x < e.tile.x + e.tile.w; x++) rows[y][x] = mine ? ch : ch.toLowerCase();
+    } else if (sim.defs.units.get(e.defId)?.behavior !== 'supply') {
+      const x = Math.floor(e.x), y = Math.floor(e.y);
+      if (rows[y]?.[x] !== undefined) rows[y][x] = mine ? '*' : '!';
+    }
+  }
+  const [x0, y0, x1, y1] = box && box.length === 4 ? box : [0, 0, world.map.width - 1, world.map.height - 1];
+  const out: string[] = ['    ' + Array.from({ length: x1 - x0 + 1 }, (_, i) => ((x0 + i) % 10).toString()).join('')];
+  for (let y = y0; y <= y1; y++) out.push(String(y).padStart(3) + ' ' + rows[y].slice(x0, x1 + 1).join(''));
+  out.push('UPPER = mine, lower = enemy; * my unit, ! enemy unit; ' + Object.entries(GLYPH).map(([k, v]) => v + '=' + k).join(' '));
+  return out.join('\n');
+}
+
+// ---------------------------------------------------------------- commands
+
+function snapshot(sim: Simulation): Record<number, Entity> {
+  const o: Record<number, Entity> = {};
+  for (const e of Object.values(sim.state.entities)) o[e.id] = { ...e };
+  return o;
+}
+
+function costOf(g: Game, c: Command): number {
+  const { defs } = g.sim;
+  switch (c.type) {
+    case 'build': return (defs.towers.get(c.defId) ?? defs.buildings.get(c.defId))?.cost ?? 0;
+    case 'spawnUnit': return defs.units.get(c.unitId)?.cost ?? 0;
+    case 'upgradeEntity': case 'research': return defs.upgrades.get(c.upgradeId)?.cost ?? 0;
+    default: return 0;
+  }
+}
+
+function main(): void {
+  if (cmd === 'init') {
+    const worldPath = args[1];
+    const out = strOpt('--out');
+    if (!worldPath || !out) { console.error('usage: init <world.json> --side player --seed N --out <dir>'); process.exit(1); }
+    const side = (strOpt('--side') ?? 'player') as Side;
+    const seed = numOpt('--seed', 1);
+    mkdirSync(out, { recursive: true });
+    const world = loadWorld(worldPath);
+    const fog = strOpt('--fog');
+    if (fog === 'off' || fog === 'territory' || fog === 'vision') world.rules.fog = fog;
+    writeFileSync(join(out, 'world.json'), JSON.stringify(world));
+    const sim = new Simulation(world, seed);
+    const meta: Meta = {
+      side, seed, nextThinkAt: Math.min(3, world.ai.thinkInterval), ai: null,
+      stats: { kills: {}, losses: {}, rejected: 0, aiCommands: 0, spent: 0 }, log: [],
+    };
+    const g: Game = { dir: out, world: loadWorld(join(out, 'world.json')), sim, meta, ai: newAi() };
+    saveGame(g);
+    if (!existsSync(join(out, 'log.md'))) writeFileSync(join(out, 'log.md'), `# Duel log: ${worldPath} side ${side} seed ${seed}\n\n`);
+    console.log(report(g, [], {}, [], true));
+    return;
+  }
+  if (cmd === 'step') {
+    const g = openGame(args[1]);
+    const cmdsPath = strOpt('--cmds');
+    const pre: string[] = [];
+    if (cmdsPath) {
+      const inline = /^\s*[[{]/.test(cmdsPath);
+      const text = inline ? cmdsPath : readFileSync(cmdsPath, 'utf8');
+      const raw = JSON.parse(text) as unknown;
+      for (const r of Array.isArray(raw) ? raw : [raw]) {
+        const { cmd: c, err } = checkCommand(g, r);
+        if (!c) { pre.push(`${JSON.stringify(r)} → (duel) ${err}`); continue; }
+        g.sim.enqueue(c);
+        g.meta.log.push({ tick: g.sim.state.tick, cmd: c });
+        g.meta.stats.spent += costOf(g, c);
+      }
+      if (inline) writeFileSync(join(g.dir, `cmds-${g.sim.state.tick}.json`), text);
+      else copyFileSync(cmdsPath, join(g.dir, `cmds-${g.sim.state.tick}.json`));
+    }
+    const before = snapshot(g.sim);
+    const events = advance(g, numOpt('--sec', 30));
+    // refund the list price of rejected commands from the "spent" tally
+    for (const ev of events) if (ev.type === 'commandRejected' && ev.command.side === g.meta.side) g.meta.stats.spent -= costOf(g, ev.command);
+    const text = report(g, events, before, pre, args.includes('--full'));
+    saveGame(g);
+    console.log(text);
+    return;
+  }
+  if (cmd === 'map') {
+    const g = openGame(args[1]);
+    console.log(drawMap(g, args.slice(2, 6).map(Number)));
+    return;
+  }
+  if (cmd === 'view') {
+    const g = openGame(args[1]);
+    console.log(JSON.stringify(buildAiView(g.sim, g.meta.side)));
+    return;
+  }
+  if (cmd === 'selftest') {
+    // A: one continuous run with the AI on both... (the opponent AI only); B: the same through save/load every 7 s.
+    const world = loadWorld(args[1]);
+    const seed = numOpt('--seed', 1), secs = numOpt('--sec', 120);
+    const dir = join(process.env.TMPDIR ?? '/tmp', `duel-selftest-${process.pid}`);
+    const mk = (d: string): Game => {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'world.json'), JSON.stringify(world));
+      const g: Game = { dir: d, world, sim: new Simulation(world, seed), meta: {
+        side: 'player', seed, nextThinkAt: Math.min(3, world.ai.thinkInterval), ai: null,
+        stats: { kills: {}, losses: {}, rejected: 0, aiCommands: 0, spent: 0 }, log: [] }, ai: newAi() };
+      saveGame(g);
+      return g;
+    };
+    const a = mk(dir + '-a');
+    advance(a, secs);
+    mk(dir + '-b');
+    for (let t = 0; t < secs - 1e-6; t += 7) {
+      const g = openGame(dir + '-b');
+      advance(g, Math.min(7, secs - t));
+      saveGame(g);
+    }
+    const b = openGame(dir + '-b');
+    const ha = stateHash(a.sim.state), hb = stateHash(b.sim.state);
+    console.log(`continuous t=${a.sim.state.time} hash ${ha} entities ${Object.keys(a.sim.state.entities).length} aiCmds ${a.meta.stats.aiCommands}`);
+    console.log(`save/load  t=${b.sim.state.time} hash ${hb} entities ${Object.keys(b.sim.state.entities).length} aiCmds ${b.meta.stats.aiCommands}`);
+    console.log(ha === hb && JSON.stringify(dumpAi(a.ai)) === JSON.stringify(b.meta.ai) ? 'OK: exact round-trip' : 'MISMATCH');
+    return;
+  }
+  console.error('usage: duel.ts init|step|map|view|selftest ... (see header)');
+  process.exit(1);
+}
+
+main();
