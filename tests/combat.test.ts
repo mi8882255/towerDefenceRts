@@ -86,6 +86,7 @@ describe('combat', () => {
     const sim = new Simulation(quietWorld((w) => {
       withDummies(w);
       w.ammoTypes[0].splashRadius = 2;
+      w.rules!.offRoad = false; // 12f: the creeping dummies keep the legacy road path (their tiny drift decides the target)
       w.weapons[0].accuracy = 1;
       w.towers[0].detectionAccuracy = 1;
     }));

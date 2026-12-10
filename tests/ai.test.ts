@@ -54,6 +54,8 @@ describe('buildAiView', () => {
     // locked defs are not offered; research list is non-empty
     expect(v.towers.find((t) => sim.defs.towers.get(t.id)!.locked)).toBeUndefined();
     expect(v.research.length).toBeGreaterThan(0);
+    // 12c.4: entries are marked when a lab is still missing
+    for (const r of v.research) expect(r.needsLab).toBe(v.needsLab && !v.hasLab ? true : undefined);
     // view must not mutate the simulation
     const before = JSON.stringify(sim.state);
     buildAiView(sim, 'player');

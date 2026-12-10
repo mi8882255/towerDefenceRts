@@ -142,16 +142,17 @@ describe('trucks', () => {
     expect(t.state).toBe('idle');
   });
 
-  it('does not serve a tower farther than SUPPLY_RADIUS from any road; an air supply unit does', () => {
+  it('legacy (offRoad false): does not serve a tower farther than SUPPLY_RADIUS from any road; an air supply unit does', () => {
     const structures = [{ defId: 'factory', side: 'player' as const, x: 2, y: 6 }, { defId: 'mg', side: 'player' as const, x: 3, y: 9 }];
-    const road = new Simulation(logiWorld({ structures }));
+    const legacy = (w: WorldInput) => { w.rules!.offRoad = false; };
+    const road = new Simulation(logiWorld({ structures, mod: legacy }));
     one(road, 'mg').ammo = { bullet: 5 };
     one(road, 'factory').ammo = { bullet: 100 };
     const ev = road.run(20);
     expect(deliveredTo(ev, one(road, 'mg').id)).toHaveLength(0);
     expect(one(road, 'mg').ammo.bullet).toBe(5);
 
-    const air = new Simulation(logiWorld({ structures, truckUnit: 'heli' }));
+    const air = new Simulation(logiWorld({ structures, truckUnit: 'heli', mod: legacy }));
     one(air, 'mg').ammo = { bullet: 5 };
     one(air, 'factory').ammo = { bullet: 100 };
     const ev2 = air.run(20);

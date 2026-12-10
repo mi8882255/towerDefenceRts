@@ -10,10 +10,11 @@
  * Phase 8: 'retreating' / 'rearming' units are driven by sustain.ts; 'holding' units go to their
  * side's rally point (rules.squads). moveAlongPath burns fuel (rules.fuel) per tile moved.
  */
-import type { Entity, SimContext, Vec2 } from './types';
+import type { Entity, GameState, SimContext, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
 import { findPath } from './pathfinding';
 import { isRoad } from './grid';
+import { type PathMode, moveCostAt, pathMode, scalesWithTerrain } from './terrain';
 import { entityStat } from './stats';
 import { acquireTarget, canShoot, engageableTarget, weaponHasAmmo } from './combat';
 import { updateGuard, updateOrderedUnit } from './orders';
@@ -38,8 +39,16 @@ function isLogisticsTarget(ctx: SimContext, t: Entity): boolean {
   return false;
 }
 
+/** The unit's path mode under the world rules (terrain.ts; legacy road/ground with rules.offRoad = false). */
+export function unitPathMode(ctx: SimContext, e: Entity): PathMode {
+  const def = ctx.defs.units.get(e.defId);
+  return def ? pathMode(ctx.world.rules, def) : 'air';
+}
+
 /**
  * Moves e along e.path starting at pathIndex by speed*dt. Body angle follows the direction.
+ * Phase 12a: on a tile of terrain cost c (its mobility) the unit moves at speed / c and burns fuelUse × c per
+ * tile, i.e. the tick budget is spent as distance × cost, tile by tile (steps are split at tile borders).
  * Returns true once the last point is reached (or the path is empty).
  */
 export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolean {
@@ -48,27 +57,57 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
   let i = e.pathIndex ?? 0;
   // Phase 9: an ordered speed limit caps every move (incl. retreat).
   if (e.speedLimit !== undefined) speed = Math.min(speed, e.speedLimit);
+  // Budget in road-tile equivalents (distance × terrain cost).
   let budget = speed * ctx.dt;
-  // rules.fuel: fuelUse per tile actually travelled; an empty tank stops the unit.
+  // rules.fuel: fuelUse per tile actually travelled (× terrain cost); an empty tank stops the unit.
   const burn = e.fuel !== undefined ? (ctx.defs.units.get(e.defId)?.fuelUse ?? 0) : 0;
   if (burn > 0) budget = Math.min(budget, e.fuel! / burn);
   const start = budget;
+  const mode = unitPathMode(ctx, e);
+  const scaled = scalesWithTerrain(mode);
   while (i < path.length) {
     const p = path[i];
     const dx = p.x - e.x, dy = p.y - e.y;
     const d = Math.hypot(dx, dy);
     if (d > ARRIVE_EPS) e.angle = normAngle((Math.atan2(dy, dx) * 180) / Math.PI);
-    if (d <= budget) {
-      e.x = p.x; e.y = p.y;
-      budget -= d;
-      i++;
-      if (budget <= ARRIVE_EPS) break;
-    } else {
-      e.x += (dx / d) * budget;
-      e.y += (dy / d) * budget;
-      budget = 0;
-      break;
+    if (!scaled) {
+      if (d <= budget) {
+        e.x = p.x; e.y = p.y;
+        budget -= d;
+        i++;
+        if (budget <= ARRIVE_EPS) break;
+      } else {
+        e.x += (dx / d) * budget;
+        e.y += (dy / d) * budget;
+        budget = 0;
+        break;
+      }
+      continue;
     }
+    if (d <= ARRIVE_EPS) { e.x = p.x; e.y = p.y; i++; continue; }
+    // Walk to p tile by tile: the part inside the current tile costs its terrain cost.
+    const ux = dx / d, uy = dy / d;
+    let left = d;
+    while (left > ARRIVE_EPS && budget > ARRIVE_EPS) {
+      // Current tile = the one the unit is about to move through (a point on a border takes the side it heads to).
+      const tx = Math.floor(e.x + ux * 1e-7), ty = Math.floor(e.y + uy * 1e-7);
+      const ex = ux > 0 ? (tx + 1 - e.x) / ux : ux < 0 ? (tx - e.x) / ux : Infinity;
+      const ey = uy > 0 ? (ty + 1 - e.y) / uy : uy < 0 ? (ty - e.y) / uy : Infinity;
+      const seg = Math.min(left, Math.max(Math.min(ex, ey), 1e-7));
+      const c = moveCostAt(ctx.grid, ctx.defs, mode, tx + 0.5, ty + 0.5);
+      if (seg * c <= budget) {
+        budget -= seg * c;
+        left -= seg;
+        if (left <= ARRIVE_EPS) { e.x = p.x; e.y = p.y; } else { e.x += ux * seg; e.y += uy * seg; }
+      } else {
+        const k = budget / c;
+        e.x += ux * k; e.y += uy * k;
+        left -= k;
+        budget = 0;
+      }
+    }
+    if (left <= ARRIVE_EPS) { e.x = p.x; e.y = p.y; i++; }
+    if (budget <= ARRIVE_EPS) break;
   }
   e.pathIndex = i;
   if (burn > 0 && e.fuel! > 0) {
@@ -105,14 +144,32 @@ function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
 }
 
 export function computePath(ctx: SimContext, e: Entity, to: Vec2): Vec2[] | null {
-  const movement = ctx.defs.units.get(e.defId)!.movement;
-  const path = findPath(ctx.grid, ctx.defs, movement, { x: e.x, y: e.y }, to);
-  if (path && movement === 'road' && path.length > 0) {
-    // Road movers stay on the road: drop the exact off-road goal point.
+  const mode = unitPathMode(ctx, e);
+  const path = findPath(ctx.grid, ctx.defs, mode, { x: e.x, y: e.y }, to);
+  if (path && mode === 'road' && path.length > 0) {
+    // Legacy road movers (rules.offRoad = false) stay on the road: drop the exact off-road goal point.
     const last = path[path.length - 1];
     if (!isRoad(ctx.grid, ctx.defs, last.x, last.y)) path.pop();
   }
   return path;
+}
+
+/**
+ * Per-tick budget of unit path requests (12a, big maps): at most PATH_BUDGET units (re)compute a path per tick,
+ * in the order systems visit them (ascending id); the rest keep following their old path, or wait a tick
+ * without one. Counts requests, not cache misses, so it depends only on the game state (saves stay exact);
+ * the counter is per tick and never outlives it.
+ */
+export const PATH_BUDGET = 32;
+const pathRequests = new WeakMap<GameState, { tick: number; n: number }>();
+
+/** Takes one path request from this tick's budget; false = over budget, try next tick. */
+export function takePathRequest(ctx: SimContext): boolean {
+  let r = pathRequests.get(ctx.state);
+  if (!r || r.tick !== ctx.state.tick) { r = { tick: ctx.state.tick, n: 0 }; pathRequests.set(ctx.state, r); }
+  if (r.n >= PATH_BUDGET) return false;
+  r.n++;
+  return true;
 }
 
 function overshootPoint(ctx: SimContext, e: Entity): Vec2 {
@@ -185,7 +242,7 @@ function updateUnit(ctx: SimContext, spatial: SpatialHash, e: Entity): void {
   // Retreating / rearming units are driven by sustain.ts.
   if (e.state === 'retreating' || e.state === 'rearming') return;
   // Phase 9: standing orders (entrench / ambush) are driven by orders.ts.
-  if (e.order) { updateOrderedUnit(ctx, e); return; }
+  if (e.order) { updateOrderedUnit(ctx, e, spatial); return; }
   if (e.guardOf !== undefined && updateGuard(ctx, spatial, e)) return;
   if (e.state === 'holding') { updateHolding(ctx, e, def.movement === 'air'); return; }
 
@@ -212,7 +269,10 @@ function updateUnit(ctx: SimContext, spatial: SpatialHash, e: Entity): void {
   const needPath = e.pathVersion === undefined || e.goalId !== goal.id ||
     (!air && e.pathVersion !== ctx.grid.version) ||
     (!e.path && st.time >= (e.repathAt ?? 0));
-  if (needPath) {
+  if (needPath && !air && !takePathRequest(ctx)) {
+    // Over this tick's path budget: keep the old path (if any), otherwise wait a tick.
+    if (!e.path) return;
+  } else if (needPath) {
     e.path = computePath(ctx, e, { x: goal.x, y: goal.y }) ?? undefined;
     e.pathIndex = 0;
     e.pathVersion = ctx.grid.version;
@@ -248,7 +308,9 @@ function updateHolding(ctx: SimContext, e: Entity, air: boolean): void {
   const st = ctx.state;
   const needPath = e.pathVersion === undefined || (!air && e.pathVersion !== ctx.grid.version) ||
     (!e.path && st.time >= (e.repathAt ?? 0));
-  if (needPath) {
+  if (needPath && !air && !takePathRequest(ctx)) {
+    if (!e.path) return;
+  } else if (needPath) {
     e.path = computePath(ctx, e, rally) ?? undefined;
     e.pathIndex = 0;
     e.pathVersion = ctx.grid.version;

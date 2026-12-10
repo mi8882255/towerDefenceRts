@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands (sides in coinSide order) → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
+ * commands (sides in coinSide order) → queues (same order) → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -8,7 +8,7 @@ import { buildDefIndex } from './defs';
 import { createGrid, occupy } from './grid';
 import { makeRng } from './rng';
 import { SpatialHash } from './spatial';
-import { applyCommand, placeStructure, updateEconomy } from './economy';
+import { applyCommand, placeStructure, updateEconomy, updateQueue } from './economy';
 import { updateConstruction } from './construction';
 import { updateUpkeep } from './upkeep';
 import { updateWaves, wavesExhausted } from './waves';
@@ -83,13 +83,14 @@ export class Simulation {
 
   /**
    * Replaces the current state with a deep copy of `state` (e.g. JSON from a save).
-   * The grid occupancy is rebuilt from structure entities; pending commands are dropped.
+   * The grid occupancy is rebuilt from structure entities. Pending commands (enqueued, not yet stepped) are
+   * kept (12c.3): they apply on the next step of the loaded state, as if enqueued after the load. They are not
+   * part of GameState — a save taken between enqueue and step must persist pendingCommands() itself.
    */
   loadState(state: GameState): void {
     const st = structuredClone(state) as SavedState;
     st.danger ??= { player: [], enemy: [] };
     this.state = st;
-    this.queue = [];
     this.grid.occupancy.fill(0);
     for (const e of Object.values(st.entities)) {
       if (e.tile) occupy(this.grid, e.id, e.tile.x, e.tile.y, e.tile.w, e.tile.h);
@@ -113,6 +114,11 @@ export class Simulation {
 
   enqueue(cmd: Command): void {
     this.queue.push(cmd);
+  }
+
+  /** Commands enqueued but not yet applied (a copy), e.g. to persist them with a mid-tick save. */
+  pendingCommands(): Command[] {
+    return structuredClone(this.queue);
   }
 
   private context(events: GameEvent[]): SimContext {
@@ -144,6 +150,9 @@ export class Simulation {
     const first = coinSide(this.state);
     for (const c of cmds) if (c.side === first) applyCommand(ctx, c);
     for (const c of cmds) if (c.side !== first) applyCommand(ctx, c);
+    // Phase 12: each side's queue (commands waiting for money), same order.
+    updateQueue(ctx, first);
+    updateQueue(ctx, first === 'player' ? 'enemy' : 'player');
 
     updateEconomy(ctx);
     updateConstruction(ctx);

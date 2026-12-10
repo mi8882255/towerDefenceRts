@@ -115,6 +115,7 @@ describe('construction: materials', () => {
     const run = (trucks: number) => {
       const sim = new Simulation(quietWorld((w) => {
         withMaterials(w);
+        w.rules!.offRoad = false; // 12f: legacy road trucks (long trips make the parallel speed-up measurable)
         w.towers[0].materials = 300;
         w.towers[0].buildTime = 2;
         w.buildings.find((b) => b.id === 'fac')!.truckCount = trucks;

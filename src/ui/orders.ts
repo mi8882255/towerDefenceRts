@@ -132,7 +132,8 @@ export interface UnitOrderStatus {
 }
 
 export function unitOrderStatus(ctx: SimContext, e: Entity): UnitOrderStatus {
-  const o = e.order;
+  // Phase 12 move / hold orders are not shown here yet (12e).
+  const o = e.order?.type === 'entrench' || e.order?.type === 'ambush' ? e.order : undefined;
   let order: UnitOrderStatus['order'] = null;
   if (o) {
     const phase: OrderPhase = o.dug ? 'dug' : e.state === 'idle' ? 'digging' : 'moving';

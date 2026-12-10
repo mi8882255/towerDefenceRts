@@ -42,6 +42,13 @@ const STATIC: Record<string, Tr> = {
   'no units to order': { en: 'no units to give the order to', ru: 'некому отдать приказ', uk: 'немає кому віддати наказ' },
   'invalid speed': { en: 'invalid speed', ru: 'недопустимая скорость', uk: 'неприпустима швидкість' },
   'cannot entrench': { en: 'none of these units can entrench', ru: 'эти юниты не умеют окапываться', uk: 'ці юніти не вміють окопуватися' },
+  'units are retreating': { en: 'these units are retreating', ru: 'эти юниты отступают', uk: 'ці юніти відступають' },
+  'cannot resupply': { en: 'no base to resupply at', ru: 'нет базы для пополнения', uk: 'немає бази для поповнення' },
+  // economy.ts — phase 12 queue
+  'cannot queue this command': { en: 'this command cannot be queued', ru: 'эту команду нельзя поставить в очередь', uk: 'цю команду не можна поставити в чергу' },
+  'not your command': { en: 'not your command', ru: 'это не ваша команда', uk: 'це не ваша команда' },
+  'queue is full': { en: 'the queue is full', ru: 'очередь заполнена', uk: 'черга заповнена' },
+  'invalid queue index': { en: 'no such queue entry', ru: 'нет такой позиции в очереди', uk: 'немає такої позиції в черзі' },
   'unknown order': { en: 'unknown order', ru: 'неизвестный приказ', uk: 'невідомий наказ' },
   'guards are disabled': { en: 'guarding is disabled', ru: 'охрана отключена', uk: 'охорону вимкнено' },
   'invalid guard target': { en: 'only your own structure can be guarded', ru: 'охранять можно только свою постройку', uk: 'охороняти можна лише власну споруду' },

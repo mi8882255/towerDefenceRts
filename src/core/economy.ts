@@ -9,9 +9,13 @@ import { canPlace, occupy, release } from './grid';
 import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
-import { applyOrderCommand, assignGuard, guardRequestError } from './orders';
+import { applyOrderCommand, assignGuard, guardRequestError, holdHere } from './orders';
 
 const EPS = 1e-9;
+/** Phase 12: most commands a side may have waiting in its queue. */
+export const QUEUE_MAX = 10;
+/** Phase 12: commands that may be queued (they wait for money). */
+const QUEUEABLE: ReadonlySet<string> = new Set(['build', 'research', 'spawnUnit', 'upgradeEntity']);
 
 function allocId(ctx: SimContext): EntityId {
   return ctx.state.nextId++;
@@ -279,9 +283,28 @@ function check(ctx: SimContext, cmd: Command): string | null {
         u.state = 'holding';
       }
       if (cmd.guardId !== undefined) assignGuard(u, cmd.guardId); // phase 9b: guard request (orders.ts)
+      // Phase 12: hold where it appears (a guard request wins).
+      else if (cmd.hold === true && def.behavior !== 'supply' && def.behavior !== 'engineer') holdHere(u);
       return null;
     }
     case 'orderUnits': return applyOrderCommand(ctx, cmd);
+    case 'queue': {
+      const inner = cmd.cmd;
+      if (!inner || typeof inner !== 'object' || !QUEUEABLE.has(inner.type)) return 'cannot queue this command';
+      if (inner.side !== cmd.side) return 'not your command';
+      const role = ctx.world.rules.roles?.[cmd.side];
+      if (role && !roleAllows(inner, role)) return 'role';
+      if ((side.queue?.length ?? 0) >= QUEUE_MAX) return 'queue is full';
+      (side.queue ??= []).push(structuredClone(inner));
+      return null;
+    }
+    case 'unqueue': {
+      const q = side.queue ?? [];
+      if (!Number.isInteger(cmd.index) || cmd.index < 0 || cmd.index >= q.length) return 'invalid queue index';
+      q.splice(cmd.index, 1);
+      if (!q.length) delete side.queue;
+      return null;
+    }
     case 'setRally': {
       if (!ctx.world.rules.squads.enabled) return 'squads are disabled';
       const p = cmd.point;
@@ -312,6 +335,27 @@ function check(ctx: SimContext, cmd: Command): string | null {
 }
 
 // ---------------------------------------------------------------- per tick
+
+/**
+ * Phase 12 queue of one side (sim.step, right after the tick's commands, sides in coinSide order):
+ * the first command runs once the side can afford it ('not enough money' → it waits, the queue stays);
+ * any other rejection drops it ('commandRejected') and the next one is tried. At most one runs per tick.
+ */
+export function updateQueue(ctx: SimContext, s: Side): void {
+  const side = ctx.state.sides[s];
+  const q = side.queue;
+  if (!q?.length) { delete side.queue; return; }
+  const role = ctx.world.rules.roles?.[s];
+  while (q.length) {
+    const c = q[0];
+    const reason = role && !roleAllows(c, role) ? 'role' : check(ctx, c);
+    if (reason === 'not enough money') break;
+    q.shift();
+    if (!reason) break;
+    ctx.events.push({ type: 'commandRejected', command: c, reason });
+  }
+  if (!q.length) delete side.queue;
+}
 
 export function updateEconomy(ctx: SimContext): void {
   const st = ctx.state;

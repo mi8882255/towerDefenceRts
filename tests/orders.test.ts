@@ -104,10 +104,10 @@ describe('entrench order', () => {
     expect(t.x).toBeCloseTo(7.5, 6);
     expect(t.y).toBeCloseTo(8.5, 6);
     sim.run(2.8);
-    expect(t.order!.dug).toBe(false);
+    expect(t.order).toMatchObject({ dug: false });
     expect(t.state).toBe('idle');
     sim.run(0.4);
-    expect(t.order!.dug).toBe(true);
+    expect(t.order).toMatchObject({ dug: true });
     expect(t.state).toBe('entrenched');
     sim.run(10); // entrenchReleaseTime 6: no target, but the order keeps it dug in
     expect(t.state).toBe('entrenched');
@@ -172,7 +172,7 @@ describe('camouflage and ambush', () => {
     tower.hp = 1e6;
     const u = spawnUnit(ctx, 'player', 'inf', { x: 6.5, y: 8.5 });
     order(sim, [u.id], { type: 'ambush', x: 6.5, y: 8.5, trigger: { unitIds: ['tank'] } });
-    expect(u.order!.dug).toBe(true);
+    expect(u.order).toMatchObject({ dug: true });
     expect(effectiveStealth(ctx, u)).toBeCloseTo(0.85, 9);
     const ev = sim.run(3);
     expect(ofType(ev, 'shot')).toEqual([]);

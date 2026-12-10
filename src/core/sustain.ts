@@ -24,16 +24,21 @@
  *             ≥ maxWait: has ammo → back to battle (the retreat reason stays in retreatReason and
  *             suppresses that trigger until its condition clears — no bouncing), dry → leave the map.
  * A base that is gone is replaced by the next nearest one (or none → leave the map).
+ * Phase 12: resupply order (beginResupply, retreatReason 'order', also with rules.retreat off): same
+ * trip, but refills to 100 % (hp too if baseRepairRate > 0), never leaves the map (no base / give-up →
+ * back to its order). 12c.1: a retreating unit that hasn't moved for maxWait s with no truck coming
+ * gets a hold order where it stands; a ground unit with an empty tank doesn't block the waves-cleared win.
  *
  * All state lives on the entity (fuel, retreatReason, rearmAtId, rearmIdle, path...), so saves are exact.
  */
 import type { UnitDef } from './schema';
 import type { Entity, SimContext, Vec2 } from './types';
 import { distTo, weaponHasAmmo } from './combat';
-import { computePath, moveAlongPath } from './movement';
+import { computePath, moveAlongPath, takePathRequest } from './movement';
 import { removeEntity } from './economy';
 import { entityStat, fuelRuleOn, hasInfiniteAmmo } from './stats';
 import { SUPPLY_RADIUS, isStore, needLists } from './logistics';
+import { endResupply, holdHere } from './orders';
 
 /** Air units turn home when the fuel left is at most this × the fuel needed to get there. */
 export const AIR_HOME_FUEL_MARGIN = 1.25;
@@ -142,7 +147,9 @@ function triggered(ctx: SimContext, e: Entity, def: UnitDef, r: Reason): boolean
 
 /** First active trigger, skipping the one suppressed by a give-up (retreatReason while fighting). */
 function retreatTrigger(ctx: SimContext, e: Entity, def: UnitDef): Reason | null {
-  if (e.retreatReason && !triggered(ctx, e, def, e.retreatReason)) delete e.retreatReason;
+  if (e.retreatReason && (e.retreatReason === 'order' || !triggered(ctx, e, def, e.retreatReason))) delete e.retreatReason;
+  // 12c.1: a ground unit holding with an empty tank can't go anywhere — it waits for a truck.
+  if (e.order?.type === 'hold' && emptyTank(e)) return null;
   for (const r of REASONS) {
     if (!triggered(ctx, e, def, r)) continue;
     if (r !== e.retreatReason) return r;
@@ -160,8 +167,10 @@ function startRetreat(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason):
   e.rearmAtId = chooseBase(ctx, e, def)?.id ?? null;
   delete e.rearmIdle;
   delete e.entrenchIdle;
-  // Phase 9: retreating drops a standing order (entrench / ambush); the speed limit stays.
-  delete e.order;
+  // Phase 9: retreating drops a dig-in order (entrench / ambush); the speed limit stays.
+  // Phase 12: move / hold orders are kept and resumed after rearming.
+  if (e.order?.type === 'move') e.order.arrived = false;
+  else if (e.order?.type !== 'hold') delete e.order;
   delete e.revealed;
   clearNav(e);
 }
@@ -178,9 +187,11 @@ export function updateSustain(ctx: SimContext): void {
       crash(ctx, e);
       continue;
     }
-    if (!retreat) continue;
-    if (e.state === 'retreating') { updateRetreating(ctx, e, def); continue; }
+    const ordered = e.retreatReason === 'order';
+    if (!retreat && !ordered) continue;
+    if (e.state === 'retreating') { retreatStep(ctx, e, def); continue; }
     if (e.state === 'rearming') { updateRearming(ctx, e, def); continue; }
+    if (!retreat) continue;
     const r = retreatTrigger(ctx, e, def);
     if (r) {
       startRetreat(ctx, e, def, r);
@@ -202,6 +213,52 @@ function depart(ctx: SimContext, e: Entity): void {
   removeEntity(ctx, e.id);
 }
 
+/**
+ * Phase 12 resupply order: e heads for its nearest base (retreatReason 'order', no 'retreat' event),
+ * refills to full there and comes back (orders.ts keeps / prepares its order). False if no base.
+ */
+export function beginResupply(ctx: SimContext, e: Entity): boolean {
+  const def = ctx.defs.units.get(e.defId);
+  if (!def || !isCombatUnit(def)) return false;
+  const base = chooseBase(ctx, e, def);
+  if (!base) return false;
+  e.state = 'retreating';
+  e.retreatReason = 'order';
+  e.rearmAtId = base.id;
+  delete e.rearmIdle;
+  clearNav(e);
+  return true;
+}
+
+/** Ground unit with fuel tracked and an empty tank (can't move). */
+function emptyTank(e: Entity): boolean {
+  return e.layer !== 'air' && e.fuel !== undefined && e.fuel <= EPS;
+}
+
+/**
+ * One tick of a retreating unit plus 12c.1: a unit that hasn't moved, with no own truck coming,
+ * for rules.retreat.maxWait s (rearmIdle) is stranded (dry tank, unreachable base): it holds where
+ * it stands (the retreat reason stays and suppresses that trigger), an ordered resupply is called off.
+ */
+function retreatStep(ctx: SimContext, e: Entity, def: UnitDef): void {
+  const x = e.x, y = e.y;
+  updateRetreating(ctx, e, def);
+  if (e.state !== 'retreating' || ctx.state.entities[e.id] !== e) return;
+  if (Math.hypot(e.x - x, e.y - y) > EPS || truckComing(ctx, e)) { e.rearmIdle = 0; return; }
+  e.rearmIdle = (e.rearmIdle ?? 0) + ctx.dt;
+  if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
+  if (e.retreatReason === 'order') {
+    endResupply(e);
+    if (!e.order && e.guardOf === undefined) holdHere(e);
+    return;
+  }
+  const reason = e.retreatReason;
+  delete e.rearmAtId;
+  delete e.rearmIdle;
+  holdHere(e);
+  e.retreatReason = reason;
+}
+
 function updateRetreating(ctx: SimContext, e: Entity, def: UnitDef): void {
   const air = def.movement === 'air';
   let base: Entity | null = null;
@@ -209,10 +266,11 @@ function updateRetreating(ctx: SimContext, e: Entity, def: UnitDef): void {
     const b = ctx.state.entities[e.rearmAtId];
     if (usableBase(e, b)) base = b;
     else {
-      // Base lost: the next nearest one, or leave the map.
+      // Base lost: the next nearest one, or leave the map (an ordered resupply is called off instead).
       base = chooseBase(ctx, e, def);
       e.rearmAtId = base?.id ?? null;
       clearNav(e);
+      if (!base && e.retreatReason === 'order') { endResupply(e); return; }
     }
   }
   const target: Vec2 | null = base ? { x: base.x, y: base.y } : nearestSpawn(ctx, e);
@@ -222,7 +280,9 @@ function updateRetreating(ctx: SimContext, e: Entity, def: UnitDef): void {
   const st = ctx.state;
   const needPath = e.pathVersion === undefined || (!air && e.pathVersion !== ctx.grid.version) ||
     (!e.path && st.time >= (e.repathAt ?? 0));
-  if (needPath) {
+  if (needPath && !air && !takePathRequest(ctx)) {
+    if (!e.path) return; // over this tick's path budget (12a): keep the old path or wait a tick
+  } else if (needPath) {
     e.path = computePath(ctx, e, target) ?? undefined;
     e.pathIndex = 0;
     e.pathVersion = ctx.grid.version;
@@ -248,6 +308,13 @@ function arrive(ctx: SimContext, e: Entity, base: Entity | null): void {
 }
 
 function resumeReady(ctx: SimContext, e: Entity, def: UnitDef): boolean {
+  if (e.retreatReason === 'order') {
+    // Ordered resupply: ammo and fuel to full, hp too if the base heals.
+    const cap = ammoCap(ctx, e, def);
+    if (cap > 0 && total(e.ammo) < cap - 1e-6) return false;
+    if (e.fuel !== undefined && def.fuel > 0 && e.fuel < def.fuel - 1e-6) return false;
+    return !(ctx.world.rules.retreat.baseRepairRate > 0 && e.hp < entityStat(ctx, e, 'hp') - 1e-6);
+  }
   const f = ctx.world.rules.retreat.resumeFraction;
   const cap = ammoCap(ctx, e, def);
   if (cap > 0 && total(e.ammo) < f * cap - EPS) return false;
@@ -298,6 +365,7 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   // Give up waiting.
   delete e.rearmIdle;
   clearNav(e);
+  if (e.retreatReason === 'order') { endResupply(e); return; } // back to its order with what it got
   if (hasAmmo(ctx, e, def)) {
     e.state = 'moving';
     delete e.rearmAtId; // retreatReason stays: suppresses that trigger until it clears
@@ -371,7 +439,7 @@ function move(from: Record<string, number>, to: Record<string, number>, type: st
   to[type] = (to[type] ?? 0) + n;
 }
 
-/** Units that don't hold back a waves-cleared win: retreating or rearming. */
+/** Units that don't hold back a waves-cleared win: retreating or rearming, or stuck with an empty tank (12c.1). */
 export function outOfBattle(e: Entity): boolean {
-  return e.state === 'retreating' || e.state === 'rearming';
+  return e.state === 'retreating' || e.state === 'rearming' || emptyTank(e);
 }

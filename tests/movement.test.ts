@@ -17,8 +17,8 @@ function movers(w: WorldInput): void {
 }
 
 describe('movement', () => {
-  it('road unit follows the road to the enemy HQ', () => {
-    const sim = new Simulation(quietWorld(movers));
+  it('legacy (offRoad false): road unit follows the road to the enemy HQ', () => {
+    const sim = new Simulation(quietWorld((w) => { movers(w); w.rules!.offRoad = false; }));
     const u = spawnUnit(ctxOf(sim), 'enemy', 'truckish', { x: 15.5, y: 5.5 });
     for (let i = 0; i < 20 * 15; i++) {
       sim.step();

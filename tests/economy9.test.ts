@@ -41,15 +41,27 @@ const ofType = <T extends GameEvent['type']>(ev: GameEvent[], t: T) =>
   ev.filter((e): e is Extract<GameEvent, { type: T }> => e.type === t);
 const byDef = (sim: Simulation, defId: string) => Object.values(sim.state.entities).filter((e) => e.defId === defId);
 
+/** Phase 12: full player towers that use bullets and shells (the base share goes only to used types; fuel is off). */
+const users = (w: WorldInput) => {
+  w.map.structures!.push({ defId: 'mg', side: 'player', x: 6, y: 1 }, { defId: 'gun', side: 'player', x: 6, y: 2 });
+};
+
 describe('automatic production', () => {
-  it('factories start automatic and split evenly without demand', () => {
-    const sim = new Simulation(world());
+  it('factories start automatic and split evenly without demand (used types only)', () => {
+    const sim = new Simulation(world(users));
     const f = placeStructure(ctxOf(sim), 'player', 'factory', 2, 6, true);
     expect(f.producing).toBeNull();
     sim.run(3); // 30 rounds
-    expect(f.ammo).toEqual({ bullet: 10, shell: 10, fuel: 10 });
-    sim.run(10); // storage 90 full: stops
-    expect(f.ammo).toEqual({ bullet: 30, shell: 30, fuel: 30 });
+    expect(f.ammo).toEqual({ bullet: 15, shell: 15 });
+    sim.run(10); // storage 90 full: stops; nobody uses fuel → none made
+    expect(f.ammo).toEqual({ bullet: 45, shell: 45 });
+  });
+
+  it('phase 12: nothing is made when the side uses none of the types and nobody asks', () => {
+    const sim = new Simulation(world());
+    const f = placeStructure(ctxOf(sim), 'player', 'factory', 2, 6, true);
+    sim.run(3);
+    expect(f.ammo).toEqual({});
   });
 
   it('follows the demand of the side consumers', () => {
@@ -68,7 +80,7 @@ describe('automatic production', () => {
   });
 
   it('pin / unpin with setProduction; unknown types are rejected', () => {
-    const sim = new Simulation(world());
+    const sim = new Simulation(world(users));
     const f = placeStructure(ctxOf(sim), 'player', 'factory', 2, 6, true);
     sim.enqueue({ type: 'setProduction', side: 'player', entityId: f.id, ammoTypeId: 'fuel' });
     sim.run(2);
@@ -87,6 +99,7 @@ describe('automatic production', () => {
     const sim = new Simulation(world((w) => {
       for (const a of w.ammoTypes) a.cost = 1;
       w.rules!.startMoney = { player: 7, enemy: 0 };
+      users(w);
     }));
     const f = placeStructure(ctxOf(sim), 'player', 'factory', 2, 6, true);
     sim.run(3);

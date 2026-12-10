@@ -30,11 +30,15 @@
  * range of a visible enemy tower / entrenched unit (danger.ts) is refused: the truck tries the next
  * consumer or waits at home and retries every DISPATCH_INTERVAL. A delivering / loading truck whose
  * remaining route becomes dangerous turns back home.
+ * Phase 12: a consumer whose route was refused / abandoned for danger gets entity.supplyBlocked (UI);
+ * cleared when a truck is sent or it no longer needs one. Units in reserve (hold, arrived move, guard,
+ * ordered resupply) are served below full, not only at the threshold. Auto production gives the base
+ * share only to the types the side uses (usedTypes) and makes nothing nobody uses or requests.
  *
  * All bookkeeping lives on entities (deliverToId, goalId, repathAt, path, pathVersion): no
  * module-level state, so saves are exact.
  */
-import type { Movement, Side } from './schema';
+import type { Side } from './schema';
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
 import { findPath, nearestRoadTile } from './pathfinding';
 import { distTo } from './combat';
@@ -42,7 +46,8 @@ import { moveAlongPath } from './movement';
 import { spawnUnit } from './economy';
 import { entityStat, entityWeapons, fuelRuleOn, hasInfiniteAmmo, weaponAmmoTypes } from './stats';
 import { isEngineer, materialsNeed, materialsType } from './construction';
-import { type DangerView, dangerView, pruneDanger, routeDangerous, routeLength } from './danger';
+import { type DangerView, dangerView, pruneDanger, routeDangerous } from './danger';
+import { type PathMode, minTerrainCost, pathMode, routeCost } from './terrain';
 
 /** A truck can hand over ammo only within this distance of the target (tiles, edge distance). */
 export const SUPPLY_RADIUS = 3;
@@ -103,8 +108,10 @@ function isSupply(ctx: SimContext, e: Entity): boolean {
   return e.kind === 'unit' && ctx.defs.units.get(e.defId)?.behavior === 'supply';
 }
 
-function movementOf(ctx: SimContext, e: Entity): Movement {
-  return ctx.defs.units.get(e.defId)?.movement ?? 'road';
+/** Path mode of a truck (12a: its mobility, trucks leave roads; rules.offRoad = false: legacy 'road' / 'ground'). */
+function movementOf(ctx: SimContext, e: Entity): PathMode {
+  const def = ctx.defs.units.get(e.defId);
+  return def ? pathMode(ctx.world.rules, def) : 'road';
 }
 
 function alive(ctx: SimContext, id: EntityId | null | undefined): Entity | null {
@@ -189,10 +196,11 @@ function compatible(source: Record<string, number>, lists: string[][]): number {
 }
 
 /**
- * Where a truck of this movement type parks to serve `target`, or null if it can't get
- * within SUPPLY_RADIUS. Road: nearest road tile to the target. Air: the target centre.
+ * Where a truck of this path mode parks to serve `target`, or null if it can't get within SUPPLY_RADIUS.
+ * Legacy road (rules.offRoad = false): nearest road tile to the target. Land (12a) / air: the target centre
+ * (the truck stops as soon as it is within SUPPLY_RADIUS).
  */
-function servicePoint(ctx: SimContext, movement: Movement, target: Entity): Vec2 | null {
+function servicePoint(ctx: SimContext, movement: PathMode, target: Entity): Vec2 | null {
   if (movement === 'air') return { x: target.x, y: target.y };
   const p = movement === 'road'
     ? nearestRoadTile(ctx.grid, ctx.defs, { x: target.x, y: target.y })
@@ -287,7 +295,18 @@ function holdsAmmo(ctx: SimContext, e: Entity): boolean {
  */
 function wantsAmmo(ctx: SimContext, e: Entity): boolean {
   if (e.buildRemaining > 0 || !holdsAmmo(ctx, e)) return false;
+  if (topsUp(e)) return total(e.ammo) < capacityOf(ctx, e) - EPS;
   return total(e.ammo) <= ctx.world.rules.resupplyThreshold * capacityOf(ctx, e) + EPS;
+}
+
+/**
+ * Phase 12: units standing in reserve — hold order, move order that arrived, guard duty, ordered
+ * resupply — are served whenever below full (ammo and fuel), not only at the resupply threshold.
+ */
+function topsUp(e: Entity): boolean {
+  if (e.kind !== 'unit') return false;
+  const o = e.order;
+  return o?.type === 'hold' || (o?.type === 'move' && o.arrived) || e.guardOf !== undefined || e.retreatReason === 'order';
 }
 
 /**
@@ -312,7 +331,7 @@ function needs(ctx: SimContext, e: Entity, dispatch: boolean): Need[] {
   const fcap = fuelCapacity(ctx, e);
   if (ft && fcap > 0 && e.hp > 0 && !departing(e)) {
     const room = Math.floor(fcap - e.fuel! + EPS);
-    const want = dispatch ? e.fuel! <= ctx.world.rules.resupplyThreshold * fcap + EPS : true;
+    const want = dispatch ? topsUp(e) || e.fuel! <= ctx.world.rules.resupplyThreshold * fcap + EPS : true;
     if (room > 0 && want) {
       const n: Need = { lists: [[ft]], room, into: 'fuel', tier: 0 };
       if (e.fuel! / fcap < ammoFrac && out.length && out[out.length - 1].into === 'ammo') out.splice(out.length - 1, 0, n);
@@ -399,9 +418,17 @@ export function updateLogistics(ctx: SimContext): void {
     if (!d) { d = sideDemand(ctx, side); demand.set(side, d); }
     return d;
   };
+  // Phase 12: supplyBlocked is cleared once the entity no longer needs a truck (set where danger refuses a route).
+  for (const e of ents) if (e.supplyBlocked && (e.hp <= 0 || !isConsumer(ctx, e))) delete e.supplyBlocked;
+  const used = new Map<Side, Set<string>>();
+  const usedOf = (side: Side): Set<string> => {
+    let u = used.get(side);
+    if (!u) { u = usedTypes(ctx, side); used.set(side, u); }
+    return u;
+  };
   for (const f of ents) {
     if (f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
-    produce(ctx, f, demandOf);
+    produce(ctx, f, demandOf, usedOf);
     maintainTrucks(ctx, f);
   }
   const claimed = new Set<EntityId>();
@@ -424,13 +451,32 @@ function sideDemand(ctx: SimContext, side: Side): Need[] {
 }
 
 /**
- * Auto production targets for factory f (phase 9a), per type of `produces`: the side's open requests
- * this factory can serve plus a base share storage / number of types. A need's room is split evenly
- * between its type lists; each list's share goes to the first type of the list this factory makes.
+ * Phase 12: ammo types the side actually uses — the weapons' types of its own entities that hold
+ * ammo, the fuel type (rules.fuel) and the materials type (construction materials).
  */
-function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[]): number[] {
-  const base = capacityOf(ctx, f) / types.length;
-  const target = types.map(() => base);
+function usedTypes(ctx: SimContext, side: Side): Set<string> {
+  const out = new Set<string>();
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== side || !holdsAmmo(ctx, e)) continue;
+    for (const w of entityWeapons(ctx, e)) for (const t of weaponAmmoTypes(ctx, e, w)) out.add(t);
+  }
+  const ft = fuelType(ctx);
+  if (ft) out.add(ft);
+  const mat = materialsType(ctx);
+  if (mat) out.add(mat);
+  return out;
+}
+
+/**
+ * Auto production targets for factory f (phase 9a), per type of `produces`: the side's open requests
+ * this factory can serve plus a base share storage / number of used types (phase 12: only types the
+ * side uses, see usedTypes, get a base share). A need's room is split evenly between its type lists;
+ * each list's share goes to the first type of the list this factory makes.
+ */
+function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[], used: Set<string>): number[] {
+  const n = types.filter((t) => used.has(t)).length;
+  const base = n ? capacityOf(ctx, f) / n : 0;
+  const target = types.map((t) => (used.has(t) ? base : 0));
   for (const n of demand) {
     const share = n.room / n.lists.length;
     for (const list of n.lists) {
@@ -446,7 +492,7 @@ function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[]
  * undefined): each whole round goes to the `produces` type with the largest deficit
  * target − stock (ties: `produces` order). A full storage or an empty purse stops it.
  */
-function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[]): void {
+function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[], usedOf: (side: Side) => Set<string>): void {
   const b = ctx.defs.buildings.get(f.defId)!;
   // rules.infiniteAmmo (phase 10b): nobody needs ammo / fuel — a factory makes only construction materials.
   const mat = ctx.world.rules.infiniteAmmo ? materialsType(ctx) : undefined;
@@ -465,12 +511,15 @@ function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[]): 
   while (n < whole && space > 0) {
     let k = 0;
     if (types.length > 1) {
-      target ??= autoTargets(ctx, f, types, demandOf(f.side));
+      target ??= autoTargets(ctx, f, types, demandOf(f.side), usedOf(f.side));
       let best = -Infinity;
+      k = -1;
       types.forEach((t, i) => {
+        if (target![i] <= EPS) return; // unused and not requested: not made
         const d = target![i] - (f.ammo[t] ?? 0);
         if (d > best + EPS) { best = d; k = i; }
       });
+      if (k < 0) break;
     }
     const cost = ctx.defs.ammoTypes.get(types[k])!.cost;
     if (cost > 0 && side.money + EPS < cost) break;
@@ -538,7 +587,24 @@ function pathDangerous(truck: Entity, dv: DangerViews): boolean {
   return !!truck.path && routeDangerous(dv(truck.side), truck.layer, truck, truck.path, truck.pathIndex ?? 0);
 }
 
+/**
+ * 12c.2: an orphan truck (its factory sold / destroyed) adopts the nearest own completed factory (straight line,
+ * ties: lower id) as its new home; with none it keeps the old orphan behaviour. Not added to the factory's
+ * `trucks` (the factory keeps its own fleet size and rebuilds as before).
+ */
+function adoptHome(ctx: SimContext, truck: Entity): void {
+  if (alive(ctx, truck.homeId)) return;
+  let best: Entity | null = null, bd = Infinity;
+  for (const f of Object.values(ctx.state.entities)) {
+    if (f.side !== truck.side || f.hp <= 0 || f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
+    const d = Math.hypot(f.x - truck.x, f.y - truck.y);
+    if (d < bd - EPS) { best = f; bd = d; }
+  }
+  if (best) truck.homeId = best.id;
+}
+
 function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): void {
+  adoptHome(ctx, truck);
   const speed = entityStat(ctx, truck, 'speed');
   switch (truck.state) {
     case 'loading': {
@@ -558,6 +624,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (need) transfer(src.ammo, truck.ammo, allocate(src.ammo, need.lists, room));
       const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
       if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) {
+        if (route) target.supplyBlocked = true;
         release(ctx, truck, claimed); startReturn(ctx, truck); return;
       }
       truck.state = 'delivering';
@@ -594,6 +661,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       }
       if (pathDangerous(truck, dv)) {
         // Danger ahead (a truck was hit there, or a threat came into view): turn back.
+        if (!depotRun) target.supplyBlocked = true;
         release(ctx, truck, claimed);
         startReturn(ctx, truck);
         return;
@@ -738,11 +806,13 @@ function inServiceRange(ctx: SimContext, truck: Entity, c: Entity): boolean {
   for (const e of Object.values(ctx.state.entities)) {
     if (e.side === truck.side && e.buildRemaining <= 0 && e.hp > 0 && buildingKind(ctx, e) === 'depot') srcs.push(e);
   }
+  // 12a: the limit is in path cost (time at road speed: length × terrain cost; legacy modes: length).
+  const minCost = Math.min(1, minTerrainCost(ctx.defs, mv));
   for (const s of srcs) {
-    // Path length is at least the straight distance (minus the hop from the source onto the road).
-    if (distTo(p.x, p.y, s) - SUPPLY_RADIUS > max) continue;
+    // Path cost is at least the straight distance × the cheapest terrain (minus the hop from the source onto the road).
+    if ((distTo(p.x, p.y, s) - SUPPLY_RADIUS) * minCost > max) continue;
     const path = findPath(ctx.grid, ctx.defs, mv, { x: s.x, y: s.y }, p);
-    if (path && path.length && routeLength(path[0], path) <= max + EPS) return true;
+    if (path && path.length && routeCost(ctx.grid, ctx.defs, mv, path[0], path) <= max + EPS) return true;
   }
   return false;
 }
@@ -802,9 +872,10 @@ function tryNeed(
   const route = routeTo(ctx, truck, c);
   if (!route || !inServiceRange(ctx, truck, c)) return 'unreachable';
   const view = dv(truck.side);
-  if (routeDangerous(view, truck.layer, truck, route)) return 'unreachable';
+  if (routeDangerous(view, truck.layer, truck, route)) { c.supplyBlocked = true; return 'unreachable'; }
 
   truck.deliverToId = c.id;
+  delete c.supplyBlocked;
   if (need.into !== 'materials') claimed.add(c.id);
   const atSrc = src !== null && (src.id === truck.homeId || near(truck, src));
   if (src && atSrc) {

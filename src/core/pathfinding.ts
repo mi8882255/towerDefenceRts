@@ -1,41 +1,56 @@
 /**
- * Pathfinding over the tile grid.
- *   road   — A* over free road tiles only; start/goal snap to the nearest free road tile.
- *   ground — A* weighted by groundCost, 8-connected, no corner cutting.
+ * Pathfinding over the tile grid (ARCHITECTURE.md 12a / 12f). Modes (terrain.ts PathMode):
+ *   foot / wheeled / tracked — time-weighted A* (terrain moveCost × step length), 8-connected, no corner cutting;
+ *   ground — legacy (rules.offRoad = false): the same A* weighted by groundCost;
+ *   road   — legacy: A* over free road tiles only; start/goal snap to the nearest free road tile;
  *   air    — straight line: [to].
+ * Structures are impassable, except the start tile, the footprint the mover starts in (leaving its launch
+ * building) and the goal footprint (e.g. the enemy HQ).
  * Paths are lists of tile centres (x+0.5, y+0.5) excluding the tile the mover stands on;
- * the last point is always the exact `to`.
+ * the last point is always the exact `to`. Results are cached per (mode, from tile, to tile, grid.version):
+ * a pure memo, the result never depends on it.
  */
-import type { Movement } from './schema';
 import type { DefIndex, Grid, Vec2 } from './types';
+import { type PathMode, terrainCost } from './terrain';
 
 const SQRT2 = Math.SQRT2;
-const CACHE_LIMIT = 2000;
+const CACHE_LIMIT = 4000;
+
+/** Counters for profiling (never read by the simulation). */
+export const pathStats = { searches: 0, expanded: 0 };
 
 // ---------------------------------------------------------------- binary heap
 
-/** Min-heap of tile indices keyed by f; ties broken by insertion order (deterministic). */
+/** Min-heap of tile indices keyed by f on typed arrays; ties broken by insertion order (deterministic). */
 class MinHeap {
-  private idx: number[] = [];
-  private f: number[] = [];
-  private seq: number[] = [];
+  private idx = new Int32Array(256);
+  private f = new Float64Array(256);
+  private seq = new Float64Array(256);
   private counter = 0;
+  size = 0;
 
-  get size(): number { return this.idx.length; }
+  reset(): void { this.size = 0; this.counter = 0; }
 
   private less(a: number, b: number): boolean {
-    return this.f[a] < this.f[b] || (this.f[a] === this.f[b] && this.seq[a] < this.seq[b]);
+    const fa = this.f[a], fb = this.f[b];
+    return fa < fb || (fa === fb && this.seq[a] < this.seq[b]);
   }
 
   private swap(a: number, b: number): void {
-    [this.idx[a], this.idx[b]] = [this.idx[b], this.idx[a]];
-    [this.f[a], this.f[b]] = [this.f[b], this.f[a]];
-    [this.seq[a], this.seq[b]] = [this.seq[b], this.seq[a]];
+    const i = this.idx[a]; this.idx[a] = this.idx[b]; this.idx[b] = i;
+    const f = this.f[a]; this.f[a] = this.f[b]; this.f[b] = f;
+    const s = this.seq[a]; this.seq[a] = this.seq[b]; this.seq[b] = s;
   }
 
   push(i: number, f: number): void {
-    this.idx.push(i); this.f.push(f); this.seq.push(this.counter++);
-    let c = this.idx.length - 1;
+    if (this.size === this.idx.length) {
+      const n = this.size * 2;
+      const idx = new Int32Array(n); idx.set(this.idx); this.idx = idx;
+      const ff = new Float64Array(n); ff.set(this.f); this.f = ff;
+      const sq = new Float64Array(n); sq.set(this.seq); this.seq = sq;
+    }
+    let c = this.size++;
+    this.idx[c] = i; this.f[c] = f; this.seq[c] = this.counter++;
     while (c > 0) {
       const p = (c - 1) >> 1;
       if (!this.less(c, p)) break;
@@ -45,18 +60,19 @@ class MinHeap {
 
   pop(): number {
     const top = this.idx[0];
-    const last = this.idx.length - 1;
-    this.swap(0, last);
-    this.idx.pop(); this.f.pop(); this.seq.pop();
-    let p = 0;
-    const n = this.idx.length;
-    for (;;) {
-      const l = 2 * p + 1, r = l + 1;
-      let m = p;
-      if (l < n && this.less(l, m)) m = l;
-      if (r < n && this.less(r, m)) m = r;
-      if (m === p) break;
-      this.swap(p, m); p = m;
+    const last = --this.size;
+    if (last > 0) {
+      this.idx[0] = this.idx[last]; this.f[0] = this.f[last]; this.seq[0] = this.seq[last];
+      let p = 0;
+      const n = this.size;
+      for (;;) {
+        const l = 2 * p + 1, r = l + 1;
+        let m = p;
+        if (l < n && this.less(l, m)) m = l;
+        if (r < n && this.less(r, m)) m = r;
+        if (m === p) break;
+        this.swap(p, m); p = m;
+      }
     }
     return top;
   }
@@ -64,59 +80,110 @@ class MinHeap {
 
 // ---------------------------------------------------------------- A*
 
-/** Cost of entering tile i, or null if impassable. */
-type CostFn = (i: number) => number | null;
-
 const DIRS: readonly [number, number][] = [
   [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
 ];
 
-/**
- * A* from tile index `start` to `goal`. `minCost` must be a lower bound of any
- * entering cost (keeps the octile heuristic admissible). Returns tile indices
- * start..goal inclusive, or null.
- */
-function astar(grid: Grid, start: number, goal: number, cost: CostFn, minCost: number): number[] | null {
-  if (start === goal) return [start];
-  const { width, height } = grid;
-  const n = width * height;
-  const g = new Float64Array(n).fill(Infinity);
-  const parent = new Int32Array(n).fill(-1);
-  const closed = new Uint8Array(n);
-  const gx = goal % width, gy = (goal / width) | 0;
-  const h = (i: number) => {
-    const dx = Math.abs((i % width) - gx), dy = Math.abs(((i / width) | 0) - gy);
-    return minCost * (Math.max(dx, dy) + (SQRT2 - 1) * Math.min(dx, dy));
-  };
-  const heap = new MinHeap();
-  g[start] = 0;
-  heap.push(start, h(start));
+/** Per-mode terrain costs of a grid (terrain never changes during a game): -1 = impassable. */
+interface TerrainCosts { terrain: Uint8Array; costs: Float64Array; minCost: number }
+const terrainCaches = new WeakMap<Grid, Map<PathMode, TerrainCosts>>();
 
+function terrainCosts(grid: Grid, defs: DefIndex, mode: PathMode): TerrainCosts {
+  let m = terrainCaches.get(grid);
+  if (!m) { m = new Map(); terrainCaches.set(grid, m); }
+  let tc = m.get(mode);
+  if (tc && tc.terrain === grid.terrain && tc.costs.length === grid.terrain.length) return tc;
+  const byType = defs.terrainTypes.map((_, t) => terrainCost(defs, mode, t));
+  let minCost = Infinity;
+  for (const c of byType) if (c !== null && c < minCost) minCost = c;
+  if (!Number.isFinite(minCost)) minCost = 1;
+  const costs = new Float64Array(grid.terrain.length);
+  for (let i = 0; i < costs.length; i++) costs[i] = byType[grid.terrain[i]] ?? -1;
+  tc = { terrain: grid.terrain, costs, minCost };
+  m.set(mode, tc);
+  return tc;
+}
+
+/** Reusable search buffers (stamped, so they are never cleared): pure scratch space. */
+let bufN = 0;
+let gBuf = new Float64Array(0);
+let parentBuf = new Int32Array(0);
+let stampBuf = new Uint32Array(0);   // == stamp: g/parent valid this search
+let closedBuf = new Uint32Array(0);  // == stamp: closed this search
+let stamp = 0;
+const heap = new MinHeap();
+
+function buffers(n: number): void {
+  if (n > bufN) {
+    bufN = n;
+    gBuf = new Float64Array(n); parentBuf = new Int32Array(n);
+    stampBuf = new Uint32Array(n); closedBuf = new Uint32Array(n);
+    stamp = 0;
+  }
+  if (++stamp === 0xffffffff) { stampBuf.fill(0); closedBuf.fill(0); stamp = 1; }
+}
+
+/**
+ * A* from tile index `start` to `goal` over `tc` (terrain costs) and occupancy. Entering cost × step length
+ * (×√2 diagonally); a diagonal step needs both orthogonal neighbours enterable. The start tile, the goal tile,
+ * the goal footprint and the start footprint are enterable (impassable terrain there costs minCost).
+ * Returns tile indices start..goal inclusive, or null.
+ */
+function astar(grid: Grid, tc: TerrainCosts, start: number, goal: number, escapeStart: boolean): number[] | null {
+  if (start === goal) return [start];
+  pathStats.searches++;
+  const { width, height, occupancy: occ } = grid;
+  const { costs, minCost } = tc;
+  buffers(width * height);
+  const g = gBuf, parent = parentBuf, st = stampBuf, closed = closedBuf, s = stamp;
+  const goalOcc = occ[goal];
+  const startOcc = escapeStart ? occ[start] : 0;
+  const enter = (i: number): number => {
+    const o = occ[i];
+    if (o !== 0 || i === start || i === goal) {
+      if (o !== 0 && i !== start && i !== goal && o !== goalOcc && o !== startOcc) return -1;
+      const c = costs[i];
+      return c < 0 ? minCost : c;
+    }
+    return costs[i];
+  };
+  const gx = goal % width, gy = (goal / width) | 0;
+  const hMul = minCost, K = SQRT2 - 1; // same float ops as before (tie order = path shape)
+  heap.reset();
+  g[start] = 0; parent[start] = -1; st[start] = s;
+  {
+    const dx = Math.abs((start % width) - gx), dy = Math.abs(((start / width) | 0) - gy);
+    heap.push(start, hMul * (Math.max(dx, dy) + K * Math.min(dx, dy)));
+  }
+  let found = false;
   while (heap.size > 0) {
     const cur = heap.pop();
-    if (closed[cur]) continue; // stale heap entry (lazy decrease-key)
-    if (cur === goal) break;
-    closed[cur] = 1;
+    if (closed[cur] === s) continue; // stale heap entry (lazy decrease-key)
+    if (cur === goal) { found = true; break; }
+    closed[cur] = s;
+    pathStats.expanded++;
     const cx = cur % width, cy = (cur / width) | 0;
-    for (const [dx, dy] of DIRS) {
+    const gc = g[cur];
+    for (let d = 0; d < 8; d++) {
+      const dx = DIRS[d][0], dy = DIRS[d][1];
       const nx = cx + dx, ny = cy + dy;
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
       const ni = ny * width + nx;
-      if (closed[ni]) continue;
-      const c = cost(ni);
-      if (c === null) continue;
+      if (closed[ni] === s) continue;
+      const c = enter(ni);
+      if (c < 0) continue;
       const diag = dx !== 0 && dy !== 0;
       // No corner cutting: both orthogonal neighbours of a diagonal step must be passable.
-      if (diag && (cost(cy * width + nx) === null || cost(ny * width + cx) === null)) continue;
-      const ng = g[cur] + (diag ? c * SQRT2 : c);
-      if (ng < g[ni]) {
-        g[ni] = ng;
-        parent[ni] = cur;
-        heap.push(ni, ng + h(ni));
+      if (diag && (enter(cy * width + nx) < 0 || enter(ny * width + cx) < 0)) continue;
+      const ng = gc + (diag ? c * SQRT2 : c);
+      if (st[ni] !== s || ng < g[ni]) {
+        g[ni] = ng; parent[ni] = cur; st[ni] = s;
+        const hx = Math.abs(nx - gx), hy = Math.abs(ny - gy);
+        heap.push(ni, ng + hMul * (Math.max(hx, hy) + K * Math.min(hx, hy)));
       }
     }
   }
-  if (parent[goal] === -1) return null;
+  if (!found) return null;
   const out: number[] = [];
   for (let i = goal; i !== -1; i = parent[i]) out.push(i);
   return out.reverse();
@@ -195,12 +262,12 @@ function copyPath(p: Vec2[]): Vec2[] {
 
 // ---------------------------------------------------------------- findPath
 
-export function findPath(grid: Grid, defs: DefIndex, movement: Movement, from: Vec2, to: Vec2): Vec2[] | null {
-  if (movement === 'air') return [{ x: to.x, y: to.y }];
+export function findPath(grid: Grid, defs: DefIndex, mode: PathMode, from: Vec2, to: Vec2): Vec2[] | null {
+  if (mode === 'air') return [{ x: to.x, y: to.y }];
 
   const ft = clampTile(grid, from, to);
   const tt = clampTile(grid, to, from);
-  const key = `${movement}|${ft.x},${ft.y}|${tt.x},${tt.y}`;
+  const key = `${mode}|${ft.x},${ft.y}|${tt.x},${tt.y}`;
   const cache = cacheFor(grid);
   let centres: Vec2[] | null;
   if (cache.map.has(key)) {
@@ -209,7 +276,7 @@ export function findPath(grid: Grid, defs: DefIndex, movement: Movement, from: V
     cache.map.delete(key);
     cache.map.set(key, centres);
   } else {
-    centres = movement === 'road' ? roadTiles(grid, defs, ft, tt) : groundTiles(grid, defs, ft, tt);
+    centres = mode === 'road' ? roadTiles(grid, defs, ft, tt) : landTiles(grid, defs, mode, ft, tt);
     cache.map.set(key, centres);
     if (cache.map.size > CACHE_LIMIT) cache.map.delete(cache.map.keys().next().value!);
   }
@@ -217,7 +284,7 @@ export function findPath(grid: Grid, defs: DefIndex, movement: Movement, from: V
 
   const out = copyPath(centres);
   const last = out[out.length - 1];
-  if (movement === 'ground' && last && Math.floor(last.x) === tt.x && Math.floor(last.y) === tt.y) {
+  if (mode !== 'road' && last && Math.floor(last.x) === tt.x && Math.floor(last.y) === tt.y) {
     // Last centre is to's own tile: replace it with the exact target point.
     out[out.length - 1] = { x: to.x, y: to.y };
   } else if (!last || last.x !== to.x || last.y !== to.y) {
@@ -243,29 +310,14 @@ function roadTiles(grid: Grid, defs: DefIndex, ft: Vec2, tt: Vec2): Vec2[] | nul
   const w = grid.width;
   const si = Math.floor(s.y) * w + Math.floor(s.x);
   const gi = Math.floor(g.y) * w + Math.floor(g.x);
-  const tiles = astar(grid, si, gi, (i) => (isFreeRoad(grid, defs, i) ? 1 : null), 1);
+  const tiles = astar(grid, terrainCosts(grid, defs, 'road'), si, gi, false);
   return tiles && toCentres(grid, tiles, ft.y * w + ft.x);
 }
 
-function groundTiles(grid: Grid, defs: DefIndex, ft: Vec2, tt: Vec2): Vec2[] | null {
+function landTiles(grid: Grid, defs: DefIndex, mode: PathMode, ft: Vec2, tt: Vec2): Vec2[] | null {
   const w = grid.width;
   const si = ft.y * w + ft.x;
   const gi = tt.y * w + tt.x;
-  const goalOcc = grid.occupancy[gi];
-  let minCost = Infinity;
-  for (const t of defs.terrainTypes) if (t.groundCost !== null) minCost = Math.min(minCost, t.groundCost);
-  if (!Number.isFinite(minCost)) minCost = 1;
-
-  const cost: CostFn = (i) => {
-    const terrainCost = defs.terrainTypes[grid.terrain[i]].groundCost;
-    // The start tile and the goal (including the whole footprint of a structure on the
-    // goal tile, e.g. the enemy HQ) are always enterable.
-    if (i === si || i === gi || (goalOcc !== 0 && grid.occupancy[i] === goalOcc)) {
-      return terrainCost ?? minCost;
-    }
-    if (grid.occupancy[i] !== 0) return null;
-    return terrainCost;
-  };
-  const tiles = astar(grid, si, gi, cost, minCost);
+  const tiles = astar(grid, terrainCosts(grid, defs, mode), si, gi, true);
   return tiles && toCentres(grid, tiles, si);
 }

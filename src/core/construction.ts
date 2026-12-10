@@ -26,9 +26,9 @@
  *
  * All bookkeeping lives on entities (stalled, repairedHp, materials, engineers...), so saves are exact.
  */
-import type { Movement } from './schema';
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
 import { findPath, nearestRoadTile } from './pathfinding';
+import { type PathMode, pathMode } from './terrain';
 import { distTo } from './combat';
 import { moveAlongPath } from './movement';
 import { spawnUnit } from './economy';
@@ -187,8 +187,10 @@ function repair(ctx: SimContext, e: Entity): void {
 
 // ---------------------------------------------------------------- engineers
 
-function movementOf(ctx: SimContext, e: Entity): Movement {
-  return ctx.defs.units.get(e.defId)?.movement ?? 'road';
+/** Path mode (12a: land engineers leave roads and walk up to the site; rules.offRoad = false: legacy road / ground). */
+function movementOf(ctx: SimContext, e: Entity): PathMode {
+  const def = ctx.defs.units.get(e.defId);
+  return def ? pathMode(ctx.world.rules, def) : 'road';
 }
 
 /** Edge distance within which this engineer counts as present at a structure. */
@@ -264,7 +266,7 @@ function routeToSite(ctx: SimContext, eng: Entity, site: Entity): Vec2[] | null 
     if (Math.floor(eng.x) === Math.floor(p.x) && Math.floor(eng.y) === Math.floor(p.y)) return [p];
     return findPath(ctx.grid, ctx.defs, mv, { x: eng.x, y: eng.y }, p);
   }
-  // ground: path into the footprint (the goal structure is enterable), stop once within radius
+  // land (ground / mobility): path into the footprint (the goal structure is enterable), stop once within radius
   return findPath(ctx.grid, ctx.defs, mv, { x: eng.x, y: eng.y }, { x: site.x, y: site.y });
 }
 

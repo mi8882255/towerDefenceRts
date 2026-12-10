@@ -113,7 +113,7 @@ function advance(g: Game, seconds: number): GameEvent[] {
   const n = Math.round(seconds * world.rules.tickRate);
   const out: GameEvent[] = [];
   for (let i = 0; i < n && sim.state.outcome === 'playing'; i++) {
-    // think before the step, so no command is left in the sim queue at save time (loadState drops the queue)
+    // think before the step, so no command is left in the sim queue at save time (the queue is not part of GameState; see Simulation.pendingCommands)
     if (sim.state.time >= meta.nextThinkAt - 1e-9) {
       meta.nextThinkAt = sim.state.time + world.ai.thinkInterval;
       for (const c of g.ai.decide(buildAiView(sim, aiSide)).commands) { sim.enqueue(c); meta.stats.aiCommands++; }
@@ -228,7 +228,7 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
     s += ammoPct(e);
     const fcap = sim.defs.units.get(e.defId)?.fuel ?? 0;
     if (e.fuel !== undefined && fcap > 0 && e.fuel < fcap) s += ` f${pct(e.fuel, fcap)}`;
-    if (e.order) s += ` ${e.order.type}${e.order.dug ? '-dug' : ''}${e.order.type === 'ambush' && e.order.sprung ? '-SPRUNG' : ''}`;
+    if (e.order) s += ` ${e.order.type}${'dug' in e.order && e.order.dug ? '-dug' : ''}${e.order.type === 'ambush' && e.order.sprung ? '-SPRUNG' : ''}`;
     if (e.guardOf) s += ` guard#${e.guardOf}`;
     if (e.speedLimit) s += ` v${e.speedLimit.toFixed(2)}`;
     if (e.retreatReason) s += ` ret:${e.retreatReason}`;

@@ -17,7 +17,14 @@
  *     resume     drops the order (the speed limit stays), the unit goes back to its behavior.
  *     guard      (9b+, rules.guards) guardOf = an own completed structure, ≤ maxPerStructure guards
  *                (extra units skipped; none fits → rejected). Also requested by spawnUnit.guardId.
- *   Retreat (sustain.ts) drops the order but keeps guardOf (back to the post after rearming).
+ *     move       (phase 12) go to (x, y) — attack = attack-move: ground units stop to fight what they can
+ *                engage; plain move never stops (weapons still fire at what is in range). Arrived (or
+ *                the path ends) → holds there (air circles). Retreating units are skipped.
+ *     hold       (phase 12) stay where it stands and fight what comes in range (air circles).
+ *     resupply   (phase 12) sustain.beginResupply: nearest base, refill ammo + fuel (+ heal) to full
+ *                (retreatReason 'order'), then back to the order; an order-less unit gets an
+ *                attack-move back to its spot. No base → skipped. A move / hold cancels the trip.
+ *   Retreat (sustain.ts) drops entrench / ambush, keeps move / hold (resumed after rearming) and guardOf.
  *   All state lives on the entity (order, speedLimit, revealed, guardOf).
  *
  * Guards (updateGuard, from movement.updateUnits): stand within GUARD_POST tiles of the structure's
@@ -31,10 +38,17 @@ import type { UnitDef } from './schema';
 import type { AmbushTrigger, Command, Entity, EntityId, SimContext, UnitOrder, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
 import { entityAbilities, effectiveStealth, entityStat, weaponStat, weaponTargets } from './stats';
-import { canShoot, distTo, entityDist } from './combat';
+import { canShoot, distTo, engageableTarget, entityDist } from './combat';
 import { computePath, moveAlongPath } from './movement';
+import { beginResupply } from './sustain';
 
 const EPS = 1e-9;
+/** Phase 12: a unit driving to a move / hold spot retries an unreachable route this often (s). */
+const REPATH_RETRY = 1;
+/** Hold: farther than this from its spot (tiles) after a resupply trip, the unit drives back. */
+const HOLD_SLACK = 0.25;
+/** Air units holding a spot circle between it and a point this far away (tiles). */
+const AIR_ORBIT = 3;
 
 type OrderCommand = Extract<Command, { type: 'orderUnits' }>;
 
@@ -67,6 +81,58 @@ function canDigIn(ctx: SimContext, e: Entity): boolean {
   if (e.layer === 'air' || ctx.defs.units.get(e.defId)?.movement === 'air') return false;
   if (e.state === 'retreating' || e.state === 'rearming') return false;
   return entityAbilities(ctx, e).includes('entrench');
+}
+
+function inMap(ctx: SimContext, x: number, y: number): boolean {
+  return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < ctx.grid.width && y < ctx.grid.height;
+}
+
+/** Phase 12: may take a move / hold order — not retreating / rearming, except on an ordered resupply (it is cancelled). */
+function movable(e: Entity): boolean {
+  return (e.state !== 'retreating' && e.state !== 'rearming') || e.retreatReason === 'order';
+}
+
+/** Ends an ordered resupply trip: back to the unit's order / behavior. */
+export function endResupply(e: Entity): void {
+  if (e.retreatReason !== 'order') return;
+  delete e.retreatReason;
+  delete e.rearmAtId;
+  delete e.rearmIdle;
+  if (e.state === 'retreating' || e.state === 'rearming') e.state = 'moving';
+  clearNav(e);
+}
+
+/** Gives e a standing order (move / hold), replacing any order or guard duty; cancels an ordered resupply. */
+function setStandingOrder(e: Entity, order: UnitOrder): void {
+  endResupply(e);
+  e.order = order;
+  delete e.guardOf;
+  delete e.revealed;
+  delete e.entrenchIdle;
+  e.state = order.type === 'hold' ? 'idle' : 'moving';
+  clearNav(e);
+}
+
+/** Phase 12: hold where it stands (orderUnits hold, spawnUnit.hold, a stranded retreat). */
+export function holdHere(e: Entity): void {
+  setStandingOrder(e, { type: 'hold', x: e.x, y: e.y });
+}
+
+/**
+ * Phase 12 resupply: sends e to its nearest base (sustain, retreatReason 'order'); afterwards it
+ * comes back to its order — an order-less unit gets an attack-move back to where it stood, a dug-in
+ * one digs in again. False if there is no base.
+ */
+function orderResupply(ctx: SimContext, e: Entity): boolean {
+  if (e.state === 'retreating' || e.state === 'rearming') return false;
+  if (!beginResupply(ctx, e)) return false;
+  const o = e.order;
+  if (!o && e.guardOf === undefined) e.order = { type: 'move', x: e.x, y: e.y, attack: true, arrived: false };
+  else if (o?.type === 'move') o.arrived = false;
+  else if (o?.type === 'entrench' || o?.type === 'ambush') { o.dug = false; o.digLeft = ctx.world.rules.orders.digInTime; }
+  delete e.revealed;
+  delete e.entrenchIdle;
+  return true;
 }
 
 function strings(a: unknown): string[] | undefined {
@@ -134,6 +200,24 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       }
       return null;
     }
+    case 'move': {
+      if (!inMap(ctx, o.x, o.y)) return 'point is outside the map';
+      const able = units.filter(movable);
+      if (!able.length) return 'units are retreating';
+      for (const e of able) setStandingOrder(e, { type: 'move', x: o.x, y: o.y, attack: !!o.attack, arrived: false });
+      return null;
+    }
+    case 'hold': {
+      const able = units.filter(movable);
+      if (!able.length) return 'units are retreating';
+      for (const e of able) holdHere(e);
+      return null;
+    }
+    case 'resupply': {
+      let ok = 0;
+      for (const e of units) if (orderResupply(ctx, e)) ok++;
+      return ok ? null : 'cannot resupply';
+    }
     case 'resume': {
       for (const e of units) {
         if (!e.order && e.guardOf === undefined) continue;
@@ -165,11 +249,13 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
 // ---------------------------------------------------------------- per tick: movement (movement.updateUnits)
 
 /**
- * A unit with an entrench / ambush order ('moving' → drive to the spot, 'idle' → digging,
- * 'entrenched' → dug in). Called by movement.updateUnits instead of its behavior.
+ * A unit with a standing order (entrench / ambush: 'moving' → drive to the spot, 'idle' → digging,
+ * 'entrenched' → dug in; move / hold: phase 12). Called by movement.updateUnits instead of its behavior.
  */
-export function updateOrderedUnit(ctx: SimContext, e: Entity): void {
+export function updateOrderedUnit(ctx: SimContext, e: Entity, spatial?: SpatialHash): void {
   const o = e.order!;
+  if (o.type === 'move') { updateMove(ctx, e, o, spatial); return; }
+  if (o.type === 'hold') { updateHold(ctx, e, o); return; }
   if (o.dug) { e.state = 'entrenched'; return; }
   if (e.state === 'moving') {
     let arrived = Math.hypot(o.x - e.x, o.y - e.y) <= EPS;
@@ -194,6 +280,91 @@ export function updateOrderedUnit(ctx: SimContext, e: Entity): void {
   o.digLeft = 0;
   o.dug = true;
   e.state = 'entrenched';
+}
+
+type MoveOrder = Extract<UnitOrder, { type: 'move' }>;
+type HoldOrder = Extract<UnitOrder, { type: 'hold' }>;
+
+/**
+ * Drives e toward `to` (path by its own movement type; recomputed when the grid changes, an
+ * unreachable spot is retried every REPATH_RETRY s). 'done' = at the spot / end of the path.
+ */
+function travel(ctx: SimContext, e: Entity, to: Vec2): 'done' | 'moving' | 'blocked' {
+  if (Math.hypot(to.x - e.x, to.y - e.y) <= EPS) return 'done';
+  const st = ctx.state;
+  const air = e.layer === 'air';
+  if (e.pathVersion === undefined || (!air && e.pathVersion !== ctx.grid.version) ||
+      (!e.path && st.time >= (e.repathAt ?? 0) - EPS)) {
+    e.path = computePath(ctx, e, { x: to.x, y: to.y }) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.goalId = null;
+    e.repathAt = st.time + REPATH_RETRY;
+  }
+  if (!e.path) return 'blocked';
+  return moveAlongPath(ctx, e, entityStat(ctx, e, 'speed')) ? 'done' : 'moving';
+}
+
+/** Air units can't stand still: they fly to c, then to a point AIR_ORBIT tiles on, and back. */
+function circle(ctx: SimContext, e: Entity, c: Vec2): void {
+  e.state = 'moving';
+  if (!e.path || (e.pathIndex ?? 0) >= e.path.length) {
+    const last = e.path?.[e.path.length - 1];
+    const atC = !!last && Math.hypot(last.x - c.x, last.y - c.y) <= EPS;
+    const a = (e.angle * Math.PI) / 180;
+    const orbit = {
+      x: Math.min(ctx.grid.width - 0.5, Math.max(0.5, c.x + Math.cos(a) * AIR_ORBIT)),
+      y: Math.min(ctx.grid.height - 0.5, Math.max(0.5, c.y + Math.sin(a) * AIR_ORBIT)),
+    };
+    e.path = [atC ? orbit : { x: c.x, y: c.y }];
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+  }
+  moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
+}
+
+/**
+ * Move order: plain move never stops (its weapons still fire at what comes in range); attack-move
+ * (ground units) stops to fight whatever it can engage, then goes on. At the spot (or the end of a
+ * road path) arrived = true: it holds there.
+ */
+function updateMove(ctx: SimContext, e: Entity, o: MoveOrder, spatial: SpatialHash | undefined): void {
+  const air = e.layer === 'air';
+  if (o.arrived) {
+    if (air) circle(ctx, e, o);
+    else e.state = 'idle';
+    return;
+  }
+  if (o.attack && !air && spatial && engageableTarget(ctx, spatial, e)) { e.state = 'engaging'; return; }
+  const r = travel(ctx, e, o);
+  if (r === 'done') {
+    o.arrived = true;
+    clearNav(e);
+    e.pathVersion = ctx.grid.version;
+    e.state = air ? 'moving' : 'idle';
+  } else {
+    e.state = r === 'blocked' ? 'idle' : 'moving';
+  }
+}
+
+/**
+ * Hold: stand where ordered and fight what comes in range. Moved away from the spot (a resupply
+ * trip clears the navigation state), it drives back once, then stays wherever that path ends.
+ */
+function updateHold(ctx: SimContext, e: Entity, o: HoldOrder): void {
+  if (e.layer === 'air') { circle(ctx, e, o); return; }
+  if (e.pathVersion === undefined) {
+    e.pathVersion = ctx.grid.version;
+    e.pathIndex = 0;
+    if (Math.hypot(o.x - e.x, o.y - e.y) > HOLD_SLACK) e.path = computePath(ctx, e, { x: o.x, y: o.y }) ?? undefined;
+    else delete e.path;
+  }
+  if (e.path) {
+    e.state = 'moving';
+    if (moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'))) { delete e.path; e.state = 'idle'; }
+    return;
+  }
+  e.state = 'idle';
 }
 
 // ---------------------------------------------------------------- per tick: ambush (start of combat.updateCombat)

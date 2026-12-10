@@ -326,12 +326,12 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const launch: Record<string, number[]> = {};
   for (const u of units) if (u.needs) launch[u.needs] = [...(launchFrom.get(u.needs) ?? [])];
 
+  const needsLab = world.buildings.some((b) => b.kind === 'lab');
+  const hasLab = mineAll.some((e) => e.kind === 'building' && e.buildRemaining <= 0 && defs.buildings.get(e.defId)?.kind === 'lab');
   const research: AiResearchInfo[] = world.upgrades
     .filter((u) => u.scope === 'global' && !me.researched.includes(u.id) &&
       !me.researching.some((r) => r.upgradeId === u.id) && u.requires.every((q) => me.researched.includes(q)))
-    .map((u) => ({ id: u.id, cost: u.cost, what: upgradeSummary(sim, u.id) }));
-  const needsLab = world.buildings.some((b) => b.kind === 'lab');
-  const hasLab = mineAll.some((e) => e.kind === 'building' && e.buildRemaining <= 0 && defs.buildings.get(e.defId)?.kind === 'lab');
+    .map((u) => ({ id: u.id, cost: u.cost, what: upgradeSummary(sim, u.id), ...(needsLab && !hasLab ? { needsLab: true as const } : {}) }));
 
   const localIds = new Map<string, string[]>();
   for (const d of [...world.towers, ...world.buildings]) {

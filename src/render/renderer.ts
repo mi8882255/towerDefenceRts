@@ -836,7 +836,8 @@ export class Renderer {
 
   /** Small markers of a unit's order: dig-in progress / dug-in sandbags, ambush, guard, speed limit. */
   private drawOrderMarks(cam: Camera, e: Entity, pp: EntitySnapshot, defs: DefIndex, now: number, digInTime: number): void {
-    const o = e.order;
+    // Phase 12 move / hold orders have no marker yet (12e); only dig-in orders are drawn.
+    const o = e.order?.type === 'entrench' || e.order?.type === 'ambush' ? e.order : undefined;
     if (!o && e.guardOf === undefined && e.speedLimit === undefined) return;
     const ctx = this.ctx;
     const s = cam.scale;

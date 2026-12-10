@@ -110,6 +110,8 @@ export interface AiResearchInfo {
   id: string; cost: number;
   /** short effect summary, e.g. "unlock missile_tower", "cannon_tower: +target air", "all towers: accuracy x1.15" */
   what: string;
+  /** 12c.4: present (true) only when it can't be started yet for lack of a finished own lab — build one first */
+  needsLab?: true;
 }
 
 export interface AiLocalUpgradeInfo {
