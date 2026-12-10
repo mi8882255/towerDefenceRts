@@ -5,6 +5,7 @@
  */
 import type { Side, World } from '../core/schema';
 import type { DefIndex, GameState } from '../core/types';
+import { artilleryNotesText } from './terrain-work';
 import { locMeta, onLangChange, t, tOr } from '../i18n';
 import { formatCost } from './terrain-info';
 import { buildHelpCard, encyclopediaGroups, type HelpCard, type HelpContext } from './help';
@@ -145,7 +146,7 @@ export function renderHelpCard(card: HelpCard, defs: DefIndex): HTMLElement {
         wr.push([t('help.indirect'), t('help.indirectVal')]);
         wr.push([t('help.scatter'), t('help.scatterVal', { own: num(w.indirect.scatter), spotter: num(w.indirect.spotter), blind: num(w.indirect.blind) })]);
         if (w.minRange > 0) wr.push([t('help.minRange'), `${num(w.minRange)} ${t('unit.tiles')}`]);
-        if (w.indirect.friendlyFire) wr.push([t('help.friendlyFire'), t('help.friendlyFireVal')]);
+        if (w.indirect.friendlyFire) wr.push([t('help.friendlyFire'), [t('help.friendlyFireVal'), artilleryNotesText({ friendlyDugInMul: w.indirect.friendlyDugInMul, autoTargetClearance: w.indirect.autoTargetClearance })].filter(Boolean).join(' ')]);
       }
       box.append(kv(wr));
       const al = h('div', 'help-ammo');

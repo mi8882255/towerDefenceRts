@@ -23,6 +23,8 @@ import type { RelayClient } from '../net/client';
 import { Lockstep } from '../net/lockstep';
 import { artilleryOf, bombardInfo, canDigIn, fireCommands, gunRange, isOrderable, liveSelection, moveCommands, toggleInSelection, unitsInRect, watchRadius, type OrderPick } from './orders';
 import { builderIds, hiddenFromViewer, planBlock } from './site';
+import { placementError } from '../core/economy';
+import { dragLine, hasBuildingRally, isTerrainWork, terrainWorkValid, type TerrainWorkDef } from './terrain-work';
 import { Minimap } from './minimap';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
@@ -132,6 +134,10 @@ export class Game {
   private exited = false;
   /** rally point placement mode (rules.squads) */
   private rallyPick = false;
+  /** phase 16b: picking the rally point of the selected barracks / airfield */
+  private buildingRallyPick = false;
+  /** phase 16b: terrain-work line drag (tiles under the mouse button) */
+  private lineDrag: { x0: number; y0: number; x1: number; y1: number } | null = null;
   /** open help / encyclopedia / briefing modal */
   private closeModal: (() => void) | null = null;
   private outcomeReported = false;
@@ -252,7 +258,12 @@ export class Game {
       getRallyPick: () => this.rallyPick,
       setRallyPick: (on) => {
         this.rallyPick = on;
-        if (on) { this.buildDef = null; this.orderPick = null; }
+        if (on) { this.buildDef = null; this.orderPick = null; this.buildingRallyPick = false; }
+      },
+      getBuildingRallyPick: () => this.buildingRallyPick,
+      setBuildingRallyPick: (on) => {
+        this.buildingRallyPick = on;
+        if (on) { this.buildDef = null; this.orderPick = null; this.rallyPick = false; }
       },
     }, {
       localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next,
@@ -484,6 +495,8 @@ export class Game {
     this.buildDef = null;
     this.buildQueue = false;
     this.rallyPick = false;
+    this.buildingRallyPick = false;
+    this.lineDrag = null;
     this.pings = [];
     this.outcomeReported = false;
     this.setSpeed(1);
@@ -498,7 +511,7 @@ export class Game {
   private setBuild(id: string | null, queue = false): void {
     this.buildDef = id;
     this.buildQueue = id !== null && queue;
-    if (id) { this.selection = []; this.rallyPick = false; this.orderPick = null; }
+    if (id) { this.selection = []; this.rallyPick = false; this.buildingRallyPick = false; this.orderPick = null; }
   }
 
   // ---------------------------------------------------------------- loop
@@ -551,7 +564,7 @@ export class Game {
       if (this.ais.length) this.updateAiStatus();
       this.updateNetStatus(now);
     }
-    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.orderPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
 
   /** Runs the simulation up to wall-clock `now` (ms): fixed ticks at `speed`, or lockstep ticks in network games. */
@@ -625,6 +638,7 @@ export class Game {
     const side = this.localSide;
     if (!side) return null;
     const affordable = !!def && (this.buildQueue || this.sim.state.sides[side].money >= def.cost);
+    if (isTerrainWork(def)) return this.terrainGhost(def, x, y, w, h, affordable);
     const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
     const pb = planBlock(ctx, side, x, y, w, h); // 14d: canPlace doesn't know plans
     const block = pb === 'limit' && this.buildQueue ? null : pb; // a queued build just waits for a free plan slot
@@ -634,6 +648,33 @@ export class Game {
       : block === 'overlap' ? t('plan.ghostOverlap') : block === 'limit' ? t('plan.ghostLimit') // 14d
       : this.buildQueue ? t('queue.ghostHint') : undefined;
     return { defId: this.buildDef, x, y, w, h, valid, hint, deposits: needsResource };
+  }
+
+  /** 16: terrain-work placement as core checks it (terrain from, build zones, overlaps) */
+  private terrainWorkOk(def: TerrainWorkDef, x: number, y: number): boolean {
+    const side = this.localSide;
+    if (!side || !terrainWorkValid(this.sim.grid, this.sim.defs, def, x, y)) return false;
+    const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
+    return placementError(ctx, side, def.id, x, y) === null;
+  }
+
+  /** 16b: preview of a terrain work (valid only on terrainWork.from tiles) incl. the line being dragged */
+  private terrainGhost(def: TerrainWorkDef, x: number, y: number, w: number, h: number, affordable: boolean): BuildGhost {
+    const ok = (tx: number, ty: number) => this.terrainWorkOk(def, tx, ty);
+    const d = this.lineDrag;
+    if (d && w === 1 && h === 1) {
+      const tiles = dragLine(d.x0, d.y0, d.x1, d.y1).map((p) => ({ ...p, valid: affordable && ok(p.x, p.y) }));
+      const first = tiles[0];
+      return { defId: def.id, x: first.x, y: first.y, w, h, valid: first.valid, extra: tiles.slice(1), hint: t('build.terrainTo', { to: this.terrainName(def.terrainWork.to) }) };
+    }
+    const bad = !this.terrainWorkOk(def, x, y);
+    const valid = affordable && !bad;
+    return { defId: def.id, x, y, w, h, valid, hint: bad ? t('build.terrainWrongGround') : w === 1 && h === 1 ? t('build.terrainDrag') : undefined };
+  }
+
+  private terrainName(id: string): string {
+    const tt = this.sim.defs.terrainTypes.find((x) => x.id === id);
+    return tt ? locName(tt) : id;
   }
 
   /** 13e: an enemy camouflaged structure the local side does not see (fog off; with fog core/visibility decides) */
@@ -689,7 +730,8 @@ export class Game {
         e.preventDefault();
         this.drag = { button: e.button, x: p.x, y: p.y, moved: false };
       } else if (e.button === 0) {
-        if (this.buildDef || this.rallyPick || this.orderPick) this.leftClick(p.x, p.y, e.shiftKey);
+        if (this.terrainLineStart(p.x, p.y)) { /* 16b: line drag started */ }
+        else if (this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick) this.leftClick(p.x, p.y, e.shiftKey);
         else this.box = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, moved: false, shift: e.shiftKey };
       }
     });
@@ -697,6 +739,11 @@ export class Game {
       const p = this.local(e);
       this.mouse.x = p.x;
       this.mouse.y = p.y;
+      if (this.lineDrag) {
+        const m = this.cam.screenToWorld(p.x, p.y);
+        this.lineDrag.x1 = Math.floor(m.x);
+        this.lineDrag.y1 = Math.floor(m.y);
+      }
       if (this.box) {
         this.box.x1 = p.x;
         this.box.y1 = p.y;
@@ -714,6 +761,7 @@ export class Game {
       }
     });
     this.on(window, 'mouseup', (e) => {
+      if (this.lineDrag && e.button === 0) this.terrainLineEnd(e.shiftKey);
       if (this.box && e.button === 0) {
         const b = this.box;
         this.box = null;
@@ -771,7 +819,7 @@ export class Game {
       }
     });
     this.on(window, 'keyup', (e) => { this.keys.delete(e.code); });
-    this.on(window, 'blur', () => { this.keys.clear(); this.drag = null; this.box = null; });
+    this.on(window, 'blur', () => { this.keys.clear(); this.drag = null; this.box = null; this.lineDrag = null; });
   }
 
   private local(e: MouseEvent): { x: number; y: number } {
@@ -801,6 +849,11 @@ export class Game {
       }
       return;
     }
+    if (this.buildingRallyPick && this.localSide) {
+      const m = this.cam.screenToWorld(sx, sy);
+      if (this.setBuildingRallyAt(m.x, m.y) && !shift) this.buildingRallyPick = false;
+      return;
+    }
     if (this.orderPick && this.localSide) {
       this.orderClick(sx, sy, shift);
       return;
@@ -813,12 +866,19 @@ export class Game {
     if (this.orderPick) this.orderPick = null;
     else if (this.buildDef) { this.buildDef = null; this.buildQueue = false; }
     else if (this.rallyPick) this.rallyPick = false;
+    else if (this.buildingRallyPick) this.buildingRallyPick = false;
     else this.selection = [];
   }
 
   /** Right click without drag: cancel a mode; else with own units selected move them there (shift = attack-move); else deselect. */
   private rightClick(p: { x: number; y: number }, shift: boolean): void {
-    if (this.orderPick || this.buildDef || this.rallyPick || !this.localSide || !this.orderableSelection().length) { this.cancelMode(); return; }
+    if (this.orderPick || this.buildDef || this.rallyPick || this.buildingRallyPick || !this.localSide) { this.cancelMode(); return; }
+    // 16b: right click with an own barracks / airfield selected (and no orderable units) sets its rally point
+    if (!this.orderableSelection().length) {
+      const m = this.cam.screenToWorld(p.x, p.y);
+      if (!this.setBuildingRallyAt(m.x, m.y)) this.cancelMode();
+      return;
+    }
     // 13e: right click on a visible enemy = attack it (shift = attack-move there); on an own unfinished site = builders construct
     const target = this.pick(p.x, p.y);
     const side = this.localSide;
@@ -832,6 +892,48 @@ export class Game {
     const { width, height } = this.sim.grid;
     if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return;
     this.orderMove(m.x, m.y, shift);
+  }
+
+  /** 16b: the single selected own barracks / airfield */
+  private rallyBuilding(): Entity | null {
+    if (!this.localSide || this.selection.length !== 1) return null;
+    const e = this.sim.state.entities[this.selection[0]];
+    return hasBuildingRally(this.sim.defs, e, this.localSide) ? e : null;
+  }
+
+  /** 16b: setBuildingRally for the selected building at a world point (inside the map); false when not applicable */
+  private setBuildingRallyAt(x: number, y: number): boolean {
+    const b = this.rallyBuilding();
+    const { width, height } = this.sim.grid;
+    if (!b || !this.localSide || x < 0 || y < 0 || x >= width || y >= height) return false;
+    this.issue({ type: 'setBuildingRally', side: this.localSide, entityId: b.id, point: { x, y } });
+    this.pings.push({ x, y, at: performance.now() / 1000, attack: false });
+    return true;
+  }
+
+  /** 16b: with a 1x1 terrain work chosen, mouse down starts a line drag (issued on mouse up) */
+  private terrainLineStart(sx: number, sy: number): boolean {
+    if (!this.buildDef) return false;
+    const def = this.sim.defs.buildings.get(this.buildDef);
+    if (!isTerrainWork(def) || def.w !== 1 || def.h !== 1) return false;
+    const m = this.cam.screenToWorld(sx, sy);
+    const x = Math.floor(m.x), y = Math.floor(m.y);
+    this.lineDrag = { x0: x, y0: y, x1: x, y1: y };
+    return true;
+  }
+
+  private terrainLineEnd(shift: boolean): void {
+    const d = this.lineDrag;
+    this.lineDrag = null;
+    const side = this.localSide;
+    const def = this.buildDef ? this.sim.defs.buildings.get(this.buildDef) : undefined;
+    if (!d || !side || !isTerrainWork(def)) return;
+    for (const tile of dragLine(d.x0, d.y0, d.x1, d.y1)) {
+      if (!this.terrainWorkOk(def, tile.x, tile.y)) continue;
+      const cmd: Command = { type: 'build', side, defId: def.id, x: tile.x, y: tile.y };
+      this.issue(this.buildQueue ? { type: 'queue', side, cmd } : cmd);
+    }
+    if (!shift) { this.buildDef = null; this.buildQueue = false; }
   }
 
   /** 13e: attack order on a visible enemy entity (+ a ping at it) */
@@ -891,7 +993,7 @@ export class Game {
     const idx = show ? terrainIndexAt(this.sim.grid, wp.x, wp.y) : null;
     const info = idx === null ? null : terrainInfo(this.sim.defs, idx);
     if (!info) { if (this.tipKey) { this.tipKey = ''; this.tip.classList.add('hidden'); } return; }
-    const key = `${info.index}|${t('mob.foot')}`;
+    const key = `${info.index}|${t('mob.foot')}|${info.camo}`;
     if (key !== this.tipKey) {
       this.tipKey = key;
       const div = (cls: string, text: string): HTMLElement => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };
@@ -908,6 +1010,7 @@ export class Game {
       const flags = [info.def.isRoad ? t('terrain.road') : '', info.def.buildable ? '' : t('terrain.noBuild'), info.def.resource ? t('terrain.deposit') : ''].filter(Boolean).join(' · ');
       this.tip.replaceChildren(div('terrain-name', locName(info.def)), costs);
       if (flags) this.tip.append(div('muted', flags));
+      this.tip.append(div(info.camo === 'impossible' || info.camo === 'poor' ? 'camo-bad' : info.camo === 'good' ? 'camo-good' : 'muted', t(`terrain.camo.${info.camo}`, { mul: info.camoMul ?? 0 })));
       this.tip.append(div('muted', t('terrain.costTip')));
       this.tip.classList.remove('hidden');
     }

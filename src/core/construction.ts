@@ -30,8 +30,13 @@
  * assigned → stall 'engineer'. recruit: every tick, sites (by id) short of def.crew assigned builders take the
  * nearest free own builders (no order or a hold order, not guarding / retreating / building; ties by id).
  * Builders are driven by updateBuilder (from movement.updateUnits, so they move simultaneously with the rest).
- * Completion: guardAfter → builders (by id) become guards up to rules.guards.maxPerStructure; the rest hold
- * where they stand (free to be recruited again).
+ * Completion: guardAfter → builders (by id) become guards up to rules.guards.maxPerStructure (phase 16: structures
+ * without weapons up to rules.construction.guardMaxNonCombat; terrain works none); the rest hold where they stand
+ * (free to be recruited again).
+ *
+ * Terrain works (phase 16, building kind 'terrain'): plan / site like any structure (crews, materials, plans — counted
+ * against maxTerrainPlans), but never in the grid (no blocking, units may stand on the plan). Finished: 'built', the
+ * crew is released (no guards), the entity is removed and its tiles become terrainWork.to (economy.completeTerrainWork).
  *
  * Plans (phase 14a, rules.construction.plans): `build` only marks a plan (Entity.planned, hp 0, not in the grid, hidden
  * from the enemy). Each tick a plan starts (economy.startPlan: hp, grid, 'constructionStarted') once planWaits() is
@@ -45,9 +50,9 @@ import { findPath, nearestRoadTile } from './pathfinding';
 import { type PathMode, pathMode } from './terrain';
 import { distTo } from './combat';
 import { computePath, moveAlongPath, takePathRequest } from './movement';
-import { cancelPlan, spawnUnit, startPlan } from './economy';
+import { cancelPlan, completeTerrainWork, spawnUnit, startPlan, terrainWorkAt } from './economy';
 import { groundCost } from './grid';
-import { entityAbilities, entityStat } from './stats';
+import { entityAbilities, entityStat, entityWeapons, isTerrainWork } from './stats';
 import { assignGuard, holdHere } from './orders';
 
 /** Engineers count as present within this edge distance of the footprint (tiles). */
@@ -152,13 +157,16 @@ export function updateConstruction(ctx: SimContext): void {
 /** What a plan still waits for: a builder at the site (crews), the first materials, units out of its footprint. */
 export type PlanWait = 'builder' | 'materials' | 'units';
 
-/** The plan's footprint is (partly) taken by a structure (an enemy built there, unaware of it). */
+/**
+ * The plan's footprint is (partly) taken by a structure (an enemy built there, unaware of it). Phase 16: or by a
+ * started terrain work site (not in the grid).
+ */
 function planSpotTaken(ctx: SimContext, e: Entity): boolean {
   const t = e.tile!, g = ctx.grid;
   for (let y = Math.max(0, t.y); y < Math.min(g.height, t.y + t.h); y++) {
     for (let x = Math.max(0, t.x); x < Math.min(g.width, t.x + t.w); x++) if (g.occupancy[y * g.width + x] !== 0) return true;
   }
-  return false;
+  return terrainWorkAt(ctx, t.x, t.y, t.w, t.h, e) !== null;
 }
 
 function inFootprint(e: Entity, x: number, y: number): boolean {
@@ -181,6 +189,7 @@ export function planWaits(ctx: SimContext, e: Entity): PlanWait[] {
     if (!present) out.push('builder');
   }
   if (materialsRequired(ctx, e) > 0 && (e.materials ?? 0) <= MAT_EPS) out.push('materials');
+  if (isTerrainWork(ctx, e)) return out; // phase 16: a terrain work does not block, units may stand on it
   for (const u of Object.values(ctx.state.entities)) {
     if (u.kind === 'unit' && u.layer === 'ground' && u.hp > 0 && inFootprint(e, u.x, u.y)) { out.push('units'); break; }
   }
@@ -252,6 +261,8 @@ function progress(ctx: SimContext, e: Entity, crews: Crews | null, builders: Cre
 function finished(ctx: SimContext, e: Entity, builders: Crews | null): void {
   ctx.events.push({ type: 'built', entityId: e.id });
   if (builders) releaseCrew(ctx, e);
+  // Phase 16: a terrain work vanishes, its tiles change ('built' is its only event; the entity is gone after it).
+  if (isTerrainWork(ctx, e)) completeTerrainWork(ctx, e);
 }
 
 function repair(ctx: SimContext, e: Entity): void {
@@ -521,7 +532,11 @@ function releaseCrew(ctx: SimContext, site: Entity): void {
   const ents = Object.values(ctx.state.entities);
   let guards = 0;
   for (const e of ents) if (e.kind === 'unit' && e.guardOf === site.id) guards++;
-  const canGuard = rules.construction.crews.guardAfter && rules.guards.enabled;
+  // Phase 16: a terrain work gets no guards; a structure without weapons at most guardMaxNonCombat.
+  const canGuard = rules.construction.crews.guardAfter && rules.guards.enabled && !isTerrainWork(ctx, site);
+  const gm = rules.construction.guardMaxNonCombat;
+  const maxGuards = gm !== undefined && entityWeapons(ctx, site).length === 0
+    ? Math.min(gm, rules.guards.maxPerStructure) : rules.guards.maxPerStructure;
   let crew = 0;
   for (const e of ents) if (e.kind === 'unit' && e.buildingAt === site.id && e.hp > 0) crew++;
   let toGuard = Math.max(0, crew - rules.construction.guardKeepBuilders);
@@ -529,7 +544,7 @@ function releaseCrew(ctx: SimContext, site: Entity): void {
     if (e.kind !== 'unit' || e.buildingAt !== site.id) continue;
     delete e.buildingAt;
     if (e.hp <= 0) continue;
-    if (canGuard && toGuard > 0 && guards < rules.guards.maxPerStructure) { assignGuard(e, site.id); guards++; toGuard--; continue; }
+    if (canGuard && toGuard > 0 && guards < maxGuards) { assignGuard(e, site.id); guards++; toGuard--; continue; }
     if (rearming(e)) continue; // keeps retreating, then back to its behavior
     holdHere(e);
   }
@@ -564,7 +579,7 @@ export function updateBuilder(ctx: SimContext, e: Entity): boolean {
     return false;
   }
   // 14a: a builder standing on its own plan steps out of the footprint (the plan can't start with units on it).
-  if (site.planned && e.layer === 'ground' && inFootprint(site, e.x, e.y)) {
+  if (site.planned && e.layer === 'ground' && inFootprint(site, e.x, e.y) && !isTerrainWork(ctx, site)) {
     const exit = planExit(ctx, site, e);
     if (exit) {
       e.state = 'moving';

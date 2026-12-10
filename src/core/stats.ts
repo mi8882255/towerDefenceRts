@@ -116,8 +116,57 @@ export function entityStat(ctx: SimContext, e: Entity, stat: StatName): number {
  */
 export function camoActive(ctx: SimContext, e: Entity): boolean {
   if (e.kind !== 'unit') return !e.planned && camoHidden(ctx, e);
+  return unitCamoCandidate(ctx, e) && !((e.revealed ?? 0) > 0) && camoPossible(ctx, e);
+}
+
+/** A dug-in ambush unit with the camouflage ability (revealed or not, whatever the terrain). */
+export function unitCamoCandidate(ctx: SimContext, e: Entity): boolean {
   const o = e.order;
-  return o?.type === 'ambush' && o.dug && !((e.revealed ?? 0) > 0) && entityAbilities(ctx, e).includes('camouflage');
+  return e.kind === 'unit' && o?.type === 'ambush' && o.dug && entityAbilities(ctx, e).includes('camouflage');
+}
+
+/** Phase 16: a terrain work (building kind 'terrain': road laying, forest clearing — plan / site). */
+export function isTerrainWork(ctx: SimContext, e: Entity): boolean {
+  return e.kind === 'building' && ctx.defs.buildings.get(e.defId)?.kind === 'terrain';
+}
+
+/**
+ * Phase 16: terrain camoRevealMul at the centre tile of e (missing = 1); null = camouflage is impossible there
+ * (e.g. a road). Outside the map: 1.
+ */
+export function camoTerrainMul(ctx: SimContext, e: Entity): number | null {
+  const g = ctx.grid;
+  const tx = Math.floor(e.x), ty = Math.floor(e.y);
+  if (tx < 0 || ty < 0 || tx >= g.width || ty >= g.height) return 1;
+  const m = ctx.defs.terrainTypes[g.terrain[ty * g.width + tx]]?.camoRevealMul;
+  return m === undefined ? 1 : m;
+}
+
+/**
+ * Phase 16: e's camouflage can work where it stands: the terrain allows it (camoRevealMul not null) and no completed
+ * enemy structure (not a plan / terrain work — they are not in the grid) is within rules.construction.camoDenyRadius
+ * (edge distance; 0 = off). Uses grid occupancy around e, so it is cheap and depends only on the state.
+ */
+export function camoPossible(ctx: SimContext, e: Entity): boolean {
+  if (camoTerrainMul(ctx, e) === null) return false;
+  const r = ctx.world.rules.construction.camoDenyRadius;
+  if (!(r > 0)) return true;
+  const g = ctx.grid;
+  const x0 = Math.max(0, Math.floor(e.x - r)), x1 = Math.min(g.width - 1, Math.floor(e.x + r));
+  const y0 = Math.max(0, Math.floor(e.y - r)), y1 = Math.min(g.height - 1, Math.floor(e.y + r));
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const id = g.occupancy[ty * g.width + tx];
+      if (id === 0 || id === e.id) continue;
+      // the nearest point of this tile within r → the structure (its footprint covers the tile) is within r
+      const dx = Math.max(0, tx - e.x, e.x - (tx + 1));
+      const dy = Math.max(0, ty - e.y, e.y - (ty + 1));
+      if (Math.hypot(dx, dy) > r + 1e-9) continue;
+      const s = ctx.state.entities[id];
+      if (s && s.side !== e.side && s.hp > 0 && s.buildRemaining <= 0 && !s.planned) return false;
+    }
+  }
+  return true;
 }
 
 /** Effective weapon stat; non-weapon stats fall through to entityStat. */
@@ -183,9 +232,8 @@ export function effectiveStealth(ctx: SimContext, e: Entity): number {
   // Phase 14a: a construction plan is never seen by the enemy (no detector finds it).
   if (e.kind !== 'unit') return e.planned ? Infinity : camoHidden(ctx, e) ? ctx.world.rules.orders.camoStealth : 0;
   const s = entityStat(ctx, e, 'stealth');
-  const o = e.order;
-  if (o?.type !== 'ambush' || !o.dug || (e.revealed ?? 0) > 0) return s;
-  if (!entityAbilities(ctx, e).includes('camouflage')) return s;
+  if (!unitCamoCandidate(ctx, e) || (e.revealed ?? 0) > 0) return s;
+  if (!camoPossible(ctx, e)) return s; // phase 16: terrain / an enemy structure nearby
   return Math.max(s, ctx.world.rules.orders.camoStealth);
 }
 
@@ -195,7 +243,8 @@ export function camoHidden(ctx: SimContext, e: Entity): boolean {
   if (e.planned) return true; // phase 14a: a plan is hidden from the enemy like a camouflaged position, always
   if ((e.revealed ?? 0) > 0) return false;
   const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
-  return d?.camouflage === true;
+  if (d?.camouflage !== true || isTerrainWork(ctx, e)) return false;
+  return camoPossible(ctx, e); // phase 16
 }
 
 /** Not locked, or unlocked by a researched global upgrade of this side. */

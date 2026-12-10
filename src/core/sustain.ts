@@ -20,7 +20,8 @@
  *             rules.retreat.baseRepairRate × max hp per s. Trucks serve the unit as a normal consumer.
  *   resume    ammo (if it holds ammo) ≥ resumeFraction and fuel ≥ resumeFuelFraction (14a.6; missing =
  *             resumeFraction) of capacity, hp > retreatHp
- *             → 'rearmed', state 'moving'.
+ *             → 'rearmed', state 'moving'. Phase 16: also on the way (a truck refilled it, the trigger
+ *             no longer holds) — it stops retreating right there.
  *   give up   rearmIdle counts seconds with nothing received and no own truck assigned;
  *             ≥ maxWait: has ammo → back to battle (the retreat reason stays in retreatReason and
  *             suppresses that trigger until its condition clears — no bouncing); dry → keeps waiting
@@ -250,6 +251,11 @@ function emptyTank(e: Entity): boolean {
  * it stands (the retreat reason stays and suppresses that trigger), an ordered resupply is called off.
  */
 function retreatStep(ctx: SimContext, e: Entity, def: UnitDef): void {
+  // Phase 16 (playtest #4: "retreating, ret:ammo" with a full magazine): a truck refilled it on the way —
+  // nothing left to fetch, so it is rearmed where it is (as at the base) instead of driving on.
+  // Not for a reason that still triggers (resumeFraction below the trigger level would bounce every tick).
+  const r = e.retreatReason;
+  if (r && (r === 'order' || !triggered(ctx, e, def, r)) && resumeReady(ctx, e, def)) { finishRearm(ctx, e); return; }
   const x = e.x, y = e.y;
   updateRetreating(ctx, e, def);
   if (e.state !== 'retreating' || ctx.state.entities[e.id] !== e) return;
@@ -334,6 +340,16 @@ function resumeReady(ctx: SimContext, e: Entity, def: UnitDef): boolean {
   return true;
 }
 
+/** Rearmed: back to its order / behavior ('rearmed'). */
+function finishRearm(ctx: SimContext, e: Entity): void {
+  e.state = 'moving';
+  delete e.retreatReason;
+  delete e.rearmAtId;
+  delete e.rearmIdle;
+  clearNav(e);
+  ctx.events.push({ type: 'rearmed', entityId: e.id });
+}
+
 function truckComing(ctx: SimContext, e: Entity): boolean {
   for (const t of Object.values(ctx.state.entities)) {
     if (t.side === e.side && t.deliverToId === e.id && t.kind === 'unit' &&
@@ -359,15 +375,7 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
     e.hp = Math.min(maxHp, e.hp + rate * maxHp * ctx.dt);
     got = true;
   }
-  if (resumeReady(ctx, e, def)) {
-    e.state = 'moving';
-    delete e.retreatReason;
-    delete e.rearmAtId;
-    delete e.rearmIdle;
-    clearNav(e);
-    ctx.events.push({ type: 'rearmed', entityId: e.id });
-    return;
-  }
+  if (resumeReady(ctx, e, def)) { finishRearm(ctx, e); return; }
   e.rearmIdle = got || truckComing(ctx, e) ? 0 : (e.rearmIdle ?? 0) + ctx.dt;
   if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
   // Aircraft short of fuel never give up: taking off would only end in a crash. They stay grounded

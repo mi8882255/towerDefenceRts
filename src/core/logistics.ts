@@ -53,6 +53,8 @@ import { isEngineer, materialsNeed, materialsType } from './construction';
 import { type DangerView, dangerView, pruneDanger, routeDangerous } from './danger';
 import { type PathMode, minTerrainCost, pathMode, routeCost } from './terrain';
 
+/** Need tier of construction materials (needs()): phase 16 construction trucks take only these. */
+const CONSTRUCT_TIER = 2;
 /** A truck can hand over ammo only within this distance of the target (tiles, edge distance). */
 export const SUPPLY_RADIUS = 3;
 /** Seconds a truck spends unloading. */
@@ -613,9 +615,45 @@ export function updateLogistics(ctx: SimContext): void {
   for (const e of Object.values(ctx.state.entities)) {
     if (isSupply(ctx, e) && e.deliverToId != null && !servesMaterials(ctx, e)) claimed.add(e.deliverToId);
   }
+  const reserve = constructionReserve(ctx);
   for (const t of Object.values(ctx.state.entities)) {
-    if (isSupply(ctx, t) && t.hp > 0) updateTruck(ctx, t, claimed, dv);
+    if (isSupply(ctx, t) && t.hp > 0) updateTruck(ctx, t, claimed, dv, reserve);
   }
+}
+
+/** Phase 16: per tick, is truck t reserved for construction materials right now (lazy, per side). */
+type Reserve = (t: Entity) => boolean;
+
+/**
+ * Phase 16 (rules.logistics.constructionTrucks = N > 0): while the side has an open construction-materials request
+ * (a site / plan short of materials, after what trucks already bring), its N lowest-id living trucks only take
+ * construction-materials jobs when they pick up work (no ammo / fuel / depot / top-up runs; a trip in progress is
+ * finished first). With nothing they can serve now they wait at home and retry. Deterministic: ids, state only.
+ */
+function constructionReserve(ctx: SimContext): Reserve {
+  const n = ctx.world.rules.logistics.constructionTrucks;
+  if (!(n > 0) || !materialsType(ctx)) return () => false;
+  const cache = new Map<Side, Set<EntityId>>();
+  const forSide = (side: Side): Set<EntityId> => {
+    let set = cache.get(side);
+    if (set) return set;
+    set = new Set();
+    let demand = false;
+    for (const e of Object.values(ctx.state.entities)) {
+      if (e.side !== side || e.kind === 'unit' || (e.hp <= 0 && !e.planned)) continue;
+      const m = materialsNeed(ctx, e);
+      if (m?.kind === 'construct' && m.units - materialsInTransit(ctx, e.id, e) > 0) { demand = true; break; }
+    }
+    if (demand) {
+      for (const t of Object.values(ctx.state.entities)) {
+        if (set.size >= n) break;
+        if (t.side === side && t.hp > 0 && isSupply(ctx, t)) set.add(t.id);
+      }
+    }
+    cache.set(side, set);
+    return set;
+  };
+  return (t) => forSide(t.side).has(t.id);
 }
 
 /** Open dispatch needs (ammo / fuel / materials) of every consumer of the side, for auto production. */
@@ -786,7 +824,7 @@ function adoptHome(ctx: SimContext, truck: Entity): void {
   if (best) truck.homeId = best.id;
 }
 
-function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): void {
+function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews, reserve: Reserve): void {
   adoptHome(ctx, truck);
   const speed = entityStat(ctx, truck, 'speed');
   switch (truck.state) {
@@ -926,6 +964,13 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (truck.state !== 'idle') goIdle(truck);
       if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
       truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
+      if (reserve(truck)) {
+        // Phase 16: a construction truck — only construction materials while a site / plan needs them.
+        if (dispatchConsumer(ctx, truck, claimed, true, dv, CONSTRUCT_TIER)) return;
+        const home = alive(ctx, truck.homeId);
+        if (home && !atHome(ctx, truck, home)) startReturn(ctx, truck);
+        return;
+      }
       if (dispatchConsumer(ctx, truck, claimed, true, dv)) return;
       if (dispatchDepot(ctx, truck, claimed, dv)) return;
       if (ctx.world.rules.logistics.topUpStructures && dispatchTopUp(ctx, truck, claimed, dv)) return;
@@ -1009,12 +1054,13 @@ function inServiceRange(ctx: SimContext, truck: Entity, c: Entity): boolean {
  * otherwise only the cargo already on board is considered.
  */
 function dispatchConsumer(
-  ctx: SimContext, truck: Entity, claimed: Set<EntityId>, allowLoad: boolean, dv: DangerViews,
+  ctx: SimContext, truck: Entity, claimed: Set<EntityId>, allowLoad: boolean, dv: DangerViews, minTier?: number,
 ): boolean {
   const cands: { e: Entity; d: number; ns: Need[]; tier: number }[] = [];
   for (const e of Object.values(ctx.state.entities)) {
     if (e.side !== truck.side) continue;
-    const ns = openNeeds(ctx, e, truck, claimed);
+    let ns = openNeeds(ctx, e, truck, claimed);
+    if (minTier !== undefined) ns = ns.filter((n) => n.tier >= minTier); // phase 16: construction trucks
     if (!ns.length) continue;
     cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier });
   }

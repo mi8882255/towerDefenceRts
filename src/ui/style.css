@@ -370,3 +370,8 @@ button.poor:hover:not(:disabled) { opacity: 0.85; }
 /* 14d: construction plans */
 .tag.plan { color: #8fd0ff; border: 1px dashed #8fd0ff; background: transparent; }
 .plan-count { margin-left: 6px; font-size: 11px; font-weight: normal; }
+
+/* phase 16b */
+.terrain-tip .camo-bad { color: #ff8a7a; }
+.terrain-tip .camo-good { color: var(--good); }
+.build-group { margin: 6px 0 2px; font-size: 11px; opacity: 0.7; text-transform: uppercase; letter-spacing: 0.04em; }

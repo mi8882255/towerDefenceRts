@@ -47,6 +47,8 @@ export interface BuildGhost {
   hint?: string;
   /** phase 9c: the def needs a resource deposit — outline deposit tiles */
   deposits?: boolean;
+  /** phase 16b: terrain-work line drag — more tiles (1x1 each) drawn with the ghost */
+  extra?: { x: number; y: number; valid: boolean }[];
 }
 
 /** Phase 9c: preview of an order being placed (entrench / ambush spot, guard target). */
@@ -272,7 +274,7 @@ export class Renderer {
 
   private drawTerrain(src: RenderSource, cam: Camera): void {
     const { grid, defs } = src;
-    const key = `${grid.width}x${grid.height}:${defs.terrainTypes.map((t) => t.color + (t.resource ? '$' : '')).join(',')}:${grid.terrain.length}`;
+    const key = `${grid.width}x${grid.height}:${defs.terrainTypes.map((t) => t.color + (t.resource ? '$' : '')).join(',')}:${grid.terrain.length}:v${grid.version ?? 0}`; // 16b: terrain works mutate grid.terrain at runtime
     if (!this.terrainCache || this.terrainCacheKey !== key) {
       this.buildTerrainCache(grid, defs);
       this.terrainCacheKey = key;
@@ -460,6 +462,64 @@ export class Renderer {
     ctx.restore();
   }
 
+  /** 16b: terrain work under construction — dashed outline over the target terrain colour + progress bar (it does not block movement) */
+  private drawTerrainSite(defs: DefIndex, e: Entity, def: BuildingDef, x: number, y: number, w: number, h: number): void {
+    const ctx = this.ctx;
+    const to = defs.terrainTypes.find((tt) => tt.id === def.terrainWork?.to);
+    const k = def.buildTime > 0 ? 1 - Math.max(0, Math.min(1, e.buildRemaining / def.buildTime)) : 0;
+    ctx.save();
+    ctx.fillStyle = to?.color ?? def.color ?? '#888';
+    ctx.globalAlpha = 0.25 + 0.4 * k;
+    ctx.fillRect(x, y, w, h);
+    ctx.globalAlpha = 0.95;
+    ctx.strokeStyle = e.side === 'player' ? '#ffd27a' : '#ff9a8f';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.setLineDash([]);
+    const bh = Math.max(2, Math.min(5, h * 0.14));
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(x + 2, y + h - bh - 2, w - 4, bh);
+    ctx.fillStyle = '#e8d27a';
+    ctx.fillRect(x + 2, y + h - bh - 2, (w - 4) * k, bh);
+    ctx.restore();
+  }
+
+  /** 16b: rally flag + line of a selected own barracks / airfield */
+  private drawBuildingRally(cam: Camera, e: Entity, fromX: number, fromY: number, now: number): void {
+    const r = e.rallyPoint;
+    if (!r) return;
+    const ctx = this.ctx;
+    const p = cam.worldToScreen(r.x, r.y);
+    const hgt = Math.max(16, cam.scale * 1.1);
+    ctx.save();
+    ctx.strokeStyle = SIDE_COLOR[e.side];
+    ctx.globalAlpha = 0.7;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.lineDashOffset = -now * 14;
+    ctx.beginPath();
+    ctx.moveTo(fromX, fromY);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#e6ebf5';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x, p.y - hgt);
+    ctx.stroke();
+    ctx.fillStyle = SIDE_COLOR[e.side];
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - hgt);
+    ctx.lineTo(p.x + hgt * 0.6, p.y - hgt * 0.8);
+    ctx.lineTo(p.x, p.y - hgt * 0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
   private drawStructure(defs: DefIndex, cam: Camera, e: Entity, pp: EntitySnapshot, opt: RenderOptions): void {
     const ctx = this.ctx;
     const s = cam.scale;
@@ -471,6 +531,7 @@ export class Renderer {
     const building = e.buildRemaining > 0;
 
     if (e.planned) { this.drawPlan(e, tl.x, tl.y, w, h, def); return; }
+    if (building && def && 'terrainWork' in def && def.terrainWork) { this.drawTerrainSite(defs, e, def as BuildingDef, tl.x, tl.y, w, h); return; }
     ctx.save();
     const camoOwn = def && 'camouflage' in def && def.camouflage && (opt.localSide === null || e.side === (opt.localSide ?? 'player'));
     if (building) ctx.globalAlpha = 0.55;
@@ -829,6 +890,7 @@ export class Renderer {
       ctx.strokeRect(tl.x - 2, tl.y - 2, fp.w * s + 4, fp.h * s + 4);
       ctx.setLineDash([]);
     }
+    if (e.kind !== 'unit' && e.rallyPoint) this.drawBuildingRally(cam, e, cx, cy, now);
     if (!def) return;
     this.drawRanges(src.defs, def, cx, cy, s);
   }
@@ -875,6 +937,13 @@ export class Renderer {
     ctx.strokeRect(tl.x + 1, tl.y + 1, g.w * s - 2, g.h * s - 2);
     const def = defs.towers.get(g.defId) ?? defs.buildings.get(g.defId);
     if (def) this.drawRanges(defs, def, tl.x + (g.w * s) / 2, tl.y + (g.h * s) / 2, s);
+    for (const ex of g.extra ?? []) {
+      const p = cam.worldToScreen(ex.x, ex.y);
+      ctx.fillStyle = ex.valid ? 'rgba(80,220,120,0.35)' : 'rgba(240,70,60,0.35)';
+      ctx.strokeStyle = ex.valid ? '#5fe08a' : '#ff5a4f';
+      ctx.fillRect(p.x, p.y, s, s);
+      ctx.strokeRect(p.x + 1, p.y + 1, s - 2, s - 2);
+    }
     if (g.hint) this.label(g.hint, tl.x + (g.w * s) / 2, tl.y + g.h * s + 6, '#ffcf8a');
   }
 

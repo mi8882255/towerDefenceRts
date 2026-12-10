@@ -5,6 +5,7 @@
 import type { Mobility } from '../core/schema';
 import { terrainCost } from '../core/terrain';
 import type { DefIndex, Grid } from '../core/types';
+import { camoQuality, type CamoQuality } from './terrain-work';
 
 export const MOBILITIES: readonly Mobility[] = ['foot', 'wheeled', 'tracked'];
 
@@ -13,6 +14,9 @@ export interface TerrainInfo {
   /** terrain type def (name / loc for locName) */
   def: DefIndex['terrainTypes'][number];
   costs: Record<Mobility, number | null>;
+  /** phase 16: camouflage quality from camoRevealMul (null = impossible, <1 good, >1 poor) */
+  camo: CamoQuality;
+  camoMul: number | null;
 }
 
 /** Terrain type index under a world point, or null outside the map. */
@@ -27,6 +31,7 @@ export function terrainInfo(defs: DefIndex, index: number): TerrainInfo | null {
   if (!def) return null;
   return {
     index, def,
+    camo: camoQuality(def), camoMul: def.camoRevealMul === undefined ? 1 : def.camoRevealMul,
     costs: { foot: terrainCost(defs, 'foot', index), wheeled: terrainCost(defs, 'wheeled', index), tracked: terrainCost(defs, 'tracked', index) },
   };
 }

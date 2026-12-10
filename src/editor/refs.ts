@@ -63,6 +63,7 @@ export const REF_TARGET_COLLECTIONS: Record<RefTarget, Collection[]> = {
   anyDef: DEF_NAMESPACE,
   upgrades: ['upgrades'],
   spawns: ['spawns'],
+  terrainTypes: ['terrainTypes'],
 };
 
 type Target = Collection[] | ((world: any, path: Path) => Collection[]);

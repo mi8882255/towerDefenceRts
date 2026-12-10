@@ -38,7 +38,7 @@ export interface HelpWeapon {
   /** first ammo damage × accuracy / reload (before armor) */
   dps: number;
   /** phase 15: indirect fire — shell scatter radii (tiles) when the gun sees the target itself / a spotter does / nobody does */
-  indirect?: { scatter: number; spotter: number; blind: number; friendlyFire: boolean };
+  indirect?: { scatter: number; spotter: number; blind: number; friendlyFire: boolean; friendlyDugInMul: number; autoTargetClearance: number };
 }
 
 export interface HelpArmorRow {
@@ -231,7 +231,7 @@ export function buildHelpCard(c: HelpContext, defId: string, side: Side | null, 
       dps: round(((ammo[0]?.damage ?? 0) * acc) / reload),
       indirect: wd.indirect ? (() => {
         const sc = weaponStat(ctx, e, wid, 'scatter'), art = world.rules.artillery;
-        return { scatter: round(sc * art.ownSightScatterMul), spotter: round(sc * art.spotterScatterMul), blind: round(sc * art.blindScatterMul), friendlyFire: wd.friendlyFire };
+        return { scatter: round(sc * art.ownSightScatterMul), spotter: round(sc * art.spotterScatterMul), blind: round(sc * art.blindScatterMul), friendlyFire: wd.friendlyFire, friendlyDugInMul: art.friendlyDugInMul, autoTargetClearance: art.autoTargetClearance };
       })() : undefined,
     });
   }

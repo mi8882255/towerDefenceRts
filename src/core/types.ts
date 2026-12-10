@@ -134,6 +134,8 @@ export interface Entity {
   fireTarget?: Vec2;
   /** phase 15: towers — with fireTarget: watch zone radius (fire only at enemies detected inside) instead of bombarding the point */
   fireWatchRadius?: number;
+  /** phase 16: barracks / airfield — units it launches (production or spawnUnit, not guards / hold) get a move order to this point; missing = old behaviour (march off / side rally) */
+  rallyPoint?: Vec2;
   /** 13d: units speed-limited by one matchSpeed command (id from state.nextId, tick it was given); released when no slow member is left */
   speedGroup?: { id: number; tick: number };
   /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
@@ -235,6 +237,8 @@ export interface GameState {
   gridVersion?: number;
   /** per side: remembered danger spots for truck routing (logistics); missing = none */
   danger?: Record<Side, DangerMark[]>;
+  /** phase 16: finished terrain works — tile index (y * width + x) -> terrain type id; applied over World.map by the grid (load / restart too); missing = none */
+  terrainEdits?: Record<number, string>;
 }
 
 // ---------------------------------------------------------------- commands (UI -> sim)
@@ -256,6 +260,8 @@ export type Command =
   | { type: 'setFireTarget'; side: Side; entityId: EntityId; point: Vec2 | null; watchRadius?: number }
   /** rules.squads: set (point) or clear (null) the side's rally point */
   | { type: 'setRally'; side: Side; point: Vec2 | null }
+  /** phase 16: per-building rally point of an own barracks / airfield (any point on the map; null = clear) */
+  | { type: 'setBuildingRally'; side: Side; entityId: EntityId; point: Vec2 | null }
   /** rules.squads: every unit holding at the rally point attacks */
   | { type: 'releaseSquad'; side: Side }
   /** ammoTypeId null = automatic production of all the factory's types (default) */
@@ -318,7 +324,7 @@ export interface Grid {
   terrain: Uint8Array;
   /** structure entity id occupying the tile, 0 = free */
   occupancy: Int32Array;
-  /** bumped whenever occupancy changes; pathfinding caches key on it */
+  /** bumped whenever occupancy or terrain (phase 16 terrain works) changes; pathfinding caches key on it */
   version: number;
 }
 

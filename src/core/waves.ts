@@ -8,7 +8,7 @@
  * 'commandRejected' event carrying a synthetic 'build' command.
  */
 import type { Command, SimContext } from './types';
-import { ownPlanAt, placeStructure, spawnUnit } from './economy';
+import { ownPlanAt, placeStructure, spawnUnit, terrainWorkAt } from './economy';
 import { footprint } from './defs';
 import { canPlace } from './grid';
 
@@ -44,7 +44,8 @@ function placeBuilds(ctx: SimContext, wi: number): void {
     const fp = footprint(ctx.defs, b.defId);
     if (!fp) { ctx.events.push({ type: 'commandRejected', command, reason: 'unknown structure' }); continue; }
     if (!canPlace(ctx.grid, ctx.defs, ctx.world, wave.side, b.x, b.y, fp.w, fp.h, b.defId) ||
-        ownPlanAt(ctx, wave.side, b.x, b.y, fp.w, fp.h)) { // 14a: own plans reserve their spot
+        ownPlanAt(ctx, wave.side, b.x, b.y, fp.w, fp.h) || // 14a: own plans reserve their spot
+        terrainWorkAt(ctx, b.x, b.y, fp.w, fp.h)) { // phase 16: terrain work sites aren't in the grid
       ctx.events.push({ type: 'commandRejected', command, reason: 'cannot place here' });
       continue;
     }

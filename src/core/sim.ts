@@ -5,10 +5,11 @@
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
 import { buildDefIndex } from './defs';
-import { createGrid, occupy } from './grid';
+import { createGrid, occupy, resetTerrain } from './grid';
 import { makeRng } from './rng';
 import { SpatialHash } from './spatial';
 import { applyCommand, placeStructure, updateEconomy, updateProduction, updateQueue } from './economy';
+import { isTerrainWork } from './stats';
 import { updateConstruction } from './construction';
 import { updateUpkeep } from './upkeep';
 import { updateWaves, wavesExhausted } from './waves';
@@ -91,9 +92,13 @@ export class Simulation {
     const st = structuredClone(state) as SavedState;
     st.danger ??= { player: [], enemy: [] };
     this.state = st;
+    // Phase 16: the map with the finished terrain works of this state (none = the plain map, e.g. a restart).
+    resetTerrain(this.grid, this.world, this.defs, st.terrainEdits);
     this.grid.occupancy.fill(0);
+    const ctx = this.context([]);
     for (const e of Object.values(st.entities)) {
-      if (e.tile && !e.planned) occupy(this.grid, e.id, e.tile.x, e.tile.y, e.tile.w, e.tile.h); // 14a: plans don't block
+      // 14a: plans don't block; phase 16: terrain works neither
+      if (e.tile && !e.planned && !isTerrainWork(ctx, e)) occupy(this.grid, e.id, e.tile.x, e.tile.y, e.tile.w, e.tile.h);
     }
     // Paths remember the grid version they were computed for, so the version must survive too.
     if (typeof st.gridVersion === 'number') {

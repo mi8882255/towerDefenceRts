@@ -50,7 +50,7 @@ function crossCheck(w: World): string[] {
   const units = idSet('units', w.units);
   const buildings = idSet('buildings', w.buildings);
   const upgrades = idSet('upgrades', w.upgrades);
-  idSet('terrainTypes', w.terrainTypes);
+  const terrains = idSet('terrainTypes', w.terrainTypes);
   const spawns = idSet('map.spawns', w.map.spawns);
 
   // Tower/unit/building ids share a namespace for structure defIds and unlock effects,
@@ -110,6 +110,15 @@ function crossCheck(w: World): string[] {
     });
     if (b.truckUnit !== undefined && !units.has(b.truckUnit)) {
       err(`buildings[${i}].truckUnit`, `unknown unit '${b.truckUnit}'`);
+    }
+    // phase 16: terrain works
+    if (b.kind === 'terrain' && !b.terrainWork) err(`buildings[${i}].terrainWork`, "required for kind 'terrain'");
+    if (b.terrainWork) {
+      if (b.kind !== 'terrain') err(`buildings[${i}].terrainWork`, "only allowed for kind 'terrain'");
+      if (!terrains.has(b.terrainWork.to)) err(`buildings[${i}].terrainWork.to`, `unknown terrain type '${b.terrainWork.to}'`);
+      b.terrainWork.from.forEach((t, j) => {
+        if (!terrains.has(t)) err(`buildings[${i}].terrainWork.from[${j}]`, `unknown terrain type '${t}'`);
+      });
     }
     if (b.engineerUnit !== undefined) {
       const u = w.units.find((x) => x.id === b.engineerUnit);
@@ -211,6 +220,10 @@ function crossCheck(w: World): string[] {
     }
     const fw = b ? b.w : 1;
     const fh = b ? b.h : 1;
+    if (b?.kind === 'terrain') {
+      err(`${p}.defId`, `'${s.defId}' is a terrain work: it cannot be pre-placed (edit the map instead)`);
+      return;
+    }
     if (!inMap(s.x, s.y, fw, fh)) {
       err(p, `footprint ${fw}x${fh} at (${s.x}, ${s.y}) is out of map bounds`);
       return;

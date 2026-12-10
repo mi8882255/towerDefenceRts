@@ -15,6 +15,7 @@ import { langSwitcher } from './lang-switch';
 import { bar, btn, h } from './dom';
 import type { AmbushDraft, OrderPick } from './orders';
 import { QUEUE_MAX } from '../core/economy';
+import { hasBuildingRally, isTerrainWork, terrainWorkTip } from './terrain-work';
 import { artilleryEffectNote, artilleryOf, needsLab, queueItems, repairStatus } from './orders';
 import {
   artilleryControl, artilleryKey, check, groupInfo, groupInfoKey, guardControl, orderSig, ordersKey, ordersPanel, productionControl, statCtx,
@@ -41,6 +42,9 @@ export interface HudCallbacks {
   /** rally point placement mode (next map click sets the rally point) */
   getRallyPick(): boolean;
   setRallyPick(on: boolean): void;
+  /** phase 16b: per-building rally point placement mode (next map click sets the selected barracks / airfield rally point) */
+  getBuildingRallyPick(): boolean;
+  setBuildingRallyPick(on: boolean): void;
   /** phase 9c: replace the selection (own units from the group panel, guards list) */
   selectMany(ids: number[]): void;
   /** phase 9c: map-click mode of the orders panel (entrench / ambush spot, guard target) */
@@ -425,6 +429,7 @@ export class Hud {
     if (key === this.keys.build) return;
     this.keys.build = key;
     const grid = h('div', { class: 'build-grid' });
+    const tgrid = h('div', { class: 'build-grid' }); // 16b: terrain works
     list.forEach((d, i) => {
       const isTower = defs.towers.has(d.id);
       const sz = structureSize(defs, d.id);
@@ -435,6 +440,7 @@ export class Hud {
         `${t('help.hp')} ${d.hp}`,
         weapons.length ? `${t('help.weapons')}: ${weapons.join(', ')}` : '',
         d.ammoCapacity ? `${t('help.ammo')}: ${d.infiniteAmmo || world.rules.infiniteAmmo ? t('help.infinite') : d.ammoCapacity}` : '',
+        isTerrainWork(d) ? terrainWorkTip(defs, d) : '',
         i < 9 ? t('hud.hotkey', { n: i + 1 }) : '',
         t('queue.shiftTip'),
       ].filter(Boolean).join('\n');
@@ -454,12 +460,15 @@ export class Hud {
         h('span', { class: 'bcost', text: `${d.cost}$${isTower ? '' : ` · ${sz.w}×${sz.h}`}` }),
       );
       const cell = h('div', { class: 'build-cell' }, b, this.helpBtn(d.id));
-      grid.append(cell);
+      (isTerrainWork(d) ? tgrid : grid).append(cell);
     });
     const q = planQuota(statCtx(this.sim), this.side);
     const head = h('h3', { text: t('hud.build') });
     if (q) head.append(' ', h('span', { class: `tag plan-count${q.n >= q.max ? ' bad' : ''}`, text: t('plan.count', { n: q.n, max: q.max }), title: t('plan.countTip') }));
-    this.buildEl.replaceChildren(head, list.length ? grid : h('div', { class: 'muted', text: t('hud.nothingAvailable') }));
+    const hasTerrain = tgrid.childElementCount > 0;
+    this.buildEl.replaceChildren(head,
+      grid.childElementCount > 0 || !list.length ? (list.length ? grid : h('div', { class: 'muted', text: t('hud.nothingAvailable') })) : h('span'),
+      ...(hasTerrain ? [h('div', { class: 'build-group', text: t('build.groupTerrain') }), tgrid] : []));
   }
 
   // ---------------------------------------------------------------- allied units, launch buildings, rally point
@@ -767,6 +776,7 @@ export class Hud {
       e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, !!e.planned, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
       e.kind === 'tower' ? artilleryKey(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])) : '',
+      e.rallyPoint ? `${e.rallyPoint.x.toFixed(1)},${e.rallyPoint.y.toFixed(1)}` : '-', this.cb.getBuildingRallyPick(),
     ].join('|');
     if (key === this.keys.ctrl) return;
     this.keys.ctrl = key;
@@ -775,6 +785,15 @@ export class Hud {
     if (own && sendsUnits && e.kind === 'unit') children.push(...ordersPanel(this.ordersUi, [e.id]));
     if (own && e.kind === 'tower') children.push(...artilleryControl(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])));
     if (own && bDef?.kind === 'factory') children.push(...productionControl(this.ordersUi, e));
+    if (own && side && sendsUnits && hasBuildingRally(defs, e, side)) {
+      const pick = this.cb.getBuildingRallyPick();
+      const r = e.rallyPoint;
+      children.push(h('h4', { text: t('hud.rallyBuilding') }), h('div', { class: 'row wrap' },
+        btn(pick ? t('hud.rallyPicking') : r ? t('hud.rallyBuildingMove') : t('hud.rallyBuilding'), () => this.cb.setBuildingRallyPick(!pick), { class: `small${pick ? ' active' : ''}`, title: t('hud.rallyBuildingTip') }),
+        r && btn(t('hud.rallyBuildingClear'), () => { this.cb.setBuildingRallyPick(false); this.cb.issue({ type: 'setBuildingRally', side, entityId: e.id, point: null }); }, { class: 'small ghost' }),
+        h('span', { class: 'muted small-text', text: r ? t('hud.rallyBuildingSet', { x: Math.round(r.x), y: Math.round(r.y) }) : t('hud.rallyBuildingNone') })));
+      if (pick) children.push(h('div', { class: 'pick-hint small-text', text: t('hud.rallyBuildingPick') }));
+    }
     // launch units from this building
     if (own && sendsUnits && bDef && e.buildRemaining <= 0) {
       const launch = world.units.filter((u) => u.requiresBuilding === bDef.id);

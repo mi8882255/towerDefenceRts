@@ -15,7 +15,7 @@ import type { SpatialHash } from './spatial';
 import { findPath } from './pathfinding';
 import { isRoad } from './grid';
 import { type PathMode, moveCostAt, pathMode, scalesWithTerrain } from './terrain';
-import { camoHidden, entityStat } from './stats';
+import { camoHidden, entityStat, isTerrainWork } from './stats';
 import { acquireTarget, canShoot, engageableTarget, resetSpotting, weaponHasAmmo } from './combat';
 import { updateGuard, updateOrderedUnit, updateSpeedGroups } from './orders';
 import { updateBuilder } from './construction';
@@ -136,6 +136,7 @@ function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
   for (const t of Object.values(ctx.state.entities)) {
     if (t.side === e.side || t.kind === 'unit') continue;
     if (camoHidden(ctx, t)) continue; // phase 13c: a hidden structure is not a known goal
+    if (isTerrainWork(ctx, t)) continue; // phase 16: nor a terrain work site
     const d = Math.hypot(t.x - e.x, t.y - e.y);
     if (d < anyD) { any = t; anyD = d; }
     if (t.kind !== 'building') continue;

@@ -9,7 +9,7 @@
 import type { Layer, Side } from './schema';
 import type { DefIndex, Entity, GameState, Projectile, SimContext, Vec2, WeaponState } from './types';
 import type { SpatialHash } from './spatial';
-import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
+import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, isTerrainWork, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
@@ -98,10 +98,13 @@ interface WeaponCtx {
   indirect: boolean; auto: boolean;
   /** 15d: watch zone — only enemies detected inside it */
   zone: { x: number; y: number; r: number } | null;
+  /** phase 16: friendlyFire weapon — automatic / watch targets need no own entity within this distance (0 = off) */
+  clear: number;
 }
 
 function weaponCtx(ctx: SimContext, e: Entity, weaponId: string): WeaponCtx {
-  const indirect = ctx.defs.weapons.get(weaponId)?.indirect === true;
+  const wd = ctx.defs.weapons.get(weaponId);
+  const indirect = wd?.indirect === true;
   return {
     range: weaponStat(ctx, e, weaponId, 'range'),
     minRange: ctx.defs.weapons.get(weaponId)?.minRange ?? 0,
@@ -110,6 +113,7 @@ function weaponCtx(ctx: SimContext, e: Entity, weaponId: string): WeaponCtx {
     detAcc: entityStat(ctx, e, 'detectionAccuracy'),
     indirect, auto: indirect && ctx.world.rules.artillery.autoTarget,
     zone: indirect ? watchZone(e) : null,
+    clear: wd?.friendlyFire === true ? ctx.world.rules.artillery.autoTargetClearance : 0,
   };
 }
 
@@ -118,8 +122,15 @@ function selfSees(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boolean 
   return entityDist(e, t) <= w.detRange && !(effectiveStealth(ctx, t) > w.detAcc);
 }
 
+/** e has an attack order on t (13d) — an explicit target. */
+function ordered(e: Entity, t: Entity): boolean {
+  return e.order?.type === 'attack' && e.order.targetId === t.id;
+}
+
 function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boolean {
   if (t.side === e.side || !isAlive(ctx, t)) return false;
+  // Phase 16: a terrain work site is never picked automatically (an attack order may still name it).
+  if (t.kind === 'building' && isTerrainWork(ctx, t) && !ordered(e, t)) return false;
   if (!w.layers.includes(t.layer)) return false;
   const d = entityDist(e, t);
   if (d > w.range || d < w.minRange) return false;
@@ -128,8 +139,28 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
   if (selfSees(ctx, e, t, w) || guardSees(ctx, e, t)) return true; // phase 9b: guards also shoot what their structure sees
   // Phase 15: indirect fire at what any own entity detects (spotters) — on its own only with autoTarget,
   // an attack order's target always.
-  if (!w.indirect || !(w.auto || (e.order?.type === 'attack' && e.order.targetId === t.id))) return false;
+  if (!w.indirect || !(w.auto || ordered(e, t))) return false;
   return spotted(ctx, e.side, t);
+}
+
+/**
+ * Phase 16 (rules.artillery.autoTargetClearance): an own living entity of `side` (unit or structure; not a plan,
+ * not a terrain work) within `r` of target t (its centre to the entity's shape) — automatic fire of a
+ * friendlyFire weapon skips such a target.
+ */
+function ownNear(ctx: SimContext, spatial: SpatialHash, side: Side, t: Entity, r: number): boolean {
+  for (const v of spatial.queryRadius(t.x, t.y, r + structMargin(ctx.defs))) {
+    if (v.side !== side || v.planned || !isAlive(ctx, v)) continue;
+    if (v.kind === 'building' && isTerrainWork(ctx, v)) continue;
+    if (distTo(t.x, t.y, v) <= r + 1e-9) return true;
+  }
+  return false;
+}
+
+/** Automatic choice (not an attack order's focus): validTarget plus the friendly-fire clearance. */
+function autoValid(ctx: SimContext, spatial: SpatialHash, e: Entity, t: Entity, w: WeaponCtx): boolean {
+  if (!validTarget(ctx, e, t, w)) return false;
+  return !(w.clear > 0 && ownNear(ctx, spatial, e.side, t, w.clear));
 }
 
 // ---------------------------------------------------------------- phase 15: spotters, indirect fire
@@ -236,7 +267,7 @@ function clusterTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, ws: Wea
   let best: Entity | null = null;
   let bn = -1;
   for (const t of spatial.queryRadius(e.x, e.y, w.range + margin * (e.kind === 'building' ? 2 : 1))) {
-    if (!validTarget(ctx, e, t, w)) continue;
+    if (!autoValid(ctx, spatial, e, t, w)) continue;
     let n = 1;
     if (R > 0) {
       for (const v of spatial.queryRadius(t.x, t.y, R + margin)) {
@@ -263,7 +294,7 @@ export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, 
   if (w.indirect) return clusterTarget(ctx, spatial, e, ws, w);
   if (ws.targetId !== null) {
     const cur = ctx.state.entities[ws.targetId];
-    if (cur && validTarget(ctx, e, cur, w)) return cur;
+    if (cur && autoValid(ctx, spatial, e, cur, w)) return cur;
   }
   const r = e.guardOf !== undefined ? w.range : Math.min(w.range, w.detRange);
   if (r <= 0) return null;
@@ -271,7 +302,7 @@ export function acquireTarget(ctx: SimContext, spatial: SpatialHash, e: Entity, 
   let bp = -Infinity, ba = Infinity, bd = Infinity;
   const margin = structMargin(ctx.defs) * (e.kind === 'building' ? 2 : 1);
   for (const t of spatial.queryRadius(e.x, e.y, r + margin)) {
-    if (!validTarget(ctx, e, t, w)) continue;
+    if (!autoValid(ctx, spatial, e, t, w)) continue;
     const p = targetPriority(ctx, e, t);
     const a = Math.abs(angleDiff(ws.angle, bearing(e, t)));
     const d = entityDist(e, t);
@@ -528,7 +559,10 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile, dying: Dyi
   ctx.events.push({ type: 'impact', x: p.tx, y: p.ty, radius: ammo.splashRadius, ammoTypeId: p.ammoTypeId });
   const target = p.targetId !== null ? ctx.state.entities[p.targetId] : undefined;
   const layer: Layer = p.layer;
-  const vs = (t: Entity) => ammo.vsArmor[getDef(ctx, t).armorClass] ?? 1;
+  // Phase 16: friendly fire on own dug-in units / own structures × rules.artillery.friendlyDugInMul.
+  const dugMul = ctx.world.rules.artillery.friendlyDugInMul;
+  const vs = (t: Entity) => (ammo.vsArmor[getDef(ctx, t).armorClass] ?? 1) *
+    (dugMul !== 1 && t.side === p.side && (t.kind !== 'unit' || dugIn(t)) ? dugMul : 1);
 
   if (p.hit && target && isAlive(ctx, target)) {
     applyDamage(ctx, target, p.damage * vs(target), p.side, p.sourceId, dying);
@@ -557,6 +591,12 @@ function impact(ctx: SimContext, spatial: SpatialHash, p: Projectile, dying: Dyi
     const amount = p.damage * vs(v) * (1 - d / R);
     if (amount > 0) applyDamage(ctx, v, amount, p.side, p.sourceId, dying);
   }
+}
+
+/** Phase 16: a unit dug in — entrenched (behaviour / order) or an entrench / ambush order that finished digging. */
+function dugIn(u: Entity): boolean {
+  const o = u.order;
+  return u.state === 'entrenched' || ((o?.type === 'entrench' || o?.type === 'ambush') && o.dug);
 }
 
 /** A target brought to 0 hp in a batch of impacts, finished at the end of the batch. */

@@ -101,6 +101,9 @@ describe('ref metadata in the schema', () => {
     const factory = w.buildings.find((b: any) => b.kind === 'factory');
     w.rules.fuel = { ...(w.rules.fuel ?? {}), ammoType: factory?.produces?.[0] ?? w.ammoTypes[0].id };
     w.units.push({ ...structuredClone(w.units[0]), id: 'launched_x', requiresBuilding: w.buildings[0].id });
+    // phase 16 refs: terrain work
+    w.buildings.push({ id: 'tw_x', name: 'Road works', kind: 'terrain', cost: 1, hp: 10, armorClass: w.armorClasses[0].id,
+      detectionRange: 0, w: 1, h: 1, terrainWork: { to: w.terrainTypes[0].id, from: [w.terrainTypes[1].id] } });
     expect(validateWorld(w).errors).toEqual([]);
 
     const hits: { path: (string | number)[]; key: boolean }[] = [];

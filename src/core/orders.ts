@@ -54,7 +54,7 @@
 import type { Side, UnitDef } from './schema';
 import type { AmbushTrigger, Command, Entity, EntityId, GameState, SimContext, UnitOrder, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
-import { entityAbilities, effectiveStealth, entityStat, hasAbility, weaponStat, weaponTargets } from './stats';
+import { camoTerrainMul, entityAbilities, effectiveStealth, entityStat, hasAbility, isTerrainWork, unitCamoCandidate, weaponStat, weaponTargets } from './stats';
 import { bombardReach, canEngage, canShoot, distTo, engageableTarget, entityDist, hasIndirect, pointSight, resetSpotting } from './combat';
 import { computePath, moveAlongPath } from './movement';
 import { beginResupply } from './sustain';
@@ -152,6 +152,11 @@ function setStandingOrder(e: Entity, order: UnitOrder): void {
 /** Phase 12: hold where it stands (orderUnits hold, spawnUnit.hold, a stranded retreat). */
 export function holdHere(e: Entity): void {
   setStandingOrder(e, { type: 'hold', x: e.x, y: e.y });
+}
+
+/** Phase 16: a unit launched by a building with a rallyPoint attack-moves there, then holds (air units circle). */
+export function sendToRally(e: Entity, p: Vec2): void {
+  setStandingOrder(e, { type: 'move', x: p.x, y: p.y, attack: true, arrived: false });
 }
 
 /**
@@ -617,7 +622,7 @@ export function onFired(ctx: SimContext, e: Entity): void {
 function camoStructure(ctx: SimContext, e: Entity): boolean {
   if (e.kind === 'unit') return false;
   const d = e.kind === 'tower' ? ctx.defs.towers.get(e.defId) : ctx.defs.buildings.get(e.defId);
-  return d?.camouflage === true;
+  return d?.camouflage === true && !isTerrainWork(ctx, e);
 }
 
 /** Largest half-diagonal of a building footprint (spatial query margin). */
@@ -631,12 +636,22 @@ function maxHalfDiag(ctx: SimContext): number {
  * 13c: a camouflaged structure with an enemy unit within rules.construction.camoRevealRange (edge
  * distance) is revealed for this tick (revealed ≥ dt: it lasts through this tick's combat and the
  * views taken after the tick; re-checked every tick).
+ * Phase 16: the range is × the terrain camoRevealMul at the hider's centre tile (null there = no camouflage
+ * anyway, skipped); rules.orders.camoRevealRange does the same for dug-in camouflaged units (ambush + camouflage).
  */
 function revealCamoByProximity(ctx: SimContext, spatial: SpatialHash, ents: Entity[]): void {
-  const r = ctx.world.rules.construction.camoRevealRange;
+  const rs = ctx.world.rules.construction.camoRevealRange;
+  const ru = ctx.world.rules.orders.camoRevealRange;
   let margin = -1;
   for (const e of ents) {
-    if (e.hp <= 0 || !camoStructure(ctx, e)) continue;
+    if (e.hp <= 0) continue;
+    let r: number;
+    if (camoStructure(ctx, e)) r = rs;
+    else if (ru > 0 && unitCamoCandidate(ctx, e)) r = ru;
+    else continue;
+    const mul = camoTerrainMul(ctx, e);
+    if (mul === null) continue;
+    if (mul !== 1) r *= mul;
     if (margin < 0) margin = maxHalfDiag(ctx);
     for (const u of spatial.queryRadius(e.x, e.y, r + margin)) {
       if (u.kind !== 'unit' || u.side === e.side || u.hp <= 0 || ctx.state.entities[u.id] !== u) continue;
@@ -709,7 +724,7 @@ const GUARD_REPATH = 0.5;
 function guardableError(ctx: SimContext, side: Entity['side'], id: EntityId): string | null {
   if (!ctx.world.rules.guards.enabled) return 'guards are disabled';
   const s = ctx.state.entities[id];
-  if (!s || s.kind === 'unit' || s.side !== side || s.hp <= 0) return 'invalid guard target';
+  if (!s || s.kind === 'unit' || s.side !== side || s.hp <= 0 || isTerrainWork(ctx, s)) return 'invalid guard target';
   if (s.buildRemaining > 0) return 'structure is under construction';
   return null;
 }

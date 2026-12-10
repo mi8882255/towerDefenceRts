@@ -26,7 +26,7 @@ const Pos = z.number().nonnegative();
  */
 export type RefTarget =
   | 'armorClasses' | 'ammoTypes' | 'weapons' | 'towers' | 'units' | 'buildings'
-  | 'structures' | 'anyDef' | 'upgrades' | 'spawns';
+  | 'structures' | 'anyDef' | 'upgrades' | 'spawns' | 'terrainTypes';
 /** An `Id` that refers to an item of another collection. */
 const Ref = (to: RefTarget) => Id.meta({ ref: to });
 
@@ -206,6 +206,7 @@ export const BuildingKindSchema = z.enum([
   'airfield',// spawn point for allied air units
   'lab',     // required to research global upgrades (optional)
   'extractor', // earns money (income); usually must stand on a resource deposit
+  'terrain', // phase 16: terrain work (road laying, forest clearing): a plan / site like any structure; when finished it vanishes and its tiles become terrainWork.to
 ]);
 export type BuildingKind = z.infer<typeof BuildingKindSchema>;
 
@@ -220,6 +221,10 @@ export const BuildingSchema = z.object({
   buildTime: z.number().nonnegative().default(5).describe('Construction time, seconds (with rules.construction.crews: at the full crew)'),
   crew: z.number().int().positive().default(2).describe('Phase 13: builders for the full build speed when rules.construction.crews.enabled (fewer = proportionally slower)'),
   camouflage: z.boolean().default(false).describe('Phase 13: hidden from the enemy unless revealed by firing or an enemy within rules.construction.camoRevealRange (e.g. a hidden field depot)'),
+  terrainWork: z.object({
+    to: Ref('terrainTypes').describe('Terrain the footprint tiles become when the work is finished'),
+    from: z.array(Ref('terrainTypes')).min(1).describe('Terrain the work may be placed on (every footprint tile); the buildable flag of terrain is ignored for terrain works'),
+  }).optional().describe("Phase 16, kind 'terrain' only (required there): the terrain change it makes. A terrain work site does not block movement, is never camouflaged, has no weapons and is not targeted by auto-fire"),
   /** construction materials needed (rules.construction.materials); 0 = none */
   materials: z.number().int().nonnegative().default(0).describe('Construction materials needed when rules.construction.materials is on (e.g. 300 = three 100-cargo trucks); 0 = none'),
   /** factory: rounds per second produced */
@@ -312,6 +317,7 @@ export const TerrainTypeSchema = z.object({
   isRoad: z.boolean().default(false).describe("'road' movers may only use tiles with isRoad"),
   buildable: z.boolean().default(true).describe('Structures may be built on it'),
   resource: z.boolean().default(false).describe('Resource deposit: buildings with needsResource must cover at least one such tile'),
+  camoRevealMul: z.number().nonnegative().nullable().optional().describe('Phase 16: multiplier of the camouflage reveal range (rules.construction.camoRevealRange, rules.orders.camoRevealRange) for a camouflaged entity standing here (centre tile); none = camouflage does not work here (e.g. roads); missing = 1 (forest e.g. 0.4, sand 1.6)'),
   color: z.string().describe('Map color (#rrggbb)'),
   loc: LocSchema,
 });
@@ -397,6 +403,9 @@ export const ConstructionRulesSchema = z.object({
     maxPlans: z.number().int().positive().default(4).describe('Max not-yet-started plans per side (anti-spam)'),
   }).default({ enabled: false, maxPlans: 4 }).describe('Construction plans (phase 14)'),
   guardKeepBuilders: z.number().int().nonnegative().default(1).describe('Phase 14: with crews.guardAfter, at least this many builders of the crew stay free (not turned into guards)'),
+  guardMaxNonCombat: z.number().int().nonnegative().optional().describe('Phase 16: with crews.guardAfter, at most this many builders become guards of a finished structure without weapons (extractor, depot, lab, ...); missing = rules.guards.maxPerStructure'),
+  camoDenyRadius: z.number().nonnegative().default(0).describe('Phase 16: camouflage (units and structures) does not work within this many tiles (edge distance) of a completed enemy structure; 0 = off'),
+  maxTerrainPlans: z.number().int().nonnegative().default(16).describe("Phase 16: max not-yet-started terrain-work plans (kind 'terrain') per side; they do not count toward plans.maxPlans"),
 });
 export type ConstructionRules = z.infer<typeof ConstructionRulesSchema>;
 
@@ -406,6 +415,7 @@ export const LogisticsRulesSchema = z.object({
   dangerHpFraction: Prob.default(0.5).describe('0..1: a hit marks a danger spot when it leaves the supply unit at or below this fraction of its max hp (1 = any damage, 0 = only when destroyed)'),
   dangerRadius: z.number().nonnegative().default(3).describe('Radius of a remembered danger spot, tiles'),
   topUpStructures: z.boolean().default(true).describe('Idle trucks keep filling own towers / buildings with weapons up to full ammo capacity (lowest priority, after every real request), so stationary defenses stockpile over time'),
+  constructionTrucks: z.number().int().nonnegative().default(0).describe('Phase 16: per side, at least this many trucks (if the side has them) serve construction materials requests first whenever any exist, so a site is not starved by resupply; 0 = no reservation'),
   avoidVisibleThreats: z.boolean().default(true).describe('Trucks also avoid routes within weapon range of enemy towers / entrenched units currently seen by any own entity'),
 });
 export type LogisticsRules = z.infer<typeof LogisticsRulesSchema>;
@@ -445,6 +455,7 @@ export const OrdersRulesSchema = z.object({
   camoStealth: Prob.default(0.85).describe('Stealth of a dug-in camouflaged unit (seen only by observers with detectionAccuracy >= this)'),
   revealTime: z.number().nonnegative().default(4).describe('Seconds a camouflaged unit stays revealed after firing'),
   camoDetectionMul: z.number().positive().default(1).describe('Phase 15: detectionRange multiplier of hidden (camouflaged, not revealed) units and structures — camouflage costs vision'),
+  camoRevealRange: z.number().nonnegative().default(0).describe('Phase 16: an enemy unit within this many tiles (× terrain camoRevealMul) sees a dug-in camouflaged unit (revealed like by firing, for that tick); 0 = off (only detection accuracy / firing reveal it, as before)'),
 });
 export type OrdersRules = z.infer<typeof OrdersRulesSchema>;
 
@@ -489,7 +500,9 @@ export const RulesSchema = z.object({
     blindScatterMul: z.number().positive().default(3).describe('Scatter multiplier for bombarding a point nobody sees (needs the blindFire ability)'),
     autoTarget: z.boolean().default(true).describe('Indirect weapons pick spotted targets on their own; false = only on bombard orders and what they see themselves'),
     maxWatchRadius: z.number().positive().default(4).describe('Phase 15: max radius of a watch zone (fire only at enemies detected inside it)'),
-  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true, maxWatchRadius: 4 }).describe('Artillery / indirect fire (phase 15)'),
+    friendlyDugInMul: Prob.default(1).describe('Phase 16: friendly-fire damage multiplier for own units dug in (entrench / ambush, dug) and own structures; 1 = full'),
+    autoTargetClearance: z.number().nonnegative().default(0).describe('Phase 16: automatic targeting (incl. watch zones) skips a target with an own entity within this many tiles of it (friendlyFire weapons only); bombard orders ignore it; 0 = off'),
+  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true, maxWatchRadius: 4, friendlyDugInMul: 1, autoTargetClearance: 0 }).describe('Artillery / indirect fire (phase 15)'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
   production: z.object({
     enabled: z.boolean().default(false).describe('Phase 13: units take produceTime to make; each launch site (building or spawn point) makes one at a time, in order'),

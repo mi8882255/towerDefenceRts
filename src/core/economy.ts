@@ -9,11 +9,11 @@
 import type { Role, Side } from './schema';
 import type { Command, Entity, EntityId, ProductionItem, SimContext, Vec2, WeaponState } from './types';
 import { footprint } from './defs';
-import { canPlace, occupy, release } from './grid';
-import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, weaponAmmoTypes } from './stats';
+import { canPlace, occupy, release, setTerrain } from './grid';
+import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isTerrainWork, isUnlocked, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
-import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere } from './orders';
+import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -159,7 +159,7 @@ export function placeStructure(ctx: SimContext, side: Side, defId: string, x: nu
     return e;
   }
   ctx.state.entities[e.id] = e;
-  occupy(ctx.grid, e.id, x, y, fp.w, fp.h);
+  if (!isTerrainWork(ctx, e)) occupy(ctx.grid, e.id, x, y, fp.w, fp.h); // phase 16: terrain works never block
   return e;
 }
 
@@ -172,7 +172,7 @@ export function startPlan(ctx: SimContext, e: Entity): void {
   e.hp = startingHp(ctx, entityStat(ctx, e, 'hp'));
   e.ammo = initialAmmo(ctx, e, ctx.world.rules.startAmmo.builtStructures);
   const t = e.tile!;
-  occupy(ctx.grid, e.id, t.x, t.y, t.w, t.h);
+  if (!isTerrainWork(ctx, e)) occupy(ctx.grid, e.id, t.x, t.y, t.w, t.h);
   ctx.events.push({ type: 'constructionStarted', entityId: e.id });
 }
 
@@ -182,11 +182,58 @@ export function cancelPlan(ctx: SimContext, e: Entity): void {
   removeEntity(ctx, e.id);
 }
 
-/** Phase 14a: the side's not-yet-started construction plans. */
-export function planCount(ctx: SimContext, side: Side): number {
+/**
+ * Phase 14a: the side's not-yet-started construction plans (counted against rules.construction.plans.maxPlans).
+ * Phase 16: `terrain` = count terrain-work plans instead (rules.construction.maxTerrainPlans); they are not in the default count.
+ */
+export function planCount(ctx: SimContext, side: Side, terrain = false): number {
   let n = 0;
-  for (const e of Object.values(ctx.state.entities)) if (e.planned && e.side === side) n++;
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.planned && e.side === side && isTerrainWork(ctx, e) === terrain) n++;
+  }
   return n;
+}
+
+/**
+ * Phase 16: a started terrain work site (any side — sites are visible; plans are not, see ownPlanAt) overlapping the w×h
+ * footprint at (x, y), other than `except`. Terrain works are not in the grid, so canPlace doesn't see them.
+ */
+export function terrainWorkAt(ctx: SimContext, x: number, y: number, w: number, h: number, except?: Entity): Entity | null {
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e === except || e.planned || !e.tile || e.hp <= 0 || !isTerrainWork(ctx, e)) continue;
+    const t = e.tile;
+    if (x < t.x + t.w && t.x < x + w && y < t.y + t.h && t.y < y + h) return e;
+  }
+  return null;
+}
+
+/**
+ * Phase 16: why `side` can't build `defId` with top-left tile (x, y) right now (placement only — money, lock and plan
+ * limits are not checked), or null: canPlace (terrain-work aware), own plans, terrain work sites. For UI previews.
+ */
+export function placementError(ctx: SimContext, side: Side, defId: string, x: number, y: number): 'cannot place here' | null {
+  const fp = footprint(ctx.defs, defId);
+  if (!fp) return 'cannot place here';
+  if (!canPlace(ctx.grid, ctx.defs, ctx.world, side, x, y, fp.w, fp.h, defId)) return 'cannot place here';
+  if (ownPlanAt(ctx, side, x, y, fp.w, fp.h) || terrainWorkAt(ctx, x, y, fp.w, fp.h)) return 'cannot place here';
+  return null;
+}
+
+/**
+ * Phase 16: a finished terrain work disappears and its footprint becomes terrainWork.to (GameState.terrainEdits,
+ * grid.version++). No refund, no 'destroyed' (construction.ts already sent 'built' for it).
+ */
+export function completeTerrainWork(ctx: SimContext, e: Entity): void {
+  const work = ctx.defs.buildings.get(e.defId)?.terrainWork;
+  const t = e.tile;
+  if (work && t) {
+    const tiles = setTerrain(ctx.grid, ctx.defs, t.x, t.y, t.w, t.h, work.to);
+    if (tiles.length) {
+      const edits = (ctx.state.terrainEdits ??= {});
+      for (const i of tiles) edits[i] = work.to;
+    }
+  }
+  removeEntity(ctx, e.id);
 }
 
 /**
@@ -208,7 +255,8 @@ export function removeEntity(ctx: SimContext, id: EntityId): void {
   const gone = st.entities[id];
   if (!gone) return;
   delete st.entities[id];
-  if (gone.tile && !gone.planned) release(ctx.grid, id); // a plan never occupied its tiles
+  // a plan / a terrain work (phase 16) never occupied its tiles
+  if (gone.tile && !gone.planned && !isTerrainWork(ctx, gone)) release(ctx.grid, id);
   for (const e of Object.values(st.entities)) {
     for (const w of e.weapons) if (w.targetId === id) w.targetId = null;
     if (e.trucks && e.trucks.includes(id)) e.trucks = e.trucks.filter((t) => t !== id);
@@ -246,7 +294,8 @@ function withHpDelta(ctx: SimContext, ents: Entity[], fn: () => void): void {
  */
 export function roleAllows(cmd: Command, role: Role): boolean {
   if (role === 'structures') {
-    return cmd.type !== 'spawnUnit' && cmd.type !== 'orderUnits' && cmd.type !== 'setRally' && cmd.type !== 'releaseSquad';
+    return cmd.type !== 'spawnUnit' && cmd.type !== 'orderUnits' && cmd.type !== 'setRally' && cmd.type !== 'releaseSquad' &&
+      cmd.type !== 'setBuildingRally';
   }
   if (role === 'units') return cmd.type !== 'build';
   return true;
@@ -269,12 +318,13 @@ function check(ctx: SimContext, cmd: Command): string | null {
       if (!def) return 'unknown structure';
       if (!isUnlocked(ctx, cmd.side, cmd.defId)) return 'locked';
       if (side.money < def.cost) return 'not enough money';
-      const fp = footprint(ctx.defs, cmd.defId)!;
-      if (!canPlace(ctx.grid, ctx.defs, ctx.world, cmd.side, cmd.x, cmd.y, fp.w, fp.h, cmd.defId)) return 'cannot place here';
       // Phase 14a: own plans reserve their footprint; the build only marks a plan (up to maxPlans).
-      if (ownPlanAt(ctx, cmd.side, cmd.x, cmd.y, fp.w, fp.h)) return 'cannot place here';
+      // Phase 16: terrain work sites block too; a terrain work needs its `from` terrain (canPlace).
+      if (placementError(ctx, cmd.side, cmd.defId, cmd.x, cmd.y)) return 'cannot place here';
       const plans = ctx.world.rules.construction.plans;
-      if (plans.enabled && planCount(ctx, cmd.side) >= plans.maxPlans) return 'too many plans';
+      const terrain = ctx.defs.buildings.get(cmd.defId)?.kind === 'terrain';
+      const maxPlans = terrain ? ctx.world.rules.construction.maxTerrainPlans : plans.maxPlans;
+      if (plans.enabled && planCount(ctx, cmd.side, terrain) >= maxPlans) return 'too many plans';
       side.money -= def.cost;
       placeStructure(ctx, cmd.side, cmd.defId, cmd.x, cmd.y, false, plans.enabled);
       return null;
@@ -368,7 +418,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
         (side.production ??= []).push(item);
         return null;
       }
-      const u = launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true);
+      const u = launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true, from);
       truckHome(ctx, u, from);
       return null;
     }
@@ -409,6 +459,20 @@ function check(ctx: SimContext, cmd: Command): string | null {
       resetHolders(ctx, cmd.side, false);
       return null;
     }
+    case 'setBuildingRally': {
+      // Phase 16: rally point of an own completed barracks / airfield (any point in the map; null clears).
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side || e.hp <= 0) return 'not your entity';
+      const k = e.kind === 'building' ? ctx.defs.buildings.get(e.defId)?.kind : undefined;
+      if (k !== 'barracks' && k !== 'airfield') return 'invalid launch building';
+      if (e.buildRemaining > 0 || e.planned) return 'structure is under construction';
+      const p = cmd.point;
+      if (p === null) { delete e.rallyPoint; return null; }
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
+          p.x < 0 || p.y < 0 || p.x >= ctx.grid.width || p.y >= ctx.grid.height) return 'point is outside the map';
+      e.rallyPoint = { x: p.x, y: p.y };
+      return null;
+    }
     case 'releaseSquad': {
       if (!ctx.world.rules.squads.enabled) return 'squads are disabled';
       resetHolders(ctx, cmd.side, true);
@@ -428,20 +492,25 @@ function check(ctx: SimContext, cmd: Command): string | null {
   return 'unknown command';
 }
 
-/** Spawns a paid-for unit at `at` with the spawnUnit follow-ups: squad rally, guard request, hold (phase 12). */
-function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean): Entity {
+/**
+ * Spawns a paid-for unit at `at` with the spawnUnit follow-ups: squad rally, guard request, hold (phase 12).
+ * Phase 16: launched by a building (`from`) with a rallyPoint, a combat unit with no guard request / hold attack-moves
+ * there (instead of the side's squad rally point).
+ */
+function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean, from: Entity | null): Entity {
   const def = ctx.defs.units.get(unitId)!;
   const side = ctx.state.sides[s];
   const u = spawnUnit(ctx, s, unitId, at);
+  const combat = def.behavior !== 'supply' && def.behavior !== 'engineer';
+  if (guardId !== undefined) { assignGuard(u, guardId); return u; } // phase 9b: guard request (orders.ts)
+  // Phase 12: hold where it appears (a guard request wins).
+  if (hold && combat) { holdHere(u); return u; }
+  if (combat && from?.rallyPoint) { sendToRally(u, from.rallyPoint); return u; }
   // rules.squads: gather at the rally point (up to maxHolding units wait there).
   const sq = ctx.world.rules.squads;
-  const combat = def.behavior !== 'supply' && def.behavior !== 'engineer';
   if (sq.enabled && side.rally && combat && holdingCount(ctx, s) < sq.maxHolding) {
     u.state = 'holding';
   }
-  if (guardId !== undefined) assignGuard(u, guardId); // phase 9b: guard request (orders.ts)
-  // Phase 12: hold where it appears (a guard request wins).
-  else if (hold && combat) holdHere(u);
   return u;
 }
 
@@ -488,7 +557,7 @@ export function updateProduction(ctx: SimContext, s: Side): void {
     }
     let guardId = it.guardId, hold = it.hold === true;
     if (guardId !== undefined && guardRequestError(ctx, s, guardId, def)) { guardId = undefined; hold = true; }
-    truckHome(ctx, launchUnit(ctx, s, it.unitId, at, guardId, hold), b);
+    truckHome(ctx, launchUnit(ctx, s, it.unitId, at, guardId, hold, b), b);
   }
   if (keep.length) side.production = keep;
   else delete side.production;

@@ -7,6 +7,7 @@
  */
 import type { Side, UnitDef } from '../core/schema';
 import type { AmbushTrigger, Command, Entity, EntityId, SimContext } from '../core/types';
+import { artilleryNotesText } from './terrain-work';
 import { hasAbility, isUnlocked, makeStatContext } from '../core/stats';
 import { defOf } from '../render/renderer';
 import { locName, t } from '../i18n';
@@ -205,8 +206,8 @@ export function artilleryControl(ui: OrdersUi, guns: Entity[]): Node[] {
     h('h4', { text: t('art.title') }),
     towers.length === 1 && guns.length === 1 && h('div', { class: 'row wrap' }, h('span', { class: 'lbl', text: t('ost.order') }), ...tagEls(orderTags(sim, ctx, towers[0]))),
     h('div', { class: 'row wrap' },
-      mode('bombard', t('art.bombard'), `${t('art.bombardTip')}\n${blind ? t('art.blindOk') : t('art.blindNo')}`),
-      mode('watch', t('art.watch'), t('art.watchTip', { max: fmt(rules.maxWatchRadius) })),
+      mode('bombard', t('art.bombard'), [t('art.bombardTip'), blind ? t('art.blindOk') : t('art.blindNo'), artilleryNotesText(rules)].filter(Boolean).join('\n')),
+      mode('watch', t('art.watch'), [t('art.watchTip', { max: fmt(rules.maxWatchRadius) }), artilleryNotesText(rules)].filter(Boolean).join('\n')),
       towers.length > 0 && btn(t('art.autoBtn'), () => { ui.setPick(null); for (const e of towers) ui.issue({ type: 'setFireTarget', side, entityId: e.id, point: null }); }, {
         class: 'small', disabled: !towers.some((e) => e.fireTarget), title: t('art.autoTip'),
       }),
