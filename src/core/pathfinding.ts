@@ -215,9 +215,10 @@ function isFreeRoad(grid: Grid, defs: DefIndex, i: number): boolean {
  * Centre of the free road tile nearest (Euclidean, to tile centre) to p, or null if the
  * map has none. Searches Chebyshev rings outward from p's tile; ties resolved by scan order.
  */
-export function nearestRoadTile(grid: Grid, defs: DefIndex, p: Vec2): Vec2 | null {
+/** maxDist: give up (null) beyond this distance — bounded search for callers that only care about nearby roads (big maps). */
+export function nearestRoadTile(grid: Grid, defs: DefIndex, p: Vec2, maxDist = Infinity): Vec2 | null {
   const c = clampTile(grid, p);
-  const maxR = Math.max(grid.width, grid.height);
+  const maxR = Math.min(Math.max(grid.width, grid.height), Math.ceil(maxDist + 1));
   let best: Vec2 | null = null;
   let bestD = Infinity;
   for (let r = 0; r <= maxR; r++) {
@@ -238,7 +239,7 @@ export function nearestRoadTile(grid: Grid, defs: DefIndex, p: Vec2): Vec2 | nul
       }
     }
   }
-  return best;
+  return best && Math.sqrt(bestD) <= maxDist ? best : null;
 }
 
 // ---------------------------------------------------------------- cache

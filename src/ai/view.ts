@@ -502,8 +502,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const resTiles = contest
     ? (() => { const out: { x: number; y: number }[] = []; for (let y = 0; y < grid.height; y++) for (let x = 0; x < W; x++) if (Math.hypot(x + 0.5 - hq!.x, y + 0.5 - hq!.y) <= 1.25 * Math.hypot(x + 0.5 - enemyHq!.x, y + 0.5 - enemyHq!.y)) out.push({ x, y }); return out; })()
     : zoneTiles;
-  const roadDist = (cx: number, cy: number) => {
-    const r = nearestRoadTile(grid, defs, { x: cx, y: cy });
+  const roadDist = (cx: number, cy: number, reach = ROAD_REACH) => {
+    const r = nearestRoadTile(grid, defs, { x: cx, y: cy }, reach); // bounded: callers only compare with the reach
     return r ? Math.hypot(r.x - cx, r.y - cy) : Infinity;
   };
   const isRes = (x: number, y: number) => !!defs.terrainTypes[grid.terrain[y * W + x]]?.resource;
@@ -546,7 +546,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     for (const t of zoneTiles) {
       if (!canPlace(grid, defs, world, side, t.x, t.y, w, h, id) || coversRes(t.x, t.y, w, h)) continue;
       const cx = t.x + w / 2, cy = t.y + h / 2;
-      if (roadDist(cx, cy) > ROAD_REACH + Math.max(w, h) / 2) continue;
+      if (roadDist(cx, cy, ROAD_REACH + Math.max(w, h) / 2) > ROAD_REACH + Math.max(w, h) / 2) continue;
       cands.push({ x: t.x, y: t.y, d: distHq(cx, cy), df: distFoe(cx, cy) });
     }
     cands.sort((a, b) => a.d - b.d || a.df - b.df || a.y - b.y || a.x - b.x);

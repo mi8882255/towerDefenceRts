@@ -184,6 +184,7 @@ const RAD = Math.PI / 180;
 export class Renderer {
   private terrainCache: HTMLCanvasElement | null = null;
   private terrainCacheKey = '';
+  private terrainCacheArr: Uint8Array | null = null;
   private cacheTile = 8;
   /** 13e: stat context + producing sites (site id -> progress) of the frame being drawn */
   private sc: SimContext | null = null;
@@ -274,10 +275,13 @@ export class Renderer {
 
   private drawTerrain(src: RenderSource, cam: Camera): void {
     const { grid, defs } = src;
-    const key = `${grid.width}x${grid.height}:${defs.terrainTypes.map((t) => t.color + (t.resource ? '$' : '')).join(',')}:${grid.terrain.length}:v${grid.version ?? 0}`; // 16b: terrain works mutate grid.terrain at runtime
-    if (!this.terrainCache || this.terrainCacheKey !== key) {
+    const key = `${grid.width}x${grid.height}:${defs.terrainTypes.map((t) => t.color + (t.resource ? '$' : '')).join(',')}:${grid.terrain.length}`;
+    // 16: terrain works replace the grid.terrain array (core grid.setTerrain) — rebuild on a new array, not on every
+    // grid.version bump (occupancy changes too; a full redraw of a 300×300 map per placed building would stutter)
+    if (!this.terrainCache || this.terrainCacheKey !== key || this.terrainCacheArr !== grid.terrain) {
       this.buildTerrainCache(grid, defs);
       this.terrainCacheKey = key;
+      this.terrainCacheArr = grid.terrain;
     }
     const c = this.terrainCache!;
     const ctx = this.ctx;
