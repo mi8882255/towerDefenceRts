@@ -29,6 +29,7 @@ function roadReach(w: World, from: [number, number], to: [number, number]): bool
   return false;
 }
 
+const roles0 = () => terrainRoles(base.terrainTypes);
 const combos: Partial<MapGenOptions>[] = [];
 for (const symmetry of ['mirror', 'rotate'] as const) {
   for (const lanes of [1, 2, 3, 4]) {
@@ -47,10 +48,11 @@ describe('mapgen', () => {
   });
 
   it('normalizes options (clamps, odd height)', () => {
-    const o = normalizeOptions({ width: 999, height: 20, lanes: 9, obstacles: -1, symmetry: 'rotate' });
-    expect(o.width).toBe(160);
+    const o = normalizeOptions({ width: 999, height: 20, lanes: 99, obstacles: -1, symmetry: 'rotate' });
+    expect(o.width).toBe(400);
     expect(o.height % 2).toBe(1);
-    expect(o.lanes).toBe(4);
+    expect(o.lanes).toBe(8);
+    expect(normalizeOptions({ height: 999 }).height).toBe(399);
     expect(o.obstacles).toBe(0);
   });
 
@@ -147,7 +149,7 @@ describe('mapgen', () => {
   });
 
   it('mountains / swamps / fords by options; sizes up to 160x100 keep every guarantee', () => {
-    const { world, info } = generateWorldDetailed(base, { seed: 5, width: 160, height: 100, lanes: 4, mountains: 1, swamps: 1, obstacles: 1, bridges: 3 });
+    const { world, info } = generateWorldDetailed(base, { seed: 5, width: 160, height: 99, lanes: 4, mountains: 1, swamps: 1, obstacles: 1, bridges: 3 });
     expect(info.options.height).toBe(99);
     expect(info.attempts).toBeLessThanOrEqual(8);
     const rows = world.map.rows.join('');
@@ -163,5 +165,71 @@ describe('mapgen', () => {
     expect(r.world!.meta.loc.ru?.name).toBeTruthy();
     expect(r.world!.meta.loc.uk?.briefing).toBeTruthy();
     expect(r.world!.ai.enemy).toBe('scripted');
+  });
+
+  it('17b: sand role is found by properties (forest hides camouflage, sand does not)', () => {
+    const grass = base.terrainTypes.find((t) => t.id === 'grass')!;
+    const forest = base.terrainTypes.find((t) => t.char === roles0().forest)!;
+    const sand = { ...forest, id: 'sand', char: 'd', color: '#d8c890', groundCost: (forest.groundCost ?? 2) - 0.1, camoRevealMul: 1.6, moveCost: undefined };
+    const types = [...base.terrainTypes.map((t) => (t === forest ? { ...t, camoRevealMul: 0.4 } : t)), sand];
+    const r = terrainRoles(types);
+    expect(r.forest).toBe(forest.char);
+    expect(r.sand).toBe('d');
+    expect(r.grass).toBe(grass.char);
+  });
+
+  describe('17b: large layout', () => {
+    const big = (() => {
+      const t0 = Date.now();
+      const r = generateWorldDetailed(base, { seed: 7, width: 300, height: 300, lanes: 6, bridges: 5, deposits: 14, layout: 'large' });
+      return { ...r, ms: Date.now() - t0 };
+    })();
+    it('300x300 is fast, valid, symmetric', () => {
+      expect(big.ms).toBeLessThan(5000);
+      expect(big.world.map.width).toBe(300);
+      expect(validateWorld(JSON.parse(JSON.stringify(big.world))).ok).toBe(true);
+      expect(checkSymmetry(big.world, 'mirror')).toEqual([]);
+      expect(big.info.laneYs).toHaveLength(6);
+    });
+    it('has many crossings between the halves, extra rivers, forest belts, expansion deposits', () => {
+      const { width: W, rows } = big.world.map;
+      const roles = terrainRoles(big.world.terrainTypes);
+      let crossings = 0, inside = false;
+      for (const row of rows) {
+        let open = true;
+        for (let x = W / 2 - 3; x < W / 2 + 3; x++) if (row[x] === roles.water || row[x] === roles.rock) open = false;
+        if (open && !inside) crossings++;
+        inside = open;
+      }
+      expect(crossings).toBeGreaterThanOrEqual(9);
+      // a second river on the left half and its image: some column in 30..W/2-30 holds lots of water
+      let wet = 0;
+      for (let x = 30; x < W / 2 - 30; x++) { let n = 0; for (const row of rows) if (row[x] === roles.water) n++; wet = Math.max(wet, n); }
+      expect(wet).toBeGreaterThan(80);
+      const ore = rows.join('').split(roles.ore!).length - 1;
+      expect(ore).toBeGreaterThanOrEqual(2 * 14 * 4 - 8);
+    });
+    it('every mobility reaches the enemy HQ, and no lane row is broken', () => {
+      const { world, info } = big;
+      const sim = new Simulation(world, 1);
+      const hq = world.map.structures.filter((s) => sim.defs.buildings.get(s.defId)?.kind === 'hq');
+      for (const m of ['foot', 'wheeled', 'tracked'] as const)
+        expect(findPath(sim.grid, sim.defs, m, { x: 5.5, y: info.centerY + 0.5 }, { x: hq[1].x + 1.5, y: hq[1].y + 1.5 }), m).not.toBeNull();
+      for (const y of info.laneYs) for (let x = info.hubX; x <= world.map.width - 1 - info.hubX; x++)
+        expect(world.terrainTypes.find((tt) => tt.char === world.map.rows[y][x])!.isRoad).toBe(true);
+    });
+    it('is deterministic; auto layout stays classic up to 160x100', () => {
+      const a = generateWorld(base, { seed: 3, width: 200, height: 150 });
+      expect(JSON.stringify(generateWorld(base, { seed: 3, width: 200, height: 150 }))).toBe(JSON.stringify(a));
+      const c = generateWorld(base, { seed: 3, width: 160, height: 99 });
+      expect(JSON.stringify(generateWorld(base, { seed: 3, width: 160, height: 99, layout: 'classic' }))).toBe(JSON.stringify(c));
+    });
+    it('the huge duel world is valid and symmetric', async () => {
+      const huge = (await import('../src/content/duel/02-huge.json')).default;
+      const r = validateWorld(huge);
+      expect(r.errors).toEqual([]);
+      expect(checkSymmetry(r.world!, 'mirror')).toEqual([]);
+      expect(r.world!.map.width).toBeGreaterThanOrEqual(256);
+    });
   });
 });

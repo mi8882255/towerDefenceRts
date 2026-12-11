@@ -51,6 +51,8 @@ export interface Entity {
   ammo: Record<string, number>;
   /** phase 17: a timed local upgrade in progress (UpgradeDef.upgradeTime / materials); added to `upgrades` when done; one at a time */
   upgrading?: { upgradeId: string; remaining: number; materialsNeeded: number };
+  /** phase 17: depot stock target as a fraction 0..1 of storage (setStockTarget); trucks fill it only up to this level; missing = default fill level */
+  stockTarget?: number;
   /** phase 17: extra trucks bought for this building (addTruck), on top of def.truckCount */
   extraTrucks?: number;
   /** local upgrades bought for this entity */
@@ -156,7 +158,7 @@ export interface AmbushTrigger {
 export type UnitOrder =
   | { type: 'entrench'; x: number; y: number; dug: boolean; digLeft: number }
   /** phase 12: move (attack = attack-move) to (x, y), then hold there (arrived) */
-  | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean }
+  | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean; /** phase 17: given by a building rally point (builders on it may still be recruited for construction) */ rally?: boolean }
   | { type: 'hold'; x: number; y: number }
   /** phase 15: keep firing indirect weapons at (x, y) */
   | { type: 'bombard'; x: number; y: number }
@@ -253,6 +255,8 @@ export type Command =
   | { type: 'upgradeEntity'; side: Side; entityId: EntityId; upgradeId: string }
   /** phase 17: buy one more truck for an own building with truckUnit (≤ def.maxExtraTrucks) */
   | { type: 'addTruck'; side: Side; entityId: EntityId }
+  /** phase 17: set how full an own depot is kept (fraction 0..1 of storage; null = default) */
+  | { type: 'setStockTarget'; side: Side; entityId: EntityId; fraction: number | null }
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
   /** hold: the new unit gets a hold order where it appears instead of marching off (phase 12) */
@@ -306,6 +310,8 @@ export type GameEvent =
   | { type: 'spawned'; entityId: EntityId }
   | { type: 'built'; entityId: EntityId }
   | { type: 'researched'; side: Side; upgradeId: string }
+  /** phase 17: a timed local upgrade (UpgradeDef.upgradeTime / materials) finished on the entity */
+  | { type: 'upgraded'; entityId: EntityId; upgradeId: string }
   | { type: 'commandRejected'; command: Command; reason: string }
   | { type: 'outOfAmmo'; entityId: EntityId }
   | { type: 'delivered'; truckId: EntityId; toId: EntityId; rounds: number }

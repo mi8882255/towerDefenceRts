@@ -5,6 +5,9 @@
  * to SideState.production (≤ maxQueue); each launch site (building id / spawn id) counts down its first item
  * only; at 0 the unit appears (spawnUnit.hold / guardId as an instant spawn). Site gone → its items are
  * refunded; cancelProduction refunds. updateProduction runs from sim.step after the queues (coinSide order).
+ * Phase 17: a launch building works on its first productionSlots items at once; an item whose building is gone or
+ * unfinished moves to a completed own building of that def (else: gone → refund, unfinished → waits). Timed local
+ * upgrades (upgradeTime / materials → Entity.upgrading, upgradeStep), addTruck, setStockTarget.
  */
 import type { Role, Side } from './schema';
 import type { Command, Entity, EntityId, ProductionItem, SimContext, Vec2, WeaponState } from './types';
@@ -19,7 +22,7 @@ const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
 export const QUEUE_MAX = 10;
 /** Phase 12: commands that may be queued (they wait for money). */
-const QUEUEABLE: ReadonlySet<string> = new Set(['build', 'research', 'spawnUnit', 'upgradeEntity']);
+const QUEUEABLE: ReadonlySet<string> = new Set(['build', 'research', 'spawnUnit', 'upgradeEntity', 'addTruck']);
 
 function allocId(ctx: SimContext): EntityId {
   return ctx.state.nextId++;
@@ -269,10 +272,59 @@ export function removeEntity(ctx: SimContext, id: EntityId): void {
 
 // ---------------------------------------------------------------- commands
 
+/** Money paid for e's local upgrades (phase 17: the one in progress included). */
 function localUpgradeCost(ctx: SimContext, e: Entity): number {
   let c = 0;
   for (const id of e.upgrades) c += ctx.defs.upgrades.get(id)?.cost ?? 0;
+  if (e.upgrading) c += ctx.defs.upgrades.get(e.upgrading.upgradeId)?.cost ?? 0;
   return c;
+}
+
+/**
+ * Phase 17: materials a timed local upgrade asks trucks for on e (rules.construction.materials on, a structure;
+ * units never take materials), else 0.
+ */
+function upgradeMaterials(ctx: SimContext, e: Entity, materials: number): number {
+  const c = ctx.world.rules.construction;
+  return c.materials && c.materialsAmmoType && e.kind !== 'unit' ? materials : 0;
+}
+
+/** Phase 17: a local upgrade's effects apply to e now (instant purchase or a timed one finishing). */
+function applyLocalUpgrade(ctx: SimContext, e: Entity, upgradeId: string): void {
+  withHpDelta(ctx, [e], () => { e.upgrades.push(upgradeId); });
+  syncWeaponStates(ctx, e);
+}
+
+/**
+ * Phase 17: one tick of a timed local upgrade (Entity.upgrading). Delivered materials (entity.materials, brought by
+ * trucks as for construction — construction.materialsNeed) are taken first, before repair uses them. Progress is
+ * capped by the delivered fraction like construction: time done / upgradeTime ≤ delivered / materials. Done (time
+ * over and every material in) → effects (withHpDelta, weapons) + 'upgraded'.
+ */
+function upgradeStep(ctx: SimContext, e: Entity): void {
+  const u = e.upgrading!;
+  const up = ctx.defs.upgrades.get(u.upgradeId);
+  if (!up) { delete e.upgrading; return; }
+  const total = upgradeMaterials(ctx, e, up.materials);
+  if (u.materialsNeeded > 0 && (e.materials ?? 0) > 0) {
+    const k = Math.min(e.materials!, u.materialsNeeded);
+    u.materialsNeeded = Math.max(0, u.materialsNeeded - k);
+    const left = e.materials! - k;
+    if (left > 1e-6) e.materials = left; else delete e.materials;
+  }
+  if (u.materialsNeeded <= 1e-6) u.materialsNeeded = 0;
+  const T = up.upgradeTime;
+  if (T > 0 && u.remaining > EPS) {
+    const delivered = total > 0 ? 1 - u.materialsNeeded / total : 1;
+    const allowed = u.remaining - (1 - delivered) * T; // time it may still advance with what was delivered
+    const step = Math.min(ctx.dt, Math.max(0, allowed));
+    u.remaining = Math.max(0, u.remaining - step);
+  }
+  if (u.remaining <= EPS) u.remaining = 0;
+  if (u.remaining > 0 || u.materialsNeeded > 0) return;
+  delete e.upgrading;
+  applyLocalUpgrade(ctx, e, up.id);
+  ctx.events.push({ type: 'upgraded', entityId: e.id, upgradeId: up.id });
 }
 
 /** Runs fn and adds the resulting max-hp increase to current hp of the given entities. */
@@ -350,10 +402,40 @@ function check(ctx: SimContext, cmd: Command): string | null {
       if (!def.upgrades?.includes(up.id)) return 'upgrade not available for this entity';
       if (e.upgrades.includes(up.id)) return 'already upgraded';
       if (!up.requires.every((r) => side.researched.includes(r) || e.upgrades.includes(r))) return 'requirements not met';
+      // Phase 17: one upgrade at a time; a timed one (upgradeTime / materials) only on a completed structure.
+      if (e.upgrading) return 'already upgrading';
+      const mats = upgradeMaterials(ctx, e, up.materials);
+      const timed = up.upgradeTime > 0 || mats > 0;
+      if (timed && (e.planned || e.buildRemaining > 0 || e.hp <= 0)) return 'structure is under construction';
       if (side.money < up.cost) return 'not enough money';
       side.money -= up.cost;
-      withHpDelta(ctx, [e], () => { e.upgrades.push(up.id); });
-      syncWeaponStates(ctx, e);
+      if (timed) e.upgrading = { upgradeId: up.id, remaining: up.upgradeTime, materialsNeeded: mats };
+      else applyLocalUpgrade(ctx, e, up.id);
+      return null;
+    }
+    case 'addTruck': {
+      // Phase 17: one more truck for an own completed building with truckUnit, up to def.maxExtraTrucks.
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side || e.kind !== 'building' || (e.hp <= 0 && !e.planned)) return 'not your entity';
+      const b = ctx.defs.buildings.get(e.defId);
+      const truck = b?.truckUnit ? ctx.defs.units.get(b.truckUnit) : undefined;
+      if (!b || !truck || b.maxExtraTrucks <= 0) return 'cannot add trucks here';
+      if (e.planned || e.buildRemaining > 0) return 'structure is under construction';
+      if ((e.extraTrucks ?? 0) >= b.maxExtraTrucks) return 'truck limit reached';
+      if (side.money < truck.cost) return 'not enough money';
+      side.money -= truck.cost;
+      e.extraTrucks = (e.extraTrucks ?? 0) + 1;
+      return null;
+    }
+    case 'setStockTarget': {
+      // Phase 17: an own completed depot fills its stock only up to fraction × storage (logistics.depotNeed); null = default.
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side || (e.hp <= 0 && !e.planned)) return 'not your entity';
+      if (e.kind !== 'building' || ctx.defs.buildings.get(e.defId)?.kind !== 'depot' || entityStat(ctx, e, 'storage') <= 0) return 'not a depot';
+      if (e.planned || e.buildRemaining > 0) return 'structure is under construction';
+      if (cmd.fraction === null) { delete e.stockTarget; return null; }
+      if (typeof cmd.fraction !== 'number' || !Number.isFinite(cmd.fraction)) return 'invalid stock target';
+      e.stockTarget = Math.min(1, Math.max(0, cmd.fraction));
       return null;
     }
     case 'research': {
@@ -528,8 +610,28 @@ function itemBuilding(ctx: SimContext, s: Side, it: ProductionItem): Entity | nu
 }
 
 /**
+ * Phase 17 (playtest #5): a completed own building that can launch the item instead of `old` (unfinished, or gone =
+ * null): the unit's requiresBuilding def (a truck: a factory; a gone truck site: any factory), nearest to `old`
+ * (ties / no position: lowest id). Null = none.
+ */
+function altLauncher(ctx: SimContext, s: Side, it: ProductionItem, old: Entity | null): Entity | null {
+  const def = ctx.defs.units.get(it.unitId);
+  if (!def) return null;
+  const want = def.requiresBuilding;
+  let best: Entity | null = null, bd = Infinity;
+  for (const b of Object.values(ctx.state.entities)) {
+    if (b === old || b.side !== s || b.kind !== 'building' || b.hp <= 0 || b.planned || b.buildRemaining > 0) continue;
+    if (want ? b.defId !== want : ctx.defs.buildings.get(b.defId)?.kind !== 'factory' || (old !== null && b.defId !== old.defId)) continue;
+    const d = old ? Math.hypot(b.x - old.x, b.y - old.y) : 0;
+    if (d < bd - EPS) { best = b; bd = d; }
+  }
+  return best;
+}
+
+/**
  * Phase 13b: production of one side (sim.step, after the queues, sides in coinSide order). Items whose launch
- * building is gone are refunded; the first item of every site counts down and, at 0, the unit appears there
+ * building is gone are refunded (phase 17: or moved, see altLauncher); the first item (phase 17: first productionSlots
+ * items) of every site counts down and, at 0, the unit appears there
  * (a guard request that is no longer valid → it holds at the exit instead).
  */
 export function updateProduction(ctx: SimContext, s: Side): void {
@@ -537,13 +639,22 @@ export function updateProduction(ctx: SimContext, s: Side): void {
   const list = side.production;
   if (!list?.length) { delete side.production; return; }
   const keep: ProductionItem[] = [];
-  const busy = new Set<string>();
+  // Phase 17: items in work per site (≤ BuildingDef.productionSlots of a launch building; a spawn point: 1).
+  const busy = new Map<string, number>();
   for (const it of list) {
     const def = ctx.defs.units.get(it.unitId);
-    const b = it.fromId !== undefined ? itemBuilding(ctx, s, it) : null;
+    let b = it.fromId !== undefined ? itemBuilding(ctx, s, it) : null;
+    // Phase 17 (playtest #5): the launch building is gone, or still unfinished / a plan while a completed one of the same
+    // def exists — the item moves there (keeps its time left); gone with no other → refund; unfinished with no other → waits.
+    if (def && it.fromId !== undefined && (!b || b.buildRemaining > 0 || b.planned)) {
+      const alt = altLauncher(ctx, s, it, b);
+      if (alt) { b = alt; it.fromId = alt.id; it.site = String(alt.id); }
+    }
     if (!def || (it.fromId !== undefined && !b)) { side.money += def?.cost ?? 0; continue; }
-    if (busy.has(it.site)) { keep.push(it); continue; }
-    busy.add(it.site);
+    const slots = b ? ctx.defs.buildings.get(b.defId)?.productionSlots ?? 1 : 1;
+    const n = busy.get(it.site) ?? 0;
+    if (n >= slots) { keep.push(it); continue; }
+    busy.set(it.site, n + 1);
     // 14a.5: the launch building is still being built (or only planned) — the item waits, the clock doesn't run.
     if (b && b.buildRemaining > 0) { keep.push(it); continue; }
     it.left -= ctx.dt;
@@ -616,6 +727,9 @@ export function updateEconomy(ctx: SimContext): void {
       side.researching = still;
     }
   }
+
+  // Phase 17: timed local upgrades (before construction.ts, so delivered materials go to the upgrade before repair).
+  for (const e of Object.values(st.entities)) if (e.upgrading && e.hp > 0) upgradeStep(ctx, e);
 
   // Construction progress lives in construction.ts (updateConstruction).
 }

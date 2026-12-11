@@ -39,6 +39,10 @@
  * supply by danger for SUPPLY_BLOCK_MAX s (supplyBlockedSince) is served anyway; marks inside the own base
  * don't block short routes (danger.ts).
  *
+ * Phase 17: any completed building with truckUnit keeps truckCount + extraTrucks (addTruck) trucks — a depot home is
+ * a loading source like any depot (no surplus pushes from it); depot stockTarget scales its stock share / store room;
+ * a store needing materials for itself (timed upgrade / repair) takes them into entity.materials.
+ *
  * All bookkeeping lives on entities (deliverToId, goalId, repathAt, path, pathVersion): no
  * module-level state, so saves are exact.
  */
@@ -439,7 +443,10 @@ function depotNeed(ctx: SimContext, d: Entity, dispatch: boolean): Need | null {
   const types = depotUsedTypes(ctx, d);
   const cap = capacityOf(ctx, d);
   if (!types.length || cap <= 0) return null;
-  const share = cap / types.length;
+  // Phase 17: stockTarget (setStockTarget) scales the per-type share it fills up to (0 = asks for nothing).
+  const target = d.stockTarget ?? 1;
+  if (target <= 0) return null;
+  const share = (cap * target) / types.length;
   const stock = (t: string) => d.ammo[t] ?? 0;
   if (dispatch && !types.some((t) => stock(t) < DEPOT_REQUEST_FILL * share - EPS)) return null;
   const order = [...types].sort((a, b) => stock(a) - stock(b) || (a < b ? -1 : 1));
@@ -523,7 +530,8 @@ function servesMaterials(ctx: SimContext, truck: Entity): boolean {
   const mat = materialsType(ctx);
   if (!mat || truck.deliverToId == null) return false;
   const target = ctx.state.entities[truck.deliverToId];
-  if (!target || isStore(ctx, target)) return false;
+  // Phase 17: a store (depot) takes materials for itself too (a timed upgrade / repair), not only stock.
+  if (!target || (isStore(ctx, target) && !materialsNeed(ctx, target))) return false;
   if (truck.state === 'loading') {
     const src = alive(ctx, truck.goalId);
     if (!src) return false;
@@ -572,6 +580,17 @@ function freeSpace(ctx: SimContext, e: Entity): number {
   return Math.max(0, Math.floor(capacityOf(ctx, e) - total(e.ammo) + EPS));
 }
 
+/** Phase 17: how much a store may hold — a depot with stockTarget only that fraction of its storage. */
+function storeLimit(ctx: SimContext, e: Entity): number {
+  const cap = capacityOf(ctx, e);
+  return e.stockTarget !== undefined && buildingKind(ctx, e) === 'depot' ? Math.floor(cap * e.stockTarget + EPS) : cap;
+}
+
+/** Phase 17: room a store has for deliveries / surplus pushes (freeSpace, bounded by its stock target). */
+function storeRoom(ctx: SimContext, e: Entity): number {
+  return Math.max(0, Math.min(freeSpace(ctx, e), Math.floor(storeLimit(ctx, e) - total(e.ammo) + EPS)));
+}
+
 // ---------------------------------------------------------------- per tick
 
 /** Lazily built per-side danger views for this tick. */
@@ -607,9 +626,13 @@ export function updateLogistics(ctx: SimContext): void {
   };
   stockNewDepots(ctx);
   for (const f of ents) {
-    if (f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
-    produce(ctx, f, demandOf, usedOf);
-    maintainTrucks(ctx, f);
+    if (f.buildRemaining > 0 || f.kind !== 'building') continue;
+    if (buildingKind(ctx, f) === 'factory') {
+      produce(ctx, f, demandOf, usedOf);
+      maintainTrucks(ctx, f);
+    } else if (f.hp > 0 && ctx.defs.buildings.get(f.defId)?.truckUnit) {
+      maintainTrucks(ctx, f); // phase 17: a depot (or any building) with truckUnit keeps its trucks too
+    }
   }
   const claimed = new Set<EntityId>();
   for (const e of Object.values(ctx.state.entities)) {
@@ -769,9 +792,14 @@ function spawnTruck(ctx: SimContext, f: Entity, unitId: string): void {
   (f.trucks ??= []).push(t.id);
 }
 
+/**
+ * Keeps truckCount + extraTrucks (phase 17, addTruck) trucks alive. The first activation spawns truckCount at once;
+ * every missing one (lost, or newly bought) comes after truckRebuildTime.
+ */
 function maintainTrucks(ctx: SimContext, f: Entity): void {
   const b = ctx.defs.buildings.get(f.defId)!;
-  if (!b.truckUnit || b.truckCount <= 0) return;
+  const want = b.truckCount + (f.extraTrucks ?? 0);
+  if (!b.truckUnit || want <= 0) return;
   if (f.trucks === undefined) {
     // First activation (pre-placed at game start, or construction just finished).
     f.trucks = [];
@@ -780,12 +808,12 @@ function maintainTrucks(ctx: SimContext, f: Entity): void {
     return;
   }
   // removeEntity keeps `trucks` free of dead ids.
-  if (f.trucks.length >= b.truckCount) { f.truckRebuild = 0; return; }
+  if (f.trucks.length >= want) { f.truckRebuild = 0; return; }
   if ((f.truckRebuild ?? 0) <= EPS) f.truckRebuild = b.truckRebuildTime; // loss noticed: start timer
   f.truckRebuild! -= ctx.dt;
   if (f.truckRebuild! <= EPS) {
     spawnTruck(ctx, f, b.truckUnit);
-    f.truckRebuild = f.trucks.length < b.truckCount ? b.truckRebuildTime : 0;
+    f.truckRebuild = f.trucks.length < want ? b.truckRebuildTime : 0;
   }
 }
 
@@ -857,7 +885,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
     case 'delivering': {
       const target = alive(ctx, truck.deliverToId);
       const depotRun = target !== null && isStore(ctx, target);
-      const stillWanted = target !== null && (depotRun ? freeSpace(ctx, target) > 0
+      const stillWanted = target !== null && (depotRun ? storeRoom(ctx, target) > 0 || accepts(ctx, target, truck.ammo)
         : accepts(ctx, target, truck.ammo));
       if (!target || !stillWanted) {
         release(ctx, truck, claimed);
@@ -905,8 +933,14 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (!near(truck, target)) { truck.state = 'delivering'; delete truck.path; return; }
       let n = 0;
       if (isStore(ctx, target)) {
+        // Phase 17: materials the store itself needs (timed upgrade / repair) go into entity.materials first.
+        const m = needs(ctx, target, false).find((x) => x.into === 'materials');
+        if (m) {
+          const k = transfer(truck.ammo, {}, allocate(truck.ammo, m.lists, m.room));
+          if (k > 0) { target.materials = (target.materials ?? 0) + k; n += k; }
+        }
         const amounts: Record<string, number> = {};
-        let left = freeSpace(ctx, target);
+        let left = storeRoom(ctx, target);
         const ok = storeTypes(ctx, target);
         for (const [t, k] of Object.entries(truck.ammo)) {
           if (ok && !ok.has(t)) continue;
@@ -947,7 +981,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         if (!atHome(ctx, truck, home)) { goIdle(truck); return; }
       }
       // Home: leftover cargo back into storage.
-      const room = Math.max(0, capacityOf(ctx, home) - total(home.ammo));
+      const room = Math.max(0, storeLimit(ctx, home) - total(home.ammo)); // phase 17: a depot home's stock target
       let left = Math.floor(room);
       const back: Record<string, number> = {};
       for (const [t, k] of Object.entries(truck.ammo)) {
@@ -1140,12 +1174,13 @@ function tryNeed(
 function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): boolean {
   const home = alive(ctx, truck.homeId);
   if (!home || home.buildRemaining > 0 || !atHome(ctx, truck, home)) return false;
+  if (buildingKind(ctx, home) !== 'factory') return false; // phase 17: depot-homed trucks don't push surplus (no ping-pong)
   const cap = capacityOf(ctx, home);
   if (cap <= 0 || total(home.ammo) <= DEPOT_PUSH_FACTORY_FILL * cap + EPS) return false;
   const depots: { e: Entity; d: number }[] = [];
   for (const e of Object.values(ctx.state.entities)) {
     if (e.side !== truck.side || e.buildRemaining > 0 || claimed.has(e.id) || !isStore(ctx, e)) continue;
-    const dc = capacityOf(ctx, e);
+    const dc = storeLimit(ctx, e);
     if (dc <= 0 || total(e.ammo) >= DEPOT_PUSH_DEPOT_FILL * dc - EPS) continue;
     depots.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
   }
@@ -1155,7 +1190,7 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
     if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) continue;
     const room = Math.min(
       Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS),
-      freeSpace(ctx, depot),
+      storeRoom(ctx, depot),
     );
     // Take the most plentiful types first (ties: id order); an airfield only what its aircraft use (13d).
     const ok = storeTypes(ctx, depot);

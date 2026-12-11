@@ -89,14 +89,25 @@ export interface ProdEntry {
   active: boolean;
 }
 
-/** Side's production items with progress; `active` is the first item of each site. */
+/** Side's production items with progress; `active` = the first `productionSlots` items of each site. */
 export function productionEntries(state: GameState, defs: DefIndex, side: Side): ProdEntry[] {
   const list = state.sides[side]?.production ?? [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
+  const slotsOf = new Map<string, number>();
+  const slots = (site: string): number => {
+    let n = slotsOf.get(site);
+    if (n === undefined) {
+      const ent = state.entities[Number(site)];
+      n = Math.max(1, (ent && defs.buildings.get(ent.defId)?.productionSlots) || 1);
+      slotsOf.set(site, n);
+    }
+    return n;
+  };
   return list.map((item, index) => {
     const unit = defs.units.get(item.unitId);
-    const active = !seen.has(item.site);
-    seen.add(item.site);
+    const k = seen.get(item.site) ?? 0;
+    const active = k < slots(item.site); // phase 17: productionSlots items of a site run in parallel
+    seen.set(item.site, k + 1);
     const total = unit?.produceTime ?? 0;
     return { index, item, unit, active, progress: total > 0 ? Math.max(0, Math.min(1, 1 - item.left / total)) : 0 };
   });
@@ -195,7 +206,7 @@ export function depotInfo(ctx: SimContext, e: Entity): DepotInfo | null {
     const isUsed = used.includes(type);
     return {
       type, stock, share: isUsed ? share : 0, used: isUsed,
-      requesting: isUsed && stock < DEPOT_REQUEST_FILL * share - 1e-6,
+      requesting: isUsed && stock < DEPOT_REQUEST_FILL * (e.stockTarget ?? 1) * share - 1e-6,
       filled: isUsed && stock >= share - 1e-6,
     };
   });

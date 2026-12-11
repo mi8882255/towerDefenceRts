@@ -127,7 +127,7 @@ describe('production: refunds and limits', () => {
     expect(sim.state.sides.player.production).toBeUndefined();
   });
 
-  it('launch site destroyed → its items are refunded, other sites go on', () => {
+  it('launch site destroyed → its items move to another completed site of that def (phase 17), else refunded', () => {
     const { sim, b } = withBarracks(2);
     spawn(sim, { unitId: 'tank', fromId: b[0].id });
     spawn(sim, { unitId: 'tank', fromId: b[0].id });
@@ -136,9 +136,12 @@ describe('production: refunds and limits', () => {
     expect(sim.state.sides.player.money).toBe(850);
     removeEntity(ctxOf(sim), b[0].id);
     sim.step();
-    expect(sim.state.sides.player.money).toBe(950);
-    sim.run(4);
-    expect(units(sim, 'tank').length).toBe(1);
+    expect(sim.state.sides.player.money).toBe(850); // phase 17: reassigned to b[1], not refunded
+    expect(sim.state.sides.player.production!.every((it) => it.fromId === b[1].id)).toBe(true);
+    removeEntity(ctxOf(sim), b[1].id);
+    sim.step();
+    expect(sim.state.sides.player.money).toBe(850 + 50 * (3 - units(sim, 'tank').length));
+    expect(sim.state.sides.player.production).toBeUndefined();
   });
 
   it('maxQueue: a full production rejects without paying', () => {

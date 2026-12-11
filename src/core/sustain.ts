@@ -21,10 +21,12 @@
  *   resume    ammo (if it holds ammo) ≥ resumeFraction and fuel ≥ resumeFuelFraction (14a.6; missing =
  *             resumeFraction) of capacity, hp > retreatHp
  *             → 'rearmed', state 'moving'. Phase 16: also on the way (a truck refilled it, the trigger
- *             no longer holds) — it stops retreating right there.
+ *             no longer holds) — it stops retreating right there. Phase 17: on the way, another reason that
+ *             triggers now replaces retreatReason; none → it stops once the reason's own resume level is reached.
  *   give up   rearmIdle counts seconds with nothing received and no own truck assigned;
  *             ≥ maxWait: has ammo → back to battle (the retreat reason stays in retreatReason and
- *             suppresses that trigger until its condition clears — no bouncing); dry → keeps waiting
+ *             suppresses that trigger until its condition clears — no bouncing; phase 17: not after a move
+ *             order that called a retreat off has arrived, nor after 'resume'); dry → keeps waiting
  *             (13d; leaving the map only when the side has no base at all).
  * A base that is gone is replaced by the next nearest one (or none → leave the map).
  * Phase 12: resupply order (beginResupply, retreatReason 'order', also with rules.retreat off): same
@@ -156,6 +158,9 @@ function retreatTrigger(ctx: SimContext, e: Entity, def: UnitDef): Reason | null
   for (const r of REASONS) {
     if (!triggered(ctx, e, def, r)) continue;
     if (r !== e.retreatReason) return r;
+    // Phase 17 (playtest #5): the move order that called the retreat off has arrived — the order is done, so the
+    // trigger works again (an explicit hold keeps suppressing: it stays and trucks top it up, see logistics.topsUp).
+    if (e.order?.type === 'move' && e.order.arrived) return r;
     // A give-up with some ammo left suppresses the ammo trigger, but not once every weapon is dry:
     // otherwise a dry unit would idle in the field for good (and block the waves-cleared win).
     // 13d: a retreat called off by a move / attack / hold order stays suppressed (the order wins).
@@ -256,6 +261,7 @@ function retreatStep(ctx: SimContext, e: Entity, def: UnitDef): void {
   // Not for a reason that still triggers (resumeFraction below the trigger level would bounce every tick).
   const r = e.retreatReason;
   if (r && (r === 'order' || !triggered(ctx, e, def, r)) && resumeReady(ctx, e, def)) { finishRearm(ctx, e); return; }
+  if (syncReason(ctx, e, def)) { finishRearm(ctx, e); return; }
   const x = e.x, y = e.y;
   updateRetreating(ctx, e, def);
   if (e.state !== 'retreating' || ctx.state.entities[e.id] !== e) return;
@@ -320,6 +326,35 @@ function arrive(ctx: SimContext, e: Entity, base: Entity | null): void {
   e.state = 'rearming';
   e.rearmIdle = 0;
   clearNav(e);
+}
+
+/**
+ * Phase 17 (playtest #5: "retreating ret:ammo" with a full magazine, fuel 47 %), on the way only: the retreat reason
+ * no longer triggers (a truck refilled it) — if another reason triggers now, that becomes retreatReason (it really
+ * retreats for that); if none does and the reason's own resume level is reached, true = stop retreating here (the
+ * other resources are not low enough to send it home; at a base it still fills everything to resumeReady).
+ */
+function syncReason(ctx: SimContext, e: Entity, def: UnitDef): boolean {
+  const r = e.retreatReason;
+  if (!r || r === 'order' || triggered(ctx, e, def, r)) return false;
+  const t = REASONS.find((x) => triggered(ctx, e, def, x));
+  if (t) { e.retreatReason = t; return false; }
+  return !resumeBlocks(ctx, e, def, r);
+}
+
+/** Below its resume level for reason r (resumeFraction / resumeFuelFraction / retreatHp). */
+function resumeBlocks(ctx: SimContext, e: Entity, def: UnitDef, r: Reason): boolean {
+  const rr = ctx.world.rules.retreat;
+  switch (r) {
+    case 'ammo': {
+      const cap = ammoCap(ctx, e, def);
+      return cap > 0 && total(e.ammo) < rr.resumeFraction * cap - EPS;
+    }
+    case 'fuel':
+      return e.fuel !== undefined && def.fuel > 0 && e.fuel < (rr.resumeFuelFraction ?? rr.resumeFraction) * def.fuel - EPS;
+    case 'hp':
+      return def.retreatHp !== null && e.hp <= def.retreatHp * entityStat(ctx, e, 'hp') + EPS;
+  }
 }
 
 function resumeReady(ctx: SimContext, e: Entity, def: UnitDef): boolean {

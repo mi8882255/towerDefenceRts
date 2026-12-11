@@ -26,6 +26,8 @@ const MAX_ATTEMPTS = 8;
 const HUB_X = 6;
 /** width of the neutral strip, tiles on each side of the centre line */
 const STRIP = 5;
+/** 'auto' layout: classic up to this area (160×100), large above */
+const LARGE_AREA = 16000;
 
 export interface MapGenInfo {
   /** seed actually used (requested seed + number of retries) */
@@ -147,6 +149,8 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   const cy = (H - 1) / 2;
   const cx = (W - 1) / 2;
   const zoneW = Math.floor(W / 2) - STRIP;
+  // phase 17b: the large layout scales lanes' neighbours (belts, sand, extra rivers, fords, expansions) with the area
+  const large = o.layout === 'large' || (o.layout === 'auto' && W * H > LARGE_AREA);
 
   const g: string[][] = Array.from({ length: H }, () => Array(W).fill(roles.grass));
   const reserved = new Uint8Array(W * H);
@@ -172,6 +176,9 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   const blob = (bx: number, by: number, r: number, c: string) => {
     for (let y = by - r; y <= by + r; y++) for (let x = bx - r; x <= bx + r; x++) if ((x - bx) ** 2 + (y - by) ** 2 <= r * r + 1) put(x, y, c);
   };
+  const blobOn = (bx: number, by: number, r: number, c: string, only: string) => {
+    for (let y = by - r; y <= by + r; y++) for (let x = bx - r; x <= bx + r; x++) if (inb(x, y) && g[y][x] === only && (x - bx) ** 2 + (y - by) ** 2 <= r * r + 1) put(x, y, c);
+  };
   const blobs = Math.round(o.obstacles * W * H / 130);
   for (let i = 0; i < blobs; i++) {
     const useRock = !!roles.rock && (!roles.forest || rnd() < 0.4);
@@ -192,7 +199,7 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
     if (!c) return;
     for (let i = 0; i < n; i++) {
       const s0 = field();
-      const links = rint(2, 5);
+      const links = large ? rint(2, 6) : rint(2, 5);
       const ang = rnd() * Math.PI * 2;
       for (let k = 0; k < links; k++) {
         const r = rint(rMin, rMax);
@@ -214,10 +221,39 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
     }
   }
 
+  // large layout: extra meandering rivers across the left half (images on the right), each crossed by the lanes' bridges and its own fords
+  const riverWins: [number, number][] = [[Math.floor(cx) - 3, Math.floor(cx) + 3]];
+  if (large && river) {
+    const extra = Math.max(0, Math.min(5, Math.floor((cx - 30) / 50)));
+    for (let k = 1; k <= extra; k++) {
+      const xk = Math.round((cx * k) / (extra + 1)), amp = 3, period = 5 + rnd() * 4, ph = rnd() * 6;
+      for (let y = 0; y < H; y++) {
+        const a = amp * Math.sin((y - cy) / period + ph);
+        for (let x = 0; x < W; x++) if (Math.abs(x - (xk + a)) <= 1) put(x, y, roles.water!);
+      }
+      riverWins.push([xk - amp - 2, xk + amp + 2]);
+    }
+  }
   // ---- lanes
   const maxD = Math.max(3, Math.floor(cy) - 4);
   const laneYs = laneRows(o.lanes, Math.floor(cy), H, maxD, rint);
   const lo = laneYs[0], hi = laneYs[laneYs.length - 1];
+  // large layout: forest belts along the lanes (camouflage spots) and sand patches, on plain grass only (roads are laid over them)
+  if (large) {
+    if (roles.forest) {
+      for (const ly of laneYs) {
+        for (let i = 0, n = Math.round(W / 60); i < n; i++) {
+          const x0 = rint(HUB_X + 12, Math.max(HUB_X + 13, Math.floor(W / 2) - 12)), len = rint(18, 50), side = rnd() < 0.5 ? -1 : 1;
+          const off = rint(3, 6), ph = rnd() * 6;
+          for (let k = 0; k < len; k += 2) blob(x0 + k, Math.round(ly + side * (off + Math.sin(k / 6 + ph))), rint(1, 2), roles.forest);
+        }
+      }
+    }
+    if (roles.sand) {
+      for (let i = 0, n = Math.round((W * H) / 1500); i < n; i++) blobOn(rint(HUB_X + 8, Math.floor(W / 2)), rint(0, H - 1), rint(2, 5), roles.sand, roles.grass);
+    }
+  }
+
   const hubX = HUB_X;
   const laneTiles: Set<number>[] = laneYs.map(() => new Set<number>());
   const cyI = Math.floor(cy);
@@ -233,16 +269,33 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
   // fords: extra crossings of the river (not roads: infantry and tracks wade through, wheels use the bridges); without a ford
   // terrain they are bridges joined to the nearest lane by short side roads, as before phase 12
   if (river) {
-    const mids: number[] = [];
-    for (let i = 0; i + 1 < laneYs.length; i++) mids.push(Math.round((laneYs[i] + laneYs[i + 1]) / 2));
-    if (!mids.length) mids.push(cyI - Math.max(4, Math.round(H / 5)), cyI + Math.max(4, Math.round(H / 5)));
-    for (let i = 0; i < o.bridges; i++) {
-      const y = mids[i % mids.length] + (i >= mids.length ? (i % 2 ? 1 : -1) : 0);
-      if (y < 3 || y > H - 4 || laneYs.includes(y)) continue;
+    const fordRows: [number, number][] = []; // [row, index of the river window]
+    if (large) {
+      const nR = riverWins.length;
+      for (let r = 0; r < nR; r++) {
+        for (let i = 0; i < o.bridges; i++) {
+          let y = 3 + Math.floor(((i + (r + 1) / (nR + 1)) * (H - 6)) / Math.max(1, o.bridges));
+          while (laneYs.some((ly) => Math.abs(ly - y) <= 1)) y += 2;
+          if (y >= 3 && y <= H - 4) fordRows.push([y, r]);
+        }
+      }
+    } else {
+      const mids: number[] = [];
+      for (let i = 0; i + 1 < laneYs.length; i++) mids.push(Math.round((laneYs[i] + laneYs[i + 1]) / 2));
+      if (!mids.length) mids.push(cyI - Math.max(4, Math.round(H / 5)), cyI + Math.max(4, Math.round(H / 5)));
+      for (let i = 0; i < o.bridges; i++) {
+        const y = mids[i % mids.length] + (i >= mids.length ? (i % 2 ? 1 : -1) : 0);
+        if (y < 3 || y > H - 4 || laneYs.includes(y)) continue;
+        fordRows.push([y, 0]);
+      }
+    }
+    for (const [y, r] of fordRows) {
       if (roles.ford) {
-        for (const yy of [y, y + 1]) for (let x = 0; x < W; x++) if (g[yy][x] === roles.water) put(x, yy, roles.ford);
+        const [x0, x1] = large ? riverWins[r] : [0, W - 1];
+        for (const yy of [y, y + 1]) for (let x = Math.max(0, x0); x <= Math.min(W - 1, x1); x++) if (g[yy][x] === roles.water) put(x, yy, roles.ford);
         continue;
       }
+      if (r !== 0) continue; // no ford terrain: only the central river gets side bridges; the others are crossed by the lanes
       const nearest = laneYs.reduce((a, b) => (Math.abs(b - y) < Math.abs(a - y) ? b : a));
       const ex = Math.floor(cx) - 6;
       hline(y, ex, W - 1 - ex);
@@ -287,18 +340,31 @@ function build(base: World, o: MapGenOptions, attempt: number): { world: World; 
     }
     if (!safePatch) throw new Error('no room for the safe deposit');
     // the rest of this side's deposits, towards the front
+    // (large layout: expansion zones spread evenly along the way, so forward bases and depots matter)
     for (let n = 1; n < o.deposits; n++) {
-      for (let tries = 0; tries < 120; tries++) {
-        const x = rint(2, zoneW - 3), y = rint(1, H - 3);
+      const tx = 12 + ((zoneW - 16) * (n - 0.5)) / Math.max(1, o.deposits - 1), spread = Math.max(4, Math.round(zoneW / o.deposits / 2));
+      for (let tries = 0; tries < 240; tries++) {
+        const near = large && tries < 160;
+        const x = near ? Math.min(zoneW - 3, Math.max(2, Math.round(tx) + rint(-spread, spread))) : rint(2, zoneW - 3), y = rint(1, H - 3);
         if (freeFor(x - 1, y - 1, 4, 4)) { patch(x, y); break; }
       }
     }
     // two contested ones in the neutral strip (both sides may build there)
     if (W >= 48) {
-      const x = zoneW, y = 1;
-      patch(x, y);
-      const [ix, iy] = imageFootprint(mode, W, H, x, y, 2, 2);
-      for (const [rx, ry] of [[x, y], [ix, iy]]) for (const side of ['player', 'enemy'] as const) zones.push({ side, rect: { x: rx, y: ry, w: 2, h: 2 } });
+      const contested: [number, number][] = [];
+      if (!large) contested.push([zoneW, 1]);
+      else {
+        const m = Math.max(2, Math.round(H / 60));
+        for (let i = 0; i < m; i++) {
+          const y0 = Math.round(((i + 0.5) * H) / m) - 1;
+          for (const dy of [0, 1, -1, 2, -2, 3, -3, 4, -4]) if (freeFor(zoneW - 1, y0 + dy - 1, 4, 4)) { contested.push([zoneW, y0 + dy]); break; }
+        }
+      }
+      for (const [x, y] of contested) {
+        patch(x, y);
+        const [ix, iy] = imageFootprint(mode, W, H, x, y, 2, 2);
+        for (const [rx, ry] of [[x, y], [ix, iy]]) for (const side of ['player', 'enemy'] as const) zones.push({ side, rect: { x: rx, y: ry, w: 2, h: 2 } });
+      }
     }
   }
 
@@ -483,10 +549,11 @@ function laneRows(n: number, cy: number, H: number, maxD: number, rint: (a: numb
   if (n === 1) ys = [cy];
   else if (n === 2) { const a = d(0.17); ys = [cy - a, cy + a]; }
   else if (n === 3) { const a = d(0.28); ys = [cy - a, cy, cy + a]; }
-  else {
+  else if (n === 4) {
     const a = d(0.11), b = Math.max(a + 3, d(0.3));
     ys = [cy - Math.min(b, maxD), cy - a, cy + a, cy + Math.min(b, maxD)];
   }
+  else return evenRows(n, cy, maxD);
   // lanes at least 3 rows apart
   for (let i = 1; i < ys.length; i++) if (ys[i] - ys[i - 1] < 3) return evenRows(n, cy, maxD);
   return ys;

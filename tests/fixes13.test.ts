@@ -339,11 +339,13 @@ describe('13d playtest fixes', () => {
     sim.step();
     expect(t.state).toBe('retreating');
     order(sim, 'player', [t.id], { type: 'move', x: 12.5, y: 8.5, attack: false });
-    const ev = sim.run(4);
+    const ev = runUntil(sim, 4, () => t.order?.type === 'move' && t.order.arrived);
     expect(rejected(ev)).toEqual([]);
-    expect(ofType(ev, 'retreat')).toEqual([]); // no bouncing back: the ammo reason stays suppressed
+    expect(ofType(ev, 'retreat')).toEqual([]); // no bouncing back on the way: the ammo reason stays suppressed
     expect(t.retreatReason).toBe('ammo');
     expect(t.x).toBeCloseTo(12.5, 6);
+    // Phase 17 (playtest #5): the move is done — the dry unit retreats again.
+    expect(ofType(sim.run(0.1), 'retreat')).toHaveLength(1);
     order(sim, 'player', [t.id], { type: 'hold' });
     expect(rejected(sim.run(1))).toEqual([]);
     expect(t.order).toMatchObject({ type: 'hold' });

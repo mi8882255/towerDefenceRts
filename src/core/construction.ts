@@ -113,6 +113,12 @@ export function materialsNeed(ctx: SimContext, e: Entity): { kind: 'construct' |
     const units = Math.ceil((e.buildRemaining / def.buildTime) * req - have - MAT_EPS);
     return units > 0 ? { kind: 'construct', units } : null;
   }
+  // Phase 17: a timed local upgrade waiting for materials (economy.upgradeStep takes them before repair does).
+  const up = e.upgrading;
+  if (up && up.materialsNeeded > 0) {
+    const units = Math.ceil(up.materialsNeeded - have - MAT_EPS);
+    if (units > 0) return { kind: 'construct', units };
+  }
   const c = ctx.world.rules.construction;
   if (!c.repair || c.repairHpPerMaterial <= 0) return null;
   const missing = entityStat(ctx, e, 'hp') - e.hp;
@@ -475,10 +481,13 @@ function builderCrews(ctx: SimContext): Crews {
   return m;
 }
 
-/** Free to be recruited: a builder with no order (or just holding a spot), not guarding / retreating / building / in a squad. */
+/**
+ * Free to be recruited: a builder with no order (or just holding a spot), not guarding / retreating / building / in a squad.
+ * Phase 17 (playtest #5): a move to a building rally point (order.rally) counts as free too.
+ */
 function recruitable(ctx: SimContext, e: Entity): boolean {
   if (e.buildingAt !== undefined || e.guardOf !== undefined || rearming(e) || e.state === 'holding') return false;
-  if (e.order && e.order.type !== 'hold') return false;
+  if (e.order && e.order.type !== 'hold' && !(e.order.type === 'move' && e.order.rally)) return false;
   return isBuilder(ctx, e);
 }
 

@@ -22,6 +22,8 @@ import {
   productionList, refreshProduction, structureCtrlKey, structureInfo, structureInfoKey, unitOrderInfo, type OrdersUi,
 } from './hud-orders';
 import { planQuota, productionEntries, truckUnits } from './site';
+import { entityStat } from '../core/stats';
+import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
 export interface HudCallbacks {
   getBuild(): string | null;
@@ -600,7 +602,7 @@ export class Hud {
       } else {
         head.append(btn(`${u.cost}$`, (ev) => this.sendCmd(side, { type: 'research', side, upgradeId: u.id }, ev, st === 'poor'), {
           disabled: st !== 'ok' && st !== 'poor', class: `small${st === 'poor' ? ' poor' : ''}`,
-          title: st === 'nolab' ? t('research.needsLab') : t('queue.shiftTip'),
+          title: st === 'nolab' ? t('research.needsLab') : st === 'req' ? t('req17.missing', { list: missingRequires(u, me.researched).map(upName).join(', ') }) : t('queue.shiftTip'),
         }));
       }
       row.append(head);
@@ -757,7 +759,7 @@ export class Hud {
     }
 
     if (bDef?.kind === 'factory') {
-      children.push(h('div', { class: 'muted small-text', text: t('hud.factoryInfo', { rate: bDef.productionRate, n: e.trucks?.length ?? 0, max: bDef.truckCount }) }));
+      children.push(h('div', { class: 'muted small-text', text: t('hud.factoryInfo', { rate: bDef.productionRate, n: e.trucks?.length ?? 0, max: bDef.truckCount + (e.extraTrucks ?? 0) }) }));
     }
     this.selInfo.replaceChildren(...children);
   }
@@ -773,6 +775,8 @@ export class Hud {
     const ups = 'upgrades' in def ? (def as TowerDef | BuildingDef).upgrades : [];
     const costs = [...ups.map((u) => defs.upgrades.get(u)?.cost ?? 0), ...world.units.map((u) => u.cost)];
     const key = [
+      e.upgrading ? `${e.upgrading.upgradeId}:${Math.ceil(e.upgrading.remaining)}:${e.upgrading.materialsNeeded}` : '', e.extraTrucks ?? 0, bDef?.maxExtraTrucks ? trucksOwned(state, e.id) : '',
+      e.stockTarget ?? '', bDef?.kind === 'depot' ? Math.floor(Object.values(e.ammo).reduce((a, b) => a + b, 0) / 10) : '',
       e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, !!e.planned, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
       e.kind === 'tower' ? artilleryKey(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])) : '',
@@ -823,24 +827,74 @@ export class Hud {
             class: `small${poor ? ' poor' : ''}`, disabled: !unlocked, title: unlocked ? `${t('truck.buyTip')}\n${t('queue.shiftTip')}` : t('hud.lockedTip'),
           }));
         }
-        children.push(h('h4', { text: t('truck.title', { n: e.trucks?.length ?? 0, max: bDef.truckCount }) }), row);
+        children.push(h('h4', { text: t('truck.title', { n: e.trucks?.length ?? 0, max: bDef.truckCount + (e.extraTrucks ?? 0) }) }), row);
       }
+    }
+
+    // phase 17: buy an extra truck (addTruck) + trucks owned
+    if (own && sendsUnits && bDef) {
+      const tu = bDef.truckUnit ? defs.units.get(bDef.truckUnit) : undefined;
+      const et = extraTrucks(bDef, e, tu);
+      if (et.show) {
+        const poor = me.money < et.cost;
+        children.push(h('div', { class: 'row wrap' },
+          btn(t('truck17.buy', { cost: et.cost }), (ev) => this.sendCmd(e.side, { type: 'addTruck', side: e.side, entityId: e.id }, ev, poor), {
+            class: `small${poor ? ' poor' : ''}`, disabled: et.full,
+            title: et.full ? t('truck17.full') : `${t('truck17.tip', { s: bDef.truckRebuildTime, n: et.extra, max: et.max })}\n${t('queue.shiftTip')}`,
+          }),
+          h('span', { class: 'tag', text: t('truck17.extra', { n: et.extra, max: et.max }) }),
+          h('span', { class: 'muted small-text', text: t('truck17.owned', { n: trucksOwned(state, e.id), max: et.target }) })));
+      }
+    }
+    // phase 17: depot stock target
+    if (own && sendsUnits && bDef?.kind === 'depot' && bDef.storage > 0 && e.buildRemaining <= 0 && !e.planned) {
+      const cur = stockTargetOf(e);
+      const have = Math.floor(Object.values(e.ammo).reduce((a, b) => a + b, 0));
+      const cap = Math.floor(entityStat(statCtx(this.sim), e, 'storage'));
+      const row = h('div', { class: 'row wrap', title: t('stock17.tip') });
+      for (const f of STOCK_PRESETS) {
+        row.append(btn(`${stockPct(f)}%`, () => this.cb.issue({ type: 'setStockTarget', side: e.side, entityId: e.id, fraction: f }), {
+          class: `small${e.stockTarget === f ? ' active' : ''}`, title: t('stock17.tip'),
+        }));
+      }
+      row.append(btn(t('stock17.default', { pct: stockPct(1) }), () => this.cb.issue({ type: 'setStockTarget', side: e.side, entityId: e.id, fraction: null }), {
+        class: `small ghost${e.stockTarget === undefined ? ' active' : ''}`, title: t('stock17.tip'),
+      }));
+      children.push(h('h4', { text: t('stock17.title', { pct: stockPct(cur) }), title: t('stock17.tip') }),
+        h('div', { class: 'muted small-text', text: `${t('stock17.cur', { have, cap })} · ${cap > 0 ? stockPct(have / cap) : 0}%` }), row);
     }
 
     // local upgrades
     if (own && ups.length && e.kind !== 'unit' && !e.planned) {
       const ul = h('div', { class: 'upgrades' });
+      const running = e.upgrading;
       for (const uid of ups) {
         const u = defs.upgrades.get(uid);
         if (!u) continue;
         const has = e.upgrades.includes(uid);
-        const reqOk = u.requires.every((q) => me.researched.includes(q) || e.upgrades.includes(q));
+        const miss = missingRequires(u, me.researched, e.upgrades);
+        const reqOk = miss.length === 0;
         const poor = me.money < u.cost;
-        ul.append(btn(has ? `✓ ${locName(u)}` : `${locName(u)} · ${u.cost}$`, (ev) => this.sendCmd(e.side, { type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }, ev, poor), {
+        const f = upgradeFacts(u);
+        const isRunning = running?.upgradeId === uid;
+        const extra = [
+          f.time > 0 ? t('up17.time', { s: f.time }) : '', f.materials > 0 ? t('up17.materials', { n: f.materials }) : '',
+          running && !isRunning && !has ? t('up17.busy') : '',
+        ].filter(Boolean);
+        const label = has ? `✓ ${locName(u)}` : `${locName(u)} · ${u.cost}$${f.time > 0 ? ` · ${f.time}${t('unit.s')}` : ''}${f.materials > 0 ? ` · ▤${f.materials}` : ''}`;
+        ul.append(btn(isRunning ? `⏳ ${locName(u)}` : label, (ev) => this.sendCmd(e.side, { type: 'upgradeEntity', side: e.side, entityId: e.id, upgradeId: uid }, ev, poor), {
           class: `small${has ? ' owned' : ''}${poor && !has ? ' poor' : ''}`,
-          disabled: has || !reqOk || e.buildRemaining > 0,
-          title: [locDesc(u), artilleryEffectNote(u)].filter(Boolean).join('\n') + (reqOk ? '' : `\n${t('hud.requires', { list: u.requires.map((q) => { const r = defs.upgrades.get(q); return r ? locName(r) : q; }).join(', ') })}`),
+          disabled: has || !reqOk || e.buildRemaining > 0 || !!running,
+          title: [locDesc(u), artilleryEffectNote(u), ...extra, reqOk ? '' : t('req17.missing', { list: miss.map((q) => { const r = defs.upgrades.get(q); return r ? locName(r) : q; }).join(', ') })].filter(Boolean).join('\n'),
         }));
+      }
+      if (running) {
+        const ru = defs.upgrades.get(running.upgradeId);
+        children.push(h('div', { class: 'row small-text', title: t('up17.cancelHint') },
+          h('span', { class: 'grow', text: t('up17.running', { name: ru ? locName(ru) : running.upgradeId }) }),
+          h('span', { class: 'tag', text: `${Math.ceil(running.remaining)}${t('unit.s')}` })),
+          bar(upgradeProgress(ru, running), running.materialsNeeded > 0 ? '#9aa3b2' : '#ffb347'));
+        if (running.materialsNeeded > 0) children.push(h('div', { class: 'warn-text small-text', text: t('up17.waitMat', { n: running.materialsNeeded }) }));
       }
       children.push(h('h4', { text: t('hud.upgrades') }), ul);
     }

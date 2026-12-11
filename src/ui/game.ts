@@ -26,6 +26,7 @@ import { builderIds, hiddenFromViewer, planBlock } from './site';
 import { placementError } from '../core/economy';
 import { dragLine, hasBuildingRally, isTerrainWork, terrainWorkValid, type TerrainWorkDef } from './terrain-work';
 import { Minimap } from './minimap';
+import { centroid, ControlGroups, keyPanSpeed, minZoomFor } from './ui17';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
 import { FogOfWar, fogControls } from './fog';
@@ -98,6 +99,8 @@ export class Game {
   private lastSpeed = 1;
   /** selected entities: one entity of any side, or several own units (phase 9c) */
   private selection: number[] = [];
+  /** phase 17c: Ctrl/Cmd/Alt+1..9 assign, 1..9 recall (when set), double-tap centres the camera */
+  private groups = new ControlGroups();
   /** orders panel map-click mode (entrench / ambush spot, guard target) */
   private orderPick: OrderPick | null = null;
   /** left-button box selection in progress (screen px) */
@@ -217,6 +220,7 @@ export class Game {
   /** Fits the map; on maps larger than the screen, zooms to 1× around the local side's HQ. */
   private focusHome(): void {
     const { width, height } = this.sim.grid;
+    this.updateMinZoom();
     this.cam.fit(width, height, HUD_INSET);
     const side = this.localSide;
     if (!side || this.cam.zoom >= 1) return;
@@ -624,6 +628,36 @@ export class Game {
     this.canvas.style.width = `${r.width}px`;
     this.canvas.style.height = `${r.height}px`;
     this.cam.setViewport(r.width, r.height);
+    this.updateMinZoom();
+  }
+
+  /** big maps: allow zooming out until the whole map fits (classic minimum 0.35 otherwise) */
+  private updateMinZoom(): void {
+    const { width, height } = this.sim.grid;
+    this.cam.minZoom = minZoomFor(width, height, this.cam.viewW, this.cam.viewH);
+    if (this.cam.zoom < this.cam.minZoom) this.cam.zoom = this.cam.minZoom;
+  }
+
+  private alive = (id: number): boolean => { const e = this.sim.state.entities[id]; return !!e && e.hp > 0; };
+
+  /** Ctrl/Cmd/Alt+digit assigns the selection; digit recalls (false = no such group: the key falls through to build hotkeys). */
+  private groupKey(e: KeyboardEvent): boolean {
+    const n = Number(e.code.slice(5));
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      e.preventDefault();
+      const own = this.selection.filter((id) => { const x = this.sim.state.entities[id]; return x && x.side === this.localSide; });
+      this.groups.assign(n, own);
+      return true;
+    }
+    if (e.shiftKey || !this.groups.has(n, this.alive)) return false;
+    const ids = this.groups.get(n, this.alive);
+    if (this.groups.tap(n, performance.now()) === 'center') {
+      const c = centroid(ids.map((id) => this.sim.state.entities[id]));
+      if (c) { this.cam.centerOn(c.x, c.y); this.cam.clamp(this.sim.grid.width, this.sim.grid.height); }
+    } else {
+      this.selection = ids; this.orderPick = null; this.buildDef = null;
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------- build ghost & picking
@@ -801,7 +835,10 @@ export class Game {
         const type = e.code === 'KeyB' ? 'bombard' : 'watch';
         this.orderPick = this.orderPick?.type === type ? null : { type };
         if (this.orderPick) { this.buildDef = null; this.buildQueue = false; this.rallyPick = false; }
+      } else if (/^Digit[1-9]$/.test(e.code) && this.groupKey(e)) {
+        // handled: control group
       } else if (/^Digit[1-9]$/.test(e.code)) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         if (!this.localSide || this.sim.world.rules.roles?.[this.localSide] === 'units') return; // phase 10b: role units never builds
         const list = buildableDefs(this.sim.world, this.sim.defs, this.sim.state.sides[this.localSide]);
         const d = list[Number(e.code.slice(5)) - 1];
@@ -1184,7 +1221,8 @@ export class Game {
     if (k.has('KeyW') || k.has('ArrowUp')) dy += 1;
     if (k.has('KeyS') || k.has('ArrowDown')) dy -= 1;
     if (dx || dy) {
-      this.cam.panScreen(dx * KEY_PAN_SPEED * dt, dy * KEY_PAN_SPEED * dt);
+      const sp = keyPanSpeed(KEY_PAN_SPEED, k.has('ShiftLeft') || k.has('ShiftRight'));
+      this.cam.panScreen(dx * sp * dt, dy * sp * dt);
       this.cam.clamp(this.sim.grid.width, this.sim.grid.height);
     }
   }

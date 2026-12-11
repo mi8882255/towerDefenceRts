@@ -2,7 +2,8 @@
  * Terrain roles of a world, found by the properties of its terrain types (never by id). Phase 12d: a type's cost per
  * mobility is moveCost[m], else 1 on roads, else groundCost; a type is "passable" for a mobility when that cost is not null.
  *   grass    — buildable, not a road, not a deposit, passable for all mobilities, the cheapest;
- *   forest   — buildable, passable for all, costlier than grass;
+ *   forest   — buildable, passable for all, costlier than grass (with camoRevealMul < 1 when there are several such types);
+ *   sand     — another buildable, passable, costlier type that does not hide camouflage (phase 17b);
  *   road / bridge — isRoad (the cheapest one is the road; another isRoad type, if any, is the bridge);
  *   water    — impassable for every mobility (the bluish one);
  *   rock     — mountains: not passable for vehicles (wheeled, tracked), foot may cross slowly (or nobody, in older worlds);
@@ -15,6 +16,8 @@ import type { Mobility, TerrainTypeDef } from '../core/schema';
 export interface TerrainRoles {
   grass: string;
   forest?: string;
+  /** phase 17b: a second plain buildable terrain without the forest's camouflage (sand); painted only by the large layout */
+  sand?: string;
   road: string;
   bridge: string;
   water?: string;
@@ -49,7 +52,10 @@ export function terrainRoles(types: readonly TerrainTypeDef[]): TerrainRoles {
   const plain = passable.filter((t) => t.buildable && !t.isRoad && !t.resource);
   const grass = [...plain].sort((a, b) => sum(a) - sum(b))[0];
   if (!grass) throw new Error('mapgen: the world has no plain buildable terrain (grass)');
-  const forest = [...plain].filter((t) => t !== grass && sum(t) > sum(grass)).sort((a, b) => sum(a) - sum(b))[0];
+  const costlier = [...plain].filter((t) => t !== grass && sum(t) > sum(grass)).sort((a, b) => sum(a) - sum(b));
+  // forest: the one that hides camouflage (camoRevealMul < 1); else the cheapest costlier type. Sand: the next one (never hides)
+  const forest = costlier.find((t) => (t.camoRevealMul ?? 1) < 1) ?? costlier[0];
+  const sand = costlier.find((t) => t !== forest && (t.camoRevealMul ?? 1) >= 1);
   const roads = passable.filter((t) => t.isRoad).sort((a, b) => sum(a) - sum(b));
   if (!roads.length) throw new Error('mapgen: the world has no road terrain');
   const others = types.filter((t) => !t.isRoad && !allPass(t));
@@ -64,7 +70,7 @@ export function terrainRoles(types: readonly TerrainTypeDef[]): TerrainRoles {
   rock = mountain ?? rock;
   const ore = types.find((t) => t.resource && allPass(t));
   return {
-    grass: grass.char, forest: forest?.char, road: roads[0].char, bridge: (roads[1] ?? roads[0]).char,
+    grass: grass.char, forest: forest?.char, sand: sand?.char, road: roads[0].char, bridge: (roads[1] ?? roads[0]).char,
     water: water?.char, rock: rock?.char, swamp: swamp?.char, ford: ford?.char, ore: ore?.char,
   };
 }

@@ -549,7 +549,7 @@ describe('16a.6 building rally points', () => {
     sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'trooper', fromId: b.id, guardId: b.id });
     sim.step();
     const [t1, t2, t3] = troopers(sim);
-    expect(t1.order).toEqual({ type: 'move', x: 10.5, y: 3.5, attack: true, arrived: false });
+    expect(t1.order).toEqual({ type: 'move', x: 10.5, y: 3.5, attack: true, arrived: false, rally: true });
     expect(t2.order?.type).toBe('hold');
     expect(t3.order).toBeUndefined();
     expect(t3.guardOf).toBe(b.id);

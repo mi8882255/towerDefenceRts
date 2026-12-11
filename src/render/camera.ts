@@ -13,6 +13,8 @@ export class Camera {
   x = 0;
   y = 0;
   zoom = 1;
+  /** lowest allowed zoom; lowered for huge maps (see ui17.minZoomFor) */
+  minZoom = MIN_ZOOM;
   /** viewport size, CSS px */
   viewW = 800;
   viewH = 600;
@@ -43,7 +45,7 @@ export class Camera {
   /** multiply zoom by `factor`, keeping the world point under (sx, sy) fixed */
   zoomAt(sx: number, sy: number, factor: number): void {
     const before = this.screenToWorld(sx, sy);
-    this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.zoom * factor));
+    this.zoom = Math.min(MAX_ZOOM, Math.max(this.minZoom, this.zoom * factor));
     this.x = before.x - sx / this.scale;
     this.y = before.y - sy / this.scale;
   }
@@ -54,7 +56,7 @@ export class Camera {
     const fh = Math.max(50, this.viewH - inset.top - inset.bottom);
     const zx = fw / (mapW * BASE_TILE);
     const zy = fh / (mapH * BASE_TILE);
-    this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(zx, zy)));
+    this.zoom = Math.min(MAX_ZOOM, Math.max(this.minZoom, Math.min(zx, zy)));
     const cx = inset.left + fw / 2, cy = inset.top + fh / 2;
     this.x = mapW / 2 - cx / this.scale;
     this.y = mapH / 2 - cy / this.scale;

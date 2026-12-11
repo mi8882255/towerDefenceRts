@@ -156,7 +156,8 @@ export function holdHere(e: Entity): void {
 
 /** Phase 16: a unit launched by a building with a rallyPoint attack-moves there, then holds (air units circle). */
 export function sendToRally(e: Entity, p: Vec2): void {
-  setStandingOrder(e, { type: 'move', x: p.x, y: p.y, attack: true, arrived: false });
+  // Phase 17: marked, so a builder on its way to / at the rally point may still be recruited for construction.
+  setStandingOrder(e, { type: 'move', x: p.x, y: p.y, attack: true, arrived: false, rally: true });
 }
 
 /**
@@ -279,7 +280,8 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
         delete e.buildingAt;
         delete e.revealed;
         delete e.entrenchIdle;
-        if (e.state !== 'retreating' && e.state !== 'rearming') e.state = 'moving';
+        // Phase 17: back to its behaviour — a retreat reason left by an order / give-up no longer suppresses its trigger.
+        if (e.state !== 'retreating' && e.state !== 'rearming') { e.state = 'moving'; delete e.retreatReason; }
         clearNav(e);
       }
       return null;
@@ -613,7 +615,8 @@ export function holdsFire(e: Entity): boolean {
 
 /** Called by combat when e fires: an ambusher / a camouflaged structure (13c) is revealed for revealTime s. */
 export function onFired(ctx: SimContext, e: Entity): void {
-  if (e.order?.type !== 'ambush' && !camoStructure(ctx, e)) return;
+  // Phase 17: an entrench order with rules.orders.entrenchCamo counts too (unitCamoCandidate).
+  if (e.order?.type !== 'ambush' && !camoStructure(ctx, e) && !(e.order?.type === 'entrench' && unitCamoCandidate(ctx, e))) return;
   const t = ctx.world.rules.orders.revealTime;
   if (t > 0) e.revealed = Math.max(e.revealed ?? 0, t);
 }
@@ -707,11 +710,18 @@ export function updateAmbushes(ctx: SimContext, spatial: SpatialHash): void {
     const o = e.order;
     if (o?.type !== 'ambush' || o.sprung || e.hp <= 0 || !canShoot(ctx, e)) continue;
     if (triggerCount(ctx, spatial, e, o.trigger) < (o.trigger.minCount ?? 1)) continue;
-    for (const m of ents) {
-      if (m.side === e.side && m.order?.type === 'ambush' && m.order.group === o.group) m.order.sprung = true;
-    }
-    ctx.events.push({ type: 'ambushSprung', side: e.side, group: o.group, x: e.x, y: e.y });
+    springAmbush(ctx, e);
   }
+}
+
+/** Springs e's (un-sprung) ambush group: every member fires freely, one 'ambushSprung'. No-op otherwise. */
+export function springAmbush(ctx: SimContext, e: Entity): void {
+  const o = e.order;
+  if (o?.type !== 'ambush' || o.sprung) return;
+  for (const m of Object.values(ctx.state.entities)) {
+    if (m.side === e.side && m.order?.type === 'ambush' && m.order.group === o.group) m.order.sprung = true;
+  }
+  ctx.events.push({ type: 'ambushSprung', side: e.side, group: o.group, x: e.x, y: e.y });
 }
 
 // ---------------------------------------------------------------- guards (9b+)

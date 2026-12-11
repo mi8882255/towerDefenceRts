@@ -13,7 +13,7 @@ import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, enti
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
-import { guardSees, holdsFire, onFired, updateAmbushes } from './orders';
+import { guardSees, holdsFire, onFired, springAmbush, updateAmbushes } from './orders';
 
 const MISS_MIN = 0.5;
 const MISS_MAX = 1.5;
@@ -152,6 +152,8 @@ function ownNear(ctx: SimContext, spatial: SpatialHash, side: Side, t: Entity, r
   for (const v of spatial.queryRadius(t.x, t.y, r + structMargin(ctx.defs))) {
     if (v.side !== side || v.planned || !isAlive(ctx, v)) continue;
     if (v.kind === 'building' && isTerrainWork(ctx, v)) continue;
+    // Phase 17: own dug-in units (spotters in a watch zone) don't hold fire back (they take friendlyDugInMul anyway).
+    if (v.kind === 'unit' && ctx.world.rules.artillery.clearanceIgnoresDugIn && dugIn(v)) continue;
     if (distTo(t.x, t.y, v) <= r + 1e-9) return true;
   }
   return false;
@@ -613,6 +615,9 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
     amount *= ctx.defs.units.get(target.defId)?.entrenchedDamageTaken ?? 1;
   }
   if (amount <= 0) return;
+  // Phase 17 (rules.orders.springOnDamage): enemy damage springs an un-sprung ambush group (not friendly fire).
+  if (sourceSide !== target.side && target.order?.type === 'ambush' && !target.order.sprung &&
+      ctx.world.rules.orders.springOnDamage) springAmbush(ctx, target);
   target.hp -= amount;
   if (target.kind !== 'unit') target.lastDamagedAt = ctx.state.time; // phase 9a repair delay
   ctx.events.push({ type: 'damage', entityId: target.id, amount });

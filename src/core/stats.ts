@@ -119,10 +119,15 @@ export function camoActive(ctx: SimContext, e: Entity): boolean {
   return unitCamoCandidate(ctx, e) && !((e.revealed ?? 0) > 0) && camoPossible(ctx, e);
 }
 
-/** A dug-in ambush unit with the camouflage ability (revealed or not, whatever the terrain). */
+/**
+ * A dug-in ambush unit with the camouflage ability (revealed or not, whatever the terrain). Phase 17: with
+ * rules.orders.entrenchCamo also one dug in on an entrench order (it fires freely; firing reveals it, orders.onFired).
+ */
 export function unitCamoCandidate(ctx: SimContext, e: Entity): boolean {
   const o = e.order;
-  return e.kind === 'unit' && o?.type === 'ambush' && o.dug && entityAbilities(ctx, e).includes('camouflage');
+  if (e.kind !== 'unit' || !o) return false;
+  if (o.type !== 'ambush' && !(o.type === 'entrench' && ctx.world.rules.orders.entrenchCamo)) return false;
+  return o.dug && entityAbilities(ctx, e).includes('camouflage');
 }
 
 /** Phase 16: a terrain work (building kind 'terrain': road laying, forest clearing — plan / site). */

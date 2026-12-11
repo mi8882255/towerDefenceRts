@@ -9,6 +9,7 @@ import { entityAbilities, makeStatContext } from '../core/stats';
 import type { SimContext } from '../core/types';
 import { t } from '../i18n';
 import { hiddenFromViewer, productionEntries, siteInfo } from '../ui/site';
+import { upgradeProgress } from '../ui/ui17';
 
 export interface EntitySnapshot {
   x: number;
@@ -214,7 +215,7 @@ export class Renderer {
     this.prodAt.clear();
     for (const side of ['player', 'enemy'] as Side[]) {
       if (localSide !== null && side !== localSide) continue;
-      for (const p of productionEntries(state, defs, side)) if (p.active) this.prodAt.set(p.item.site, p.progress);
+      for (const p of productionEntries(state, defs, side)) if (p.active) this.prodAt.set(p.item.site, Math.max(this.prodAt.get(p.item.site) ?? 0, p.progress));
     }
     const ents: Entity[] = [];
     for (const k in state.entities) {
@@ -1084,6 +1085,16 @@ export class Renderer {
           ctx.textBaseline = 'alphabetic';
         }
       }
+    }
+    // phase 17c: timed local upgrade — orange bar (grey while waiting for materials) over the structure
+    if (e.upgrading && e.buildRemaining <= 0) {
+      const ud = src.defs.upgrades.get(e.upgrading.upgradeId);
+      const k = upgradeProgress(ud, e.upgrading);
+      const y = top - Math.max(5, bh + 2) - (this.prodAt.has(String(e.id)) ? bh + 3 : 0);
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
+      ctx.fillRect(cx - bw / 2 - 1, y - 1, bw + 2, bh + 2);
+      ctx.fillStyle = e.upgrading.materialsNeeded > 0 ? '#9aa3b2' : '#ffb347';
+      ctx.fillRect(cx - bw / 2, y, bw * k, bh);
     }
     const pk = this.prodAt.get(String(e.id));
     if (pk !== undefined && e.buildRemaining <= 0) {

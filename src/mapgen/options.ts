@@ -23,16 +23,18 @@ export interface MapGenOptions {
   waves: 'none' | 'mirrored';
   /** phase 13e: multiplies the unit counts of the mirrored waves (1 = as designed; groups that round to 0 vanish) */
   waveScale: number;
+  /** phase 17b: 'large' scales lanes / rivers / fords / expansions / forest belts / sand with the area; 'auto' = large when width×height > 16000 */
+  layout: 'auto' | 'classic' | 'large';
 }
 
 export const MAPGEN_LIMITS = {
-  width: [32, 160], height: [20, 100], lanes: [1, 4], bridges: [0, 4], obstacles: [0, 1], mountains: [0, 1], swamps: [0, 1],
-  deposits: [0, 6], startMoney: [0, 5000], income: [0, 50], waveScale: [0, 3],
+  width: [32, 400], height: [20, 400], lanes: [1, 8], bridges: [0, 16], obstacles: [0, 1], mountains: [0, 1], swamps: [0, 1],
+  deposits: [0, 24], startMoney: [0, 5000], income: [0, 50], waveScale: [0, 3],
 } as const;
 
 export const DEFAULT_MAPGEN_OPTIONS: MapGenOptions = {
   seed: 1, width: 64, height: 36, symmetry: 'mirror', lanes: 2, rivers: true, bridges: 1,
-  obstacles: 0.5, mountains: 0.4, swamps: 0.3, deposits: 3, startMoney: 700, income: 3, waves: 'mirrored', waveScale: 1,
+  obstacles: 0.5, mountains: 0.4, swamps: 0.3, deposits: 3, startMoney: 700, income: 3, waves: 'mirrored', waveScale: 1, layout: 'auto',
 };
 
 const clampNum = (v: unknown, lo: number, hi: number, def: number): number => {
@@ -45,7 +47,7 @@ export function normalizeOptions(o: Partial<MapGenOptions> = {}): MapGenOptions 
   const d = DEFAULT_MAPGEN_OPTIONS;
   const L = MAPGEN_LIMITS;
   let height = Math.round(clampNum(o.height, L.height[0], L.height[1], d.height));
-  if (height % 2 === 0) height += height + 1 > L.height[1] ? -1 : 1; // odd: 21..99
+  if (height % 2 === 0) height += height + 1 > L.height[1] ? -1 : 1; // odd: 21..399
   return {
     seed: Math.trunc(clampNum(o.seed, 0, 2 ** 31 - 1, d.seed)),
     width: Math.round(clampNum(o.width, L.width[0], L.width[1], d.width)),
@@ -62,5 +64,6 @@ export function normalizeOptions(o: Partial<MapGenOptions> = {}): MapGenOptions 
     income: clampNum(o.income, L.income[0], L.income[1], d.income),
     waves: o.waves === 'none' ? 'none' : 'mirrored',
     waveScale: clampNum(o.waveScale, L.waveScale[0], L.waveScale[1], d.waveScale),
+    layout: o.layout === 'classic' || o.layout === 'large' ? o.layout : 'auto',
   };
 }

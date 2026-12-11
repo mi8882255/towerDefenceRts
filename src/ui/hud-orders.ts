@@ -8,7 +8,8 @@
 import type { Side, UnitDef } from '../core/schema';
 import type { AmbushTrigger, Command, Entity, EntityId, SimContext } from '../core/types';
 import { artilleryNotesText } from './terrain-work';
-import { hasAbility, isUnlocked, makeStatContext } from '../core/stats';
+import { entityWeapons, hasAbility, isUnlocked, makeStatContext } from '../core/stats';
+import { entrenchNotes } from './ui17';
 import { defOf } from '../render/renderer';
 import { locName, t } from '../i18n';
 import { bar, btn, h } from './dom';
@@ -307,13 +308,15 @@ export function ordersPanel(ui: OrdersUi, ids: EntityId[]): Node[] {
   const canDig = caps.canDig.length > 0;
   const k = caps.canDig.length ? (sim.defs.units.get(caps.canDig[0].defId)?.entrenchedDamageTaken ?? 1) : 1;
   const picking = (type: OrderPick['type']) => pick?.type === type;
+  const en = entrenchNotes(rules.orders.entrenchCamo, caps.units.map((e) => ({ camo: caps.canCamo.includes(e), armed: entityWeapons(statCtx(sim), e).length > 0 })));
+  const notes = { entrench: [...(en.camo ? [t('ord17.entrenchCamo')] : []), ...(en.observer ? [t('ord17.observer')] : [])] };
   out.push(h('div', { class: 'row wrap' },
     btn(picking('entrench') ? t('ord.cancel') : t('ord.entrench'), () => ui.setPick(picking('entrench') ? null : { type: 'entrench' }), {
       class: `small${picking('entrench') ? ' active' : ''}`, disabled: !canDig,
-      title: digTip(t('ord.entrenchTip', { r: fmt(rules.orders.entrenchRadius), k: fmt(k) })),
+      title: [digTip(t('ord.entrenchTip', { r: fmt(rules.orders.entrenchRadius), k: fmt(k) })), ...notes.entrench].join('\n'),
     }),
     btn(t('ord.ambush'), () => { ui.draft.open = !ui.draft.open; if (!ui.draft.open && picking('ambush')) ui.setPick(null); }, {
-      class: `small${ui.draft.open ? ' active' : ''}`, disabled: !canDig, title: digTip(t('ord.ambushTip')),
+      class: `small${ui.draft.open ? ' active' : ''}`, disabled: !canDig, title: [digTip(t('ord.ambushTip')), ...(rules.orders.springOnDamage ? [t('ord17.ambushSpring')] : [])].join('\n'),
     }),
     btn(picking('guard') ? t('ord.cancel') : t('ord.guard'), () => ui.setPick(picking('guard') ? null : { type: 'guard' }), {
       class: `small${picking('guard') ? ' active' : ''}`, disabled: !rules.guards.enabled,
@@ -463,7 +466,8 @@ export function productionList(ui: OrdersUi, e: Entity): Node[] {
   if (!ui.side || e.side !== ui.side) return [];
   const items = productionAt(productionEntries(sim.state, sim.defs, ui.side), e.id);
   if (!items.length) return [];
-  const out: Node[] = [h('h4', { text: `${t('prod.title')} · ${items.length}` })];
+  const nActive = items.filter((p) => p.active).length;
+  const out: Node[] = [h('h4', { text: `${t('prod.title')} · ${items.length}${nActive > 1 ? ` · ${t('prod17.parallel', { n: nActive })}` : ''}` })];
   for (const p of items) {
     const name = p.unit ? locName(p.unit) : p.item.unitId;
     const b = bar(p.progress, p.active ? '#6fd0ff' : '#4a5566', 'grow');
