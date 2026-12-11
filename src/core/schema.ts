@@ -238,6 +238,8 @@ export const BuildingSchema = z.object({
   truckCount: z.number().int().nonnegative().default(0).describe('Factory: how many supply trucks it keeps alive'),
   /** seconds to rebuild a lost truck */
   truckRebuildTime: z.number().nonnegative().default(10).describe('Seconds to rebuild a lost truck'),
+  maxExtraTrucks: z.number().int().nonnegative().default(0).describe('Phase 17: extra trucks the side may buy for this building (command addTruck; needs truckUnit; price = truck unit cost; made in truckRebuildTime); 0 = none'),
+  productionSlots: z.number().int().positive().default(1).describe('Phase 17: units this launch site (barracks / airfield) produces at the same time (rules.production)'),
   /** factory/depot/airfield: rounds (and fuel units) per second handed over to retreated units next to it */
   rearmRate: z.number().nonnegative().default(20).describe('Factory / depot / airfield: rounds and fuel units per second handed from its storage to own retreated units next to it'),
   /** hq/barracks: engineers it keeps alive (rules.construction.requireEngineers) */
@@ -288,6 +290,8 @@ export const UpgradeSchema = z.object({
   cost: z.number().nonnegative().describe('Price in money'),
   /** seconds */
   researchTime: z.number().nonnegative().default(0).describe('Research time, seconds'),
+  upgradeTime: z.number().nonnegative().default(0).describe('Phase 17, local upgrades: seconds the upgrade takes on the entity after purchase (0 = instant); effects apply when it finishes'),
+  materials: z.number().int().nonnegative().default(0).describe('Phase 17, local upgrades: construction materials that must be delivered by trucks (rules.construction.materials) before / while the upgrade progresses; 0 = none'),
   /** global = researched once per side, affects all matching entities; local = bought per entity */
   scope: z.enum(['global', 'local']).describe('global = researched once per side, affects all matching entities; local = bought per entity'),
   requires: z.array(Ref('upgrades')).default([]).describe('Upgrades that must be researched first'),
@@ -455,6 +459,8 @@ export const OrdersRulesSchema = z.object({
   camoStealth: Prob.default(0.85).describe('Stealth of a dug-in camouflaged unit (seen only by observers with detectionAccuracy >= this)'),
   revealTime: z.number().nonnegative().default(4).describe('Seconds a camouflaged unit stays revealed after firing'),
   camoDetectionMul: z.number().positive().default(1).describe('Phase 15: detectionRange multiplier of hidden (camouflaged, not revealed) units and structures — camouflage costs vision'),
+  entrenchCamo: z.boolean().default(false).describe('Phase 17: a unit with the camouflage ability is also camouflaged when dug in on an entrench order (not only ambush); it still fires freely and is revealed for revealTime by firing'),
+  springOnDamage: z.boolean().default(false).describe('Phase 17: an un-sprung ambush group springs when any member takes damage from the enemy'),
   camoRevealRange: z.number().nonnegative().default(0).describe('Phase 16: an enemy unit within this many tiles (× terrain camoRevealMul) sees a dug-in camouflaged unit (revealed like by firing, for that tick); 0 = off (only detection accuracy / firing reveal it, as before)'),
 });
 export type OrdersRules = z.infer<typeof OrdersRulesSchema>;
@@ -501,8 +507,9 @@ export const RulesSchema = z.object({
     autoTarget: z.boolean().default(true).describe('Indirect weapons pick spotted targets on their own; false = only on bombard orders and what they see themselves'),
     maxWatchRadius: z.number().positive().default(4).describe('Phase 15: max radius of a watch zone (fire only at enemies detected inside it)'),
     friendlyDugInMul: Prob.default(1).describe('Phase 16: friendly-fire damage multiplier for own units dug in (entrench / ambush, dug) and own structures; 1 = full'),
+    clearanceIgnoresDugIn: z.boolean().default(false).describe('Phase 17: autoTargetClearance does not count own dug-in units (spotters in a watch zone; they take friendlyDugInMul damage anyway)'),
     autoTargetClearance: z.number().nonnegative().default(0).describe('Phase 16: automatic targeting (incl. watch zones) skips a target with an own entity within this many tiles of it (friendlyFire weapons only); bombard orders ignore it; 0 = off'),
-  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true, maxWatchRadius: 4, friendlyDugInMul: 1, autoTargetClearance: 0 }).describe('Artillery / indirect fire (phase 15)'),
+  }).default({ ownSightScatterMul: 1, spotterScatterMul: 1.5, blindScatterMul: 3, autoTarget: true, maxWatchRadius: 4, friendlyDugInMul: 1, autoTargetClearance: 0, clearanceIgnoresDugIn: false }).describe('Artillery / indirect fire (phase 15)'),
   guards: GuardRulesSchema.default(GuardRulesSchema.parse({})).describe('Guard detachments of structures'),
   production: z.object({
     enabled: z.boolean().default(false).describe('Phase 13: units take produceTime to make; each launch site (building or spawn point) makes one at a time, in order'),

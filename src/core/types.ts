@@ -49,6 +49,10 @@ export interface Entity {
   weapons: WeaponState[];
   /** ammoTypeId -> rounds stored */
   ammo: Record<string, number>;
+  /** phase 17: a timed local upgrade in progress (UpgradeDef.upgradeTime / materials); added to `upgrades` when done; one at a time */
+  upgrading?: { upgradeId: string; remaining: number; materialsNeeded: number };
+  /** phase 17: extra trucks bought for this building (addTruck), on top of def.truckCount */
+  extraTrucks?: number;
   /** local upgrades bought for this entity */
   upgrades: string[];
   /** >0 while under construction (structures) — inactive until 0 */
@@ -247,6 +251,8 @@ export type Command =
   | { type: 'build'; side: Side; defId: string; x: number; y: number }   // top-left tile
   | { type: 'sell'; side: Side; entityId: EntityId }
   | { type: 'upgradeEntity'; side: Side; entityId: EntityId; upgradeId: string }
+  /** phase 17: buy one more truck for an own building with truckUnit (≤ def.maxExtraTrucks) */
+  | { type: 'addTruck'; side: Side; entityId: EntityId }
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
   /** hold: the new unit gets a hold order where it appears instead of marching off (phase 12) */
