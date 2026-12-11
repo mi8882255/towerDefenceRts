@@ -66,6 +66,16 @@ const KEEP_HOME = 0.25; // share of the staged army (by type) that stays home wh
 const POOL_MAX = 8; // builders I keep (alive + being made)
 const DEPOT_GAP = 10; // a field depot is at least this far from another one
 const DEPOT_MAX = 16;
+const HUGE_GOAL = 0.8; // phase 19b: on a huge map a smaller group is enough to set out (less idling at home, followers join the staged group)
+const FUEL_CAP = 0.75; // phase 19b: a leg never asks for more than this share of a full tank (else a full tank is never "enough": reserve ping-pong)
+const RESUP_MAX_BACKOFF = 8; // phase 19b: resupply cooldown doubles per fruitless trip, up to this factor
+const LOST_TTL = 420; // phase 19b: s a lost depot / plan spot is avoided (x number of losses there, up to 3)
+const LOST_R = 12;
+const FOE_MEM = 300; // phase 19b: s a seen opponent tower / standing group stays in mind for depot spots
+const DEPOT_FOE_PAD = 12; // phase 19b: a depot keeps this far outside a (remembered) tower's reach
+const DEPOT_FOE_R = 30; // ... and this far from a standing opponent group
+const AA_FWD_R = 14; // phase 19b: a forward site has flak within this many tiles
+const AA_FWD_MAX = 4;
 const FWD_MIN_ROUTE = 200; // phase 18c: forward base only on routes this long (route tiles)
 const FWD_FROM = 0.2; // ... once my last supply point is this share of the way
 const FWD_BAND = 25; // ... within this many route tiles behind it
@@ -176,6 +186,14 @@ export class ScriptedAi implements AiController {
   private threatPoint: { x: number; y: number } | null = null;
   private threatAt = -Infinity;
   private resupplied = new Map<number, number>();
+  /** phase 19b: consecutive resupply orders per unit (a trip that gets nowhere backs off) */
+  private dbg = '';
+  private resupN = new Map<number, number>();
+  private lostSpots: { x: number; y: number; at: number; n: number }[] = [];
+  private mySites = new Map<number, { x: number; y: number; kind: string; plan: boolean }>();
+  private soldIds = new Set<number>();
+  private foeTowers = new Map<string, { x: number; y: number; r: number; at: number }>();
+  private foeStands: { x: number; y: number; n: number; at: number }[] = [];
   /** counters (diagnostics / tests) */
   laneFailures = 0;
   recalls = 0;
@@ -216,7 +234,7 @@ export class ScriptedAi implements AiController {
   private lastFortifyAt = -Infinity;
   private foeNearDepot = new Map<number, number>();
   /** counters (diagnostics / tests) */
-  stats = { fwdBases: 0, fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0 };
+  stats = { lostSites: 0, aaFwd: 0, fwdBases: 0, fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0 };
   /** phase 14c: route geometry and the arc of my last supply point (finished depot / factory), refreshed every think; plans seen (id -> first seen) */
   private g: Geo | null = null;
   private supply = 0;
@@ -687,7 +705,7 @@ export class ScriptedAi implements AiController {
     const army = (v.mine.army ?? []).filter((a) => !this.builders.has(a.id));
     const byId = new Map(army.map((a) => [a.id, a]));
     for (const id of this.defending) if (!byId.has(id)) this.defending.delete(id);
-    for (const id of this.owned) if (!byId.has(id)) { this.owned.delete(id); this.launched.delete(id); this.defending.delete(id); this.resupplied.delete(id); this.special.delete(id); this.huntUntil.delete(id); this.attackOf.delete(id); }
+    for (const id of this.owned) if (!byId.has(id)) { this.owned.delete(id); this.launched.delete(id); this.defending.delete(id); this.resupplied.delete(id); this.resupN.delete(id); this.special.delete(id); this.huntUntil.delete(id); this.attackOf.delete(id); }
     // claim the units bought last think (the newest of each type): scripted waves of the world are left alone.
     // With timed production they show up later: a purchase waits (a few seconds past its time) until its unit appears.
     for (const [def, n] of this.pending) {
@@ -783,9 +801,9 @@ export class ScriptedAi implements AiController {
     // ---- resupply: low units go to a base instead of drifting (the reserve is topped up by trucks first)
     const committedIds = new Set<number>();
     for (const w of this.waves) if (w.committed) for (const id of w.ids) committedIds.add(id);
-    const dry = army.filter((a) => a.lw && !a.away && this.owned.has(a.id) && !committedIds.has(a.id) && v.time - (this.resupplied.get(a.id) ?? -Infinity) >= RESUPPLY_COOLDOWN &&
+    const dry = army.filter((a) => a.lw && !a.away && this.owned.has(a.id) && !committedIds.has(a.id) && this.resupOk(a.id, v.time) &&
       !ordered.has(a.id) && !this.special.has(a.id) && !((a.o === 'h' || a.o === 'e') && !this.launched.has(a.id) && !this.defending.has(a.id) && v.time < 120));
-    if (dry.length && order(dry.map((a) => a.id), { type: 'resupply' })) { for (const a of dry) this.resupplied.set(a.id, v.time); this.resupplies += dry.length; }
+    if (dry.length && order(dry.map((a) => a.id), { type: 'resupply' })) { for (const a of dry) this.noteResup(a.id, v.time); this.resupplies += dry.length; }
 
     // ---- the reserve: owned, not marching, not defending (bought with hold; anything without an order holds where it is)
     const mineArmy = army.filter((a) => this.owned.has(a.id));
@@ -830,7 +848,7 @@ export class ScriptedAi implements AiController {
     // towers on the best lane), at most MAX_GOAL x the base target; after a long stall it goes anyway
     const laneT = Math.min(...(v.lanes ?? [{ c: 0, t: 0 }]).map((l) => l.t ?? 0));
     const stalled = v.time - this.lastLaunchAt >= STALL_AFTER;
-    const goal = (pressing || rts ? target : Math.min(MAX_GOAL * target, Math.max(target, OUTWEIGH * (enemyCost + 0.5 * laneT) + 200))) * keepF;
+    const goal = (pressing || rts ? target : Math.min(MAX_GOAL * target, Math.max(target, OUTWEIGH * (enemyCost + 0.5 * laneT) + 200))) * keepF * (this.g && this.g.L > FWD_MIN_ROUTE ? HUGE_GOAL : 1);
     // units in production count towards the plan; plans that changed (money needed elsewhere, goal shrank) cancel the queued rest
     const pi = this.prodInfo(v, unitDef);
     let inProd = pi.cost;
@@ -879,16 +897,19 @@ export class ScriptedAi implements AiController {
       const [x, y] = this.pointAt(arc);
       sp = { x, y, arc };
     }
-    const tgt = legs ? (final ? foe! : sp!) : null;
+    const host = legs ? this.waves.find((w) => w.sp && w.ids.size > 0) : undefined;
+    // phase 19b: reinforcements go to the host group's line: their fuel is measured against THAT point (not a fresh staging point)
+    const tgt = legs ? (host ? host.sp! : final ? foe! : sp!) : null;
     const ready = tgt ? ready1.filter((a) => this.fuelOk(a, unitDef.get(a.def), tgt.x, tgt.y)) : ready1;
     // phase 18c: reserve units whose tank is too low for the next leg (but above the truck / retreat threshold) are sent to refuel instead of idling
     // (before, half of a 50-unit reserve could stand at 50-70 % fuel for 1000 s: never "ready", so the army never left)
     const huge = !!g && g.L > FWD_MIN_ROUTE;
     if (tgt && huge) {
-      const thirsty = ready1.filter((a) => !ready.includes(a) && !a.away && a.f !== undefined && v.time - (this.resupplied.get(a.id) ?? -Infinity) >= RESUPPLY_COOLDOWN && !ordered.has(a.id));
-      if (thirsty.length && order(thirsty.map((a) => a.id), { type: 'resupply' })) for (const a of thirsty) this.resupplied.set(a.id, v.time);
+      const thirsty = ready1.filter((a) => !ready.includes(a) && !a.away && a.f !== undefined && this.resupOk(a.id, v.time) && !ordered.has(a.id));
+      if (thirsty.length && order(thirsty.map((a) => a.id), { type: 'resupply' })) for (const a of thirsty) this.noteResup(a.id, v.time);
     }
     const readyCost = heldCost - ready1.filter((a) => !ready.includes(a)).reduce((a, u) => a + costOf(u), 0);
+    if (process.env.AI_DBG) this.dbg = `res=${reserve.length} held=${heldCost.toFixed(0)} ready0=${ready0.length} stay=${stay.size} ready=${ready.length} readyCost=${readyCost.toFixed(0)} goal=${goal.toFixed(0)} thr=${threat ? 1 : 0} waves=${this.waves.map((w) => w.ids.size).join('/')} dry=${army.filter((a) => a.f === 0).length} seenAir=${this.seenAir.toFixed(1)} lost=${this.stats.lostSites} aaF=${this.stats.aaFwd} resup=${this.resupplies}`;
     if (!threat && !this.defending.size && ready.length >= 2 && (readyCost >= 0.9 * goal || (stalled && readyCost >= (huge ? 0.5 : 0.9) * target) || (ahead && heldCost >= Math.max(300, (rts ? 0.35 : 0.5) * target)) ||
       // phase 18c: a staged group stands at the front and a sizeable reserve idles at home: it follows (no waiting for a whole new wave)
       (rts && legs && ready.length >= 3 && readyCost >= Math.max(500, 0.3 * goal) && this.waves.some((w) => w.sp && w.ids.size > 0))) && !full() && foe) {
@@ -896,7 +917,6 @@ export class ScriptedAi implements AiController {
       const wps: [number, number][] = lane?.w && !legs ? [lane.w] : [];
       cmds.push({ type: 'orderUnits', side, ids, order: { type: 'matchSpeed' } });
       const wave: Wave = { ids: new Set(ids), n0: ids.length, lane, wps, wp: 0, at: v.time };
-      const host = legs ? this.waves.find((w) => w.sp && w.ids.size > 0) : undefined;
       if (host) {
         // reinforcements join the staged group (one army, one front) instead of starting a second wave
         order(ids, { type: 'move', x: Math.round(host.sp!.x), y: Math.round(host.sp!.y), attack: true });
@@ -955,7 +975,8 @@ export class ScriptedAi implements AiController {
     const unitCanDig = (u: AiUnitInfo) => !!u.ab?.includes('entrench');
     let spent = 0;
     let bought = false;
-    const fracs: [AiUnitInfo | undefined, number][] = aa ? [[strike, 0.55], [escort, 0.3], [aa, 0.15]] : [[strike, 0.65], [escort, 0.35]];
+    const aaShare = this.seenAir > 3 ? 0.25 : 0.15; // phase 19b: more anti-air units while many aircraft are seen
+    const fracs: [AiUnitInfo | undefined, number][] = aa ? [[strike, 0.7 - aaShare], [escort, 0.3], [aa, aaShare]] : [[strike, 0.65], [escort, 0.35]];
     const staged = new Map<string, number>();
     for (const a of reserve) staged.set(a.def, (staged.get(a.def) ?? 0) + costOf(a));
     for (const [d, c] of pi.byDef) staged.set(d, (staged.get(d) ?? 0) + c);
@@ -1001,6 +1022,8 @@ export class ScriptedAi implements AiController {
       if (walking) { this.planSeen.set(s.id, Math.max(this.planSeen.get(s.id)!, v.time - 30)); continue; }
       if ((age > (forward ? PLAN_STALE * (isDepot ? 2 : 1) : PLAN_STALE_HOME) || (forward && !out && !isDepot && age > 45)) && !full()) {
         cmds.push({ type: 'sell', side: v.side, entityId: s.id as EntityId });
+        this.soldIds.add(s.id);
+        this.noteLost(s.x, s.y, v.time, 0.35);
         this.stats.planCancels++;
         now.delete(s.id);
       }
@@ -1010,6 +1033,7 @@ export class ScriptedAi implements AiController {
 
   /** Diagnostics (phase 17d): route length, arc of my last supply point, the furthest staging arc of the waves, route index. */
   progress(): { L: number; supply: number; stage: number; waves: number; route: number } {
+    if (process.env.AI_DBG) console.log(`    dbg ${this.dbg}`);
     return { L: this.g?.L ?? 0, supply: this.supply, stage: Math.max(0, ...this.waves.filter((w) => w.sp && w.ids.size).map((w) => w.sp!.arc)), waves: this.waves.filter((w) => w.ids.size).length, route: this.routeIdx };
   }
 
@@ -1050,7 +1074,67 @@ export class ScriptedAi implements AiController {
   /** Enough fuel to drive to (x, y) (straight line x margin) and still keep the retreat reserve? Units without a tank always pass. */
   private fuelOk(a: AiArmyUnit, info: AiUnitInfo | undefined, x: number, y: number): boolean {
     if (a.f === undefined || !info?.fuel) return true;
-    return a.f >= Math.hypot(a.x - x, a.y - y) * (info.fu ?? 1) * FUEL_MARGIN + 0.3 * info.fuel;
+    let d = Math.hypot(a.x - x, a.y - y);
+    // phase 19b: on a route map the way is the road, not the straight line (the old estimate stranded groups on winding legs)
+    if (this.g) { const pa = this.project(a.x, a.y), pt = this.project(x, y); d = Math.max(d, Math.abs(pt.arc - pa.arc) + pa.d); }
+    const need = d * (info.fu ?? 1) * FUEL_MARGIN + 0.3 * info.fuel;
+    return a.f >= Math.min(need, FUEL_CAP * info.fuel) || a.f >= info.fuel - 1;
+  }
+
+  /** phase 19b: remember a lost depot / plan spot (n = weight: a destroyed one counts 1, a sold stale plan less) */
+  private noteLost(x: number, y: number, time: number, n: number): void {
+    const l = this.lostSpots.find((q) => Math.hypot(q.x - x, q.y - y) <= 4);
+    if (l) { l.n += n; l.at = time; } else this.lostSpots.push({ x, y, at: time, n });
+  }
+
+  /** phase 19b: the spot (x, y) is within LOST_R of a place where a depot / plan was lost lately */
+  private lostNear(x: number, y: number, time: number): boolean {
+    return this.lostSpots.some((l) => time - l.at < LOST_TTL * Math.min(3, l.n) && Math.hypot(l.x - x, l.y - y) <= LOST_R);
+  }
+
+  /** phase 19b: my depots / plans / forward structures that vanished without my selling them were destroyed: their spot is avoided for a while */
+  private trackSites(v: AiView, buildingInfo: Map<string, AiView['buildings'][number]>): void {
+    const now = new Map<number, { x: number; y: number; kind: string; plan: boolean }>();
+    for (const s of v.mine.structures) {
+      const kind = buildingInfo.get(s.def)?.kind ?? 'tower';
+      if (kind === 'depot' || s.plan || s.building) now.set(s.id, { x: s.x, y: s.y, kind, plan: !!s.plan });
+    }
+    for (const [id, o] of this.mySites) {
+      if (now.has(id) || this.soldIds.has(id) || o.kind !== 'depot') continue;
+      this.noteLost(o.x, o.y, v.time, 1);
+      this.stats.lostSites++;
+    }
+    for (const [id, o] of now) this.mySites.set(id, o);
+    for (const id of [...this.mySites.keys()]) if (!now.has(id)) this.mySites.delete(id);
+    if (this.soldIds.size > 200) this.soldIds.clear();
+    this.lostSpots = this.lostSpots.filter((l) => v.time - l.at < 3 * LOST_TTL);
+  }
+
+  /** phase 19b: opponent towers / groups seen lately (the view shows only the visible ones, a depot spot must stay clear of what was seen) */
+  private noteFoes(v: AiView): void {
+    for (const [tx, ty, r] of v.enemy.tpos ?? []) this.foeTowers.set(`${tx},${ty}`, { x: tx, y: ty, r, at: v.time });
+    for (const [k, t] of this.foeTowers) if (v.time - t.at > FOE_MEM) this.foeTowers.delete(k);
+    this.foeStands = this.foeStands.filter((q) => v.time - q.at < 150);
+    for (const g of v.enemy.groups) if (!g.air && g.n >= 3 && !g.near) this.foeStands.push({ x: g.x, y: g.y, n: g.n, at: v.time });
+    if (this.foeStands.length > 60) this.foeStands.splice(0, this.foeStands.length - 60);
+  }
+
+  /** phase 19b: a field depot / forward base spot: outside remembered towers' reach and standing groups, not where one was lost lately */
+  private depotSafe(x: number, y: number, time: number): boolean {
+    for (const t of this.foeTowers.values()) if (Math.hypot(t.x - x, t.y - y) <= t.r + DEPOT_FOE_PAD) return false;
+    for (const q of this.foeStands) if (Math.hypot(q.x - x, q.y - y) <= DEPOT_FOE_R) return false;
+    return !this.lostNear(x, y, time);
+  }
+
+  private resupOk(id: number, time: number): boolean {
+    const n = this.resupN.get(id) ?? 0;
+    return time - (this.resupplied.get(id) ?? -Infinity) >= RESUPPLY_COOLDOWN * Math.min(RESUP_MAX_BACKOFF, 2 ** n);
+  }
+
+  private noteResup(id: number, time: number): void {
+    const last = this.resupplied.get(id);
+    this.resupN.set(id, last !== undefined && time - last < 4 * RESUPPLY_COOLDOWN ? (this.resupN.get(id) ?? 0) + 1 : 0);
+    this.resupplied.set(id, time);
   }
 
   /** My finished depots / factories on the route: the arc of the furthest one (the HQ = 0). */
@@ -1187,6 +1271,8 @@ export class ScriptedAi implements AiController {
     const side = v.side;
     const army = v.mine.army ?? [];
     this.claim(v, this.pendingB, this.builders, army);
+    this.noteFoes(v);
+    this.trackSites(v, buildingInfo);
     const alive = new Set(army.map((a) => a.id));
     // a builder that became a guard (guardAfter) is a garrison now, not a pool member
     for (const a of army) if (a.o === 'g') this.builders.delete(a.id);
@@ -1258,6 +1344,36 @@ export class ScriptedAi implements AiController {
       }
     }
 
+    // ---- phase 19b: opponent aircraft seen: flak next to my forward depots / factories / barracks (not only at the HQ), one site at a time
+    if (this.seenAir > 0.5 && hq && !full() && siteCap() && v.time >= 120) {
+      const airSet = new Set(v.airArmor);
+      const flak = v.towers.filter((t) => !t.camo && sum(t.dps, airSet) > 0).sort((a, b) => sum(b.dps, airSet) / b.cost - sum(a.dps, airSet) / a.cost)[0];
+      const aaTowers = v.mine.structures.filter((q) => { const t = towerInfo.get(q.def); return !!t && sum(t.dps, airSet) > 0; });
+      const fwdAA = aaTowers.filter((q) => Math.hypot(q.x - hq.x, q.y - hq.y) > 25).length;
+      if (flak && fwdAA < AA_FWD_MAX && !v.mine.structures.some((q) => (q.building || q.plan) && towerInfo.has(q.def) && aaTowers.includes(q)) && v.money >= flak.cost + RESERVE + 40) {
+        const sites = v.mine.structures.filter((q) => !q.building && !q.plan && ['depot', 'factory', 'barracks'].includes(buildingInfo.get(q.def)?.kind ?? '') &&
+          Math.hypot(q.x - hq.x, q.y - hq.y) > 25 && !aaTowers.some((t) => Math.hypot(t.x - q.x, t.y - q.y) <= AA_FWD_R));
+        // the furthest-forward site first (it is the one the aircraft reach first)
+        const arcOf = (q: { x: number; y: number }) => (this.g ? this.project(q.x + 0.5, q.y + 0.5).arc : 0);
+        sites.sort((a, b) => arcOf(b) - arcOf(a) || a.id - b.id);
+        const cand = [...(v.spots.field ?? []).flatMap((f) => f.at), ...(v.spots.nest ?? []).flatMap((f) => f.at)];
+        for (const site of sites) {
+          const spot = cand.filter(([x, y]) => !usedSpots.has(`${x},${y}`) && Math.hypot(x - site.x, y - site.y) <= AA_FWD_R - 4 && Math.hypot(x - site.x, y - site.y) >= 2 && safe(x, y, 4))
+            .sort((a, b) => Math.hypot(a[0] - site.x, a[1] - site.y) - Math.hypot(b[0] - site.x, b[1] - site.y))[0];
+          if (!spot) continue;
+          if (free.length >= crewOf(flak.id)) {
+            if (spend(flak.cost)) {
+              cmds.push({ type: 'build', side, defId: flak.id, x: spot[0], y: spot[1] });
+              usedSpots.add(`${spot[0]},${spot[1]}`);
+              bump();
+              this.stats.aaFwd++;
+            }
+          } else crewNew = Math.max(crewNew, crewOf(flak.id));
+          break;
+        }
+      }
+    }
+
     // ---- phase 18c: forward base on a huge map: once a field depot stands well out on the route, a barracks, a fuel factory and an ammo
     // factory follow next to it (units made at the front, fuel / shells without the long haul); one site at a time
     const fwd = v.spots.fwd, g18 = this.g;
@@ -1267,7 +1383,7 @@ export class ScriptedAi implements AiController {
       const want = fwd.find((f) => !have(f.def));
       const b = want && buildingInfo.get(want.def);
       if (want && b && v.money >= b.cost + 60) {
-        const spot = want.at.filter(([x, y, k]) => { const arc = g18.arcs[k + 1] ?? 0; return arc <= this.supply + 4 && arc >= this.supply - FWD_BAND && !usedSpots.has(`${x},${y}`) && safe(x, y, 6) && this.covered(v, x, y); })
+        const spot = want.at.filter(([x, y, k]) => { const arc = g18.arcs[k + 1] ?? 0; return arc <= this.supply + 4 && arc >= this.supply - FWD_BAND && !usedSpots.has(`${x},${y}`) && safe(x, y, 6) && this.depotSafe(x, y, v.time) && this.covered(v, x, y); })
           .sort((a, b2) => b2[2] - a[2])[0];
         if (spot) {
           if (free.length >= crewOf(want.def)) {
@@ -1364,7 +1480,7 @@ export class ScriptedAi implements AiController {
     const f = fields.find((q) => !buildingInfo.get(q.def)?.camo) ?? fields[0];
     const cands = f.at.filter(([x, y, k]) => {
       const arc = g.arcs[k + 1] ?? 0;
-      return arc >= lo && arc <= hi && depots.every((d) => Math.hypot(d.x - x, d.y - y) >= DEPOT_GAP) && safe(x, y, 4);
+      return arc >= lo && arc <= hi && depots.every((d) => Math.hypot(d.x - x, d.y - y) >= DEPOT_GAP) && safe(x, y, 4) && (this.supply < 20 || this.depotSafe(x, y, v.time));
     });
     const best = cands.sort((a, b) => b[2] - a[2])[0];
     void army;
@@ -1495,8 +1611,8 @@ export class ScriptedAi implements AiController {
     const [tx, ty] = final ? [foe.x, foe.y] : this.pointAt(arc);
     const fit = mem.filter((a) => !a.lw && this.fuelOk(a, unitDef.get(a.def), tx, ty));
     // the rest tops up at the depot first (then comes back to the line and follows)
-    const low = mem.filter((a) => !fit.includes(a) && !a.lw && !a.away && v.time - (this.resupplied.get(a.id) ?? -Infinity) >= RESUPPLY_COOLDOWN);
-    if (low.length && order(low.map((a) => a.id), { type: 'resupply' })) { for (const a of low) this.resupplied.set(a.id, v.time); this.resupplies += low.length; }
+    const low = mem.filter((a) => !fit.includes(a) && !a.lw && !a.away && this.resupOk(a.id, v.time));
+    if (low.length && order(low.map((a) => a.id), { type: 'resupply' })) { for (const a of low) this.noteResup(a.id, v.time); this.resupplies += low.length; }
     if (!fit.length || fit.length < 0.7 * mem.length) return;
     const ids = fit.map((a) => a.id);
     cmds.push({ type: 'orderUnits', side: v.side, ids, order: { type: 'matchSpeed' } });
