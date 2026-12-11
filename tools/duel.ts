@@ -346,10 +346,27 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
   const misc: string[] = [];
   const rej: string[] = [...rejectedPre];
   const tally: Record<string, number> = {};
+  // playtest patch: artillery accounting. After an artillery_shells impact, the damage events that follow (same impact
+  // call) to MY entities are counted as artillery damage to own side (the opponent has no artillery unless it shows up).
+  let artImpact = false; let ffDmg = 0, ffHits = 0, ffKills = 0, myArtShots = 0, enemyArtShots = 0;
+  const ffVictims: Record<string, number> = {};
+  for (const ev of events) {
+    if (ev.type === 'shot' && (ev.weaponId === 'howitzer_gun' || ev.weaponId === 'battery_gun')) {
+      const src = sim.state.entities[ev.sourceId] ?? before[ev.sourceId];
+      if (src?.side === me) myArtShots++; else enemyArtShots++;
+    }
+    if (ev.type === 'impact') artImpact = ev.ammoTypeId === 'artillery_shells';
+    else if (ev.type === 'damage') {
+      const v = sim.state.entities[ev.entityId] ?? before[ev.entityId];
+      if (artImpact && v?.side === me) { ffDmg += ev.amount; ffHits++; inc(ffVictims, v.defId + '#' + v.id); }
+    } else if (ev.type === 'destroyed') { if (artImpact && ev.side === me) ffKills++; }
+    else artImpact = false;
+  }
+  if (myArtShots || ffHits || enemyArtShots) misc.push(`ARTY myShots ${myArtShots} enemyShots ${enemyArtShots} | own-side arty dmg ${r0(ffDmg)} in ${ffHits} hits, kills ${ffKills} [${fmtCounts(ffVictims)}]`);
   for (const ev of events) {
     switch (ev.type) {
       case 'destroyed':
-        if (ev.side === me) { inc(lost, ev.defId + (ev.cause === 'fuel' ? '(crash)' : '')); inc(meta.stats.losses, ev.defId); }
+        if (ev.side === me) { inc(lost, ev.defId + (ev.cause === 'fuel' ? '(crash)' : '') + (process.env.DUEL_LOSSPOS ? `@${Math.round(ev.x)},${Math.round(ev.y)}` : '')); inc(meta.stats.losses, ev.defId); }
         else { inc(killed, ev.defId); inc(meta.stats.kills, ev.defId); }
         break;
       case 'commandRejected':
@@ -392,7 +409,7 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
 
 const GLYPH: Record<string, string> = {
   hq: 'H', ammo_factory: 'F', refinery: 'R', barracks: 'B', extractor: 'X', mg_nest: 'M', cannon_tower: 'C', flak_tower: 'A',
-  missile_tower: 'S', depot: 'D', lab: 'L', munitions_plant: 'P', airfield: 'W',
+  missile_tower: 'S', depot: 'D', lab: 'L', munitions_plant: 'P', airfield: 'W', field_depot: 'd', at_post: 'T',
 };
 function drawMap(g: Game, box?: number[]): string {
   const { sim, world, meta } = g;
