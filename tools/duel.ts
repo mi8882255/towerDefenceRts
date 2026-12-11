@@ -205,8 +205,9 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       break;
     case 'orderUnits': {
       if (!Array.isArray(c.ids) || !c.ids.length) return { err: 'ids must be a non-empty array' };
-      const bad = (c.ids as unknown[]).filter((id) => !mineId(id));
-      if (bad.length) return { err: `ids not mine/alive: ${bad.join(',')}` };
+      // dead / foreign ids are dropped (units die between turns); only an all-bad list is rejected
+      c.ids = (c.ids as unknown[]).filter((id) => mineId(id));
+      if (!(c.ids as unknown[]).length) return { err: 'no ids mine/alive' };
       const o = c.order as Record<string, unknown> | undefined;
       const types = ['speed', 'matchSpeed', 'entrench', 'ambush', 'guard', 'move', 'hold', 'resupply', 'attack', 'construct', 'resume', 'bombard', 'watch'];
       if (!o || !types.includes(String(o.type))) return { err: `bad order type (${types.join('/')})` };
@@ -429,6 +430,11 @@ function costOf(g: Game, c: Command): number {
     case 'build': return (defs.towers.get(c.defId) ?? defs.buildings.get(c.defId))?.cost ?? 0;
     case 'spawnUnit': return defs.units.get(c.unitId)?.cost ?? 0;
     case 'upgradeEntity': case 'research': return defs.upgrades.get(c.upgradeId)?.cost ?? 0;
+    case 'addTruck': {
+      const e = g.sim.state.entities[c.entityId];
+      const tu = e && defs.buildings.get(e.defId)?.truckUnit;
+      return tu ? defs.units.get(tu)?.cost ?? 0 : 0;
+    }
     default: return 0;
   }
 }
