@@ -91,7 +91,7 @@ function setup(stock: Record<string, number>, depots: [number, number][], mod?: 
 function tankAt(sim: Simulation, x: number, y: number, ammo = 20): Entity {
   const t = spawnUnit(ctxOf(sim), 'player', 'tank', { x, y });
   t.ammo = { ap: ammo };
-  holdHere(t); // stays put (no assault march)
+  holdHere(t, true); // stays put (no assault march); 18a: a system hold — retreats as before
   return t;
 }
 

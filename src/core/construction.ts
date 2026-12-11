@@ -33,6 +33,9 @@
  * Completion: guardAfter → builders (by id) become guards up to rules.guards.maxPerStructure (phase 16: structures
  * without weapons up to rules.construction.guardMaxNonCombat; terrain works none); the rest hold where they stand
  * (free to be recruited again).
+ * 18a: recruitable = no order, a game-issued (system) hold, or a rally move — a player hold is never taken. Optional
+ * rules.construction.crews.recruitRadius; a straight walk through danger is skipped; a full crew swaps a still-walking
+ * auto-recruited member for a free builder ≥ CREW_SWAP_MARGIN tiles closer. A builder whose site vanished holds (system).
  *
  * Terrain works (phase 16, building kind 'terrain'): plan / site like any structure (crews, materials, plans — counted
  * against maxTerrainPlans), but never in the grid (no blocking, units may stand on the plan). Finished: 'built', the
@@ -54,6 +57,7 @@ import { cancelPlan, completeTerrainWork, spawnUnit, startPlan, terrainWorkAt } 
 import { groundCost } from './grid';
 import { entityAbilities, entityStat, entityWeapons, isTerrainWork } from './stats';
 import { assignGuard, holdHere } from './orders';
+import { type DangerView, dangerView, routeDangerous } from './danger';
 
 /** Engineers count as present within this edge distance of the footprint (tiles). */
 export const ENGINEER_RADIUS = 1.5;
@@ -487,7 +491,8 @@ function builderCrews(ctx: SimContext): Crews {
  */
 function recruitable(ctx: SimContext, e: Entity): boolean {
   if (e.buildingAt !== undefined || e.guardOf !== undefined || rearming(e) || e.state === 'holding') return false;
-  if (e.order && e.order.type !== 'hold' && !(e.order.type === 'move' && e.order.rally)) return false;
+  // 18a: only a system hold (spawn hold, released crew, site gone...) — an explicit player hold keeps the builder where it is.
+  if (e.order && !(e.order.type === 'hold' && e.order.system) && !(e.order.type === 'move' && e.order.rally)) return false;
   return isBuilder(ctx, e);
 }
 
@@ -510,25 +515,67 @@ function clearNav(e: Entity): void {
   e.goalId = null;
 }
 
-/** Sites (by id) short of their crew take the nearest free own builders (ties by id). Deterministic. */
+/** 18a: a free builder this much closer (tiles) to a site replaces an auto-recruited crew member still walking there. */
+export const CREW_SWAP_MARGIN = 10;
+
+/**
+ * Sites (by id) short of their crew take the nearest free own builders (ties by id). Deterministic.
+ * 18a: only builders within rules.construction.crews.recruitRadius (straight line; missing = any) whose straight walk
+ * to the site doesn't cross the side's danger (logistics marks / visible enemy towers and dug-in units, danger.ts);
+ * a site whose crew is full but has an auto-recruited member still walking (not at the site) swaps him for a free
+ * builder at least CREW_SWAP_MARGIN tiles closer (the released one holds where he is — free for other sites).
+ */
 function recruitCrews(ctx: SimContext): void {
   const ents = Object.values(ctx.state.entities);
   const sites = ents.filter((e) => e.kind !== 'unit' && (e.hp > 0 || e.planned) && e.buildRemaining > 0);
   if (!sites.length) return;
-  const assigned = new Map<EntityId, number>();
+  const crewOf = new Map<EntityId, Entity[]>();
   for (const e of ents) {
     if (e.buildingAt === undefined || !isBuilder(ctx, e) || !crewSite(ctx, e)) continue;
-    assigned.set(e.buildingAt, (assigned.get(e.buildingAt) ?? 0) + 1);
+    const c = crewOf.get(e.buildingAt);
+    if (c) c.push(e); else crewOf.set(e.buildingAt, [e]);
   }
+  const radius = ctx.world.rules.construction.crews.recruitRadius ?? Infinity;
+  const views = new Map<Entity['side'], DangerView>();
+  const safe = (e: Entity, site: Entity): boolean => {
+    let v = views.get(e.side);
+    if (!v) { v = dangerView(ctx, e.side); views.set(e.side, v); }
+    return !routeDangerous(v, e.layer, e, [{ x: site.x, y: site.y }]);
+  };
   let free: Entity[] | null = null;
   for (const site of sites) {
-    const want = Math.max(1, structureDef(ctx, site)?.crew ?? 1) - (assigned.get(site.id) ?? 0);
-    if (want <= 0) continue;
+    const crew = crewOf.get(site.id) ?? [];
+    const want = Math.max(1, structureDef(ctx, site)?.crew ?? 1) - crew.length;
+    const walking = crew.filter((m) => m.crewAuto && (rearming(m) || distTo(m.x, m.y, site) > CREW_RADIUS + EPS));
+    if (want <= 0 && !walking.length) continue;
     free ??= ents.filter((e) => recruitable(ctx, e));
     const cands = free.filter((e) => e.side === site.side && e.buildingAt === undefined)
       .map((e) => ({ e, d: Math.hypot(e.x - site.x, e.y - site.y) }))
+      .filter((c) => c.d <= radius + EPS)
       .sort((a, b) => a.d - b.d || a.e.id - b.e.id);
-    for (let i = 0; i < want && i < cands.length; i++) joinCrew(cands[i].e, site.id);
+    let i = 0;
+    const next = (maxD = Infinity): Entity | null => {
+      while (i < cands.length && cands[i].d <= maxD + EPS) { const c = cands[i++].e; if (safe(c, site)) return c; }
+      return null;
+    };
+    for (let k = 0; k < want; k++) {
+      const c = next();
+      if (!c) break;
+      joinCrew(c, site.id);
+      c.crewAuto = true;
+    }
+    if (want > 0) continue;
+    // Full crew: swap the farthest walking auto-recruits for clearly closer free builders.
+    walking.sort((a, b) => Math.hypot(b.x - site.x, b.y - site.y) - Math.hypot(a.x - site.x, a.y - site.y) || a.id - b.id);
+    for (const m of walking) {
+      const c = next(Math.hypot(m.x - site.x, m.y - site.y) - CREW_SWAP_MARGIN);
+      if (!c) break;
+      delete m.buildingAt;
+      delete m.crewAuto;
+      if (!rearming(m)) holdHere(m, true);
+      joinCrew(c, site.id);
+      c.crewAuto = true;
+    }
   }
 }
 
@@ -552,10 +599,11 @@ function releaseCrew(ctx: SimContext, site: Entity): void {
   for (const e of ents) {
     if (e.kind !== 'unit' || e.buildingAt !== site.id) continue;
     delete e.buildingAt;
+    delete e.crewAuto;
     if (e.hp <= 0) continue;
     if (canGuard && toGuard > 0 && guards < maxGuards) { assignGuard(e, site.id); guards++; toGuard--; continue; }
     if (rearming(e)) continue; // keeps retreating, then back to its behavior
-    holdHere(e);
+    holdHere(e, true); // 18a: a system hold — free for the next recruit
   }
 }
 
@@ -580,9 +628,14 @@ function planExit(ctx: SimContext, site: Entity, e: Entity): Vec2 | null {
  * finished / crews are off: the unit goes back to its behavior.
  */
 export function updateBuilder(ctx: SimContext, e: Entity): boolean {
-  const site = ctx.world.rules.construction.crews.enabled ? crewSite(ctx, e) : null;
+  const on = ctx.world.rules.construction.crews.enabled;
+  const site = on ? crewSite(ctx, e) : null;
   if (!site) {
     delete e.buildingAt;
+    delete e.crewAuto;
+    // 18a (playtest B1: a builder whose plan was sold marched off toward the enemy HQ): the site is gone — hold where it
+    // stands (a system hold: free for the next recruit) instead of falling back to its assault behaviour.
+    if (on && !rearming(e)) { holdHere(e, true); return true; }
     e.state = 'moving';
     clearNav(e);
     return false;

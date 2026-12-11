@@ -23,6 +23,7 @@ import {
 } from './hud-orders';
 import { planQuota, productionEntries, truckUnits } from './site';
 import { entityStat } from '../core/stats';
+import type { TruckStats } from './ui18';
 import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
 export interface HudCallbacks {
@@ -69,6 +70,8 @@ export interface HudOptions {
   moneySide?: () => Side | null;
   /** phase 10a: fog of war of the local side — enemy events at hidden points are not reported */
   visibleAt?: (x: number, y: number) => boolean;
+  /** phase 18b: click on the "out of fuel / ammo" badge — the game cycles the camera through such units */
+  onDryClick?: (kind: 'fuel' | 'ammo') => void;
 }
 
 /** Localised side name (Blue / Red). */
@@ -142,6 +145,11 @@ export class Hud {
   readonly root: HTMLElement;
   private top: HTMLElement;
   private moneyEl: HTMLElement;
+  /** phase 18b: out-of-fuel / out-of-ammo badges and the truck overview (top bar) */
+  private fuelBadge!: HTMLElement;
+  private ammoBadge!: HTMLElement;
+  private truckEl!: HTMLElement;
+  private alerts: { fuel: number; ammo: number; trucks: TruckStats } = { fuel: 0, ammo: 0, trucks: { total: 0, busy: 0, returning: 0, idle: 0, saturated: false } };
   private timeEl: HTMLElement;
   private speedBtns = new Map<number, HTMLButtonElement>();
   private buildEl: HTMLElement;
@@ -179,6 +187,11 @@ export class Hud {
     this.side = opts.localSide;
     this.root = h('div', { class: 'hud' });
     this.moneyEl = h('span', { class: 'money' });
+    this.fuelBadge = h('button', { class: 'alert-badge hidden' });
+    this.ammoBadge = h('button', { class: 'alert-badge ammo hidden' });
+    this.truckEl = h('span', { class: 'truck-stat hidden' });
+    this.fuelBadge.addEventListener('click', () => opts.onDryClick?.('fuel'));
+    this.ammoBadge.addEventListener('click', () => opts.onDryClick?.('ammo'));
     this.timeEl = h('span', { class: 'time' });
     this.netEl = h('span', { class: 'net-status hidden' });
     this.top = this.buildTop();
@@ -227,7 +240,7 @@ export class Hud {
       this.side
         ? h('span', { class: `side-tag ${this.side}`, text: sideName(this.side), title: t('hud.youPlay', { side: sideName(this.side) }) })
         : h('span', { class: 'side-tag spectator', text: t('hud.spectator') }),
-      this.moneyEl, this.timeEl, speeds, this.netEl, opts.topExtra?.(),
+      this.moneyEl, this.timeEl, speeds, this.netEl, this.fuelBadge, this.ammoBadge, this.truckEl, opts.topExtra?.(),
       h('div', { class: 'spacer' }),
       btn(t('hud.encyclopedia'), () => cb.openEncyclopedia(), { class: 'ghost', title: t('hud.encyclopediaTip') }),
       langSwitcher('lang-switch ghost'),
@@ -237,6 +250,28 @@ export class Hud {
     );
     top.addEventListener('mousedown', (e) => e.stopPropagation());
     return top;
+  }
+
+  /** Phase 18b: counts of stranded units and the side's truck load; cheap, call a few times a second. */
+  setAlerts(fuel: number, ammo: number, trucks: TruckStats): void {
+    const a = this.alerts;
+    if (a.fuel === fuel && a.ammo === ammo && a.trucks.busy === trucks.busy && a.trucks.total === trucks.total && a.trucks.returning === trucks.returning && a.trucks.saturated === trucks.saturated) return;
+    this.alerts = { fuel, ammo, trucks };
+    this.renderAlerts();
+  }
+
+  private renderAlerts(): void {
+    const { fuel, ammo, trucks } = this.alerts;
+    this.fuelBadge.classList.toggle('hidden', fuel === 0);
+    this.fuelBadge.textContent = t('dry18.fuel', { n: fuel });
+    this.fuelBadge.title = t('dry18.fuelTip', { n: fuel });
+    this.ammoBadge.classList.toggle('hidden', ammo === 0);
+    this.ammoBadge.textContent = t('dry18.ammo', { n: ammo });
+    this.ammoBadge.title = t('dry18.ammoTip', { n: ammo });
+    this.truckEl.classList.toggle('hidden', trucks.total === 0);
+    this.truckEl.classList.toggle('warn', trucks.saturated);
+    this.truckEl.textContent = t('trk18.label', { busy: trucks.busy, total: trucks.total });
+    this.truckEl.title = t('trk18.tip', { busy: trucks.busy, ret: trucks.returning, idle: trucks.idle, total: trucks.total }) + (trucks.saturated ? t('trk18.sat') : '');
   }
 
   private fillHelpLine(): void {
@@ -251,6 +286,7 @@ export class Hud {
     this.top.replaceWith(top);
     this.top = top;
     this.fillHelpLine();
+    this.renderAlerts();
     this.keys = { build: '', research: '', units: '', sel: '', ctrl: '', outcome: '', queue: '' };
     this.setNetStatus(this.netState.text, this.netState.kind, this.netState.title);
     this.chat.relocalize();

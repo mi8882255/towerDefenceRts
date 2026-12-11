@@ -156,7 +156,7 @@ describe('13d attack-target order', () => {
     far.hp = 1;
     runUntil(sim, 5, () => !sim.state.entities[far.id]);
     sim.step();
-    expect(g.order).toEqual({ type: 'hold', ...at });
+    expect(g.order).toEqual({ type: 'hold', ...at, system: true }); // 18a: a game-issued hold
   });
 
   it('drives to a target out of range; a target that leaves sight → attack-move to its last known spot, then holds', () => {
@@ -354,9 +354,13 @@ describe('13d playtest fixes', () => {
     u.fuel = 1;
     sim.step();
     expect(u.retreatReason).toBe('fuel');
-    order(sim, 'player', [u.id], { type: 'hold' });
+    order(sim, 'player', [u.id], { type: 'move', x: 9.5, y: 3.5, attack: false });
     expect(rejected(sim.step())).toEqual(['units are retreating']);
     expect(u.state).toBe('retreating');
+    // 18a: an explicit hold is taken by a fuel retreat too
+    order(sim, 'player', [u.id], { type: 'hold' });
+    expect(rejected(sim.step())).toEqual([]);
+    expect(u.order).toMatchObject({ type: 'hold' });
   });
 
   it('5: entrench / ambush beyond entrenchRadius → drives to the spot and digs in there', () => {

@@ -213,13 +213,40 @@ export function terrainWorkAt(ctx: SimContext, x: number, y: number, w: number, 
 /**
  * Phase 16: why `side` can't build `defId` with top-left tile (x, y) right now (placement only — money, lock and plan
  * limits are not checked), or null: canPlace (terrain-work aware), own plans, terrain work sites. For UI previews.
+ * 18a: a specific reason where cheap — 'point is outside the map', 'outside build zone', 'terrain not buildable'
+ * (incl. roads / a terrain work's wrong terrain), 'occupied' (structure, own plan, terrain work site), 'no resource deposit
+ * here'; anything else 'cannot place here'.
  */
-export function placementError(ctx: SimContext, side: Side, defId: string, x: number, y: number): 'cannot place here' | null {
+export function placementError(ctx: SimContext, side: Side, defId: string, x: number, y: number): string | null {
   const fp = footprint(ctx.defs, defId);
   if (!fp) return 'cannot place here';
-  if (!canPlace(ctx.grid, ctx.defs, ctx.world, side, x, y, fp.w, fp.h, defId)) return 'cannot place here';
-  if (ownPlanAt(ctx, side, x, y, fp.w, fp.h) || terrainWorkAt(ctx, x, y, fp.w, fp.h)) return 'cannot place here';
+  if (!canPlace(ctx.grid, ctx.defs, ctx.world, side, x, y, fp.w, fp.h, defId)) return placementReason(ctx, side, defId, x, y, fp.w, fp.h);
+  if (ownPlanAt(ctx, side, x, y, fp.w, fp.h) || terrainWorkAt(ctx, x, y, fp.w, fp.h)) return 'occupied';
   return null;
+}
+
+/** 18a: the first broken grid.canPlace condition (zones before terrain before occupancy), as a reason string. */
+function placementReason(ctx: SimContext, side: Side, defId: string, x: number, y: number, w: number, h: number): string {
+  const g = ctx.grid;
+  if (!Number.isInteger(x) || !Number.isInteger(y)) return 'cannot place here';
+  if (x < 0 || y < 0 || x + w > g.width || y + h > g.height) return 'point is outside the map';
+  const zones = ctx.world.map.buildZones.filter((z) => z.side === side).map((z) => z.rect);
+  const work = ctx.defs.buildings.get(defId)?.terrainWork;
+  let zone = false, terrain = false, occupied = false;
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      const i = ty * g.width + tx;
+      if (g.occupancy[i] !== 0) occupied = true;
+      const t = ctx.defs.terrainTypes[g.terrain[i]];
+      if (work ? !work.from.includes(t.id) : !t.buildable || t.isRoad) terrain = true;
+      if (zones.length && !zones.some((r) => tx >= r.x && tx < r.x + r.w && ty >= r.y && ty < r.y + r.h)) zone = true;
+    }
+  }
+  if (zone) return 'outside build zone';
+  if (terrain) return 'terrain not buildable';
+  if (occupied) return 'occupied';
+  if (ctx.defs.buildings.get(defId)?.needsResource) return 'no resource deposit here';
+  return 'cannot place here';
 }
 
 /**
@@ -372,7 +399,8 @@ function check(ctx: SimContext, cmd: Command): string | null {
       if (side.money < def.cost) return 'not enough money';
       // Phase 14a: own plans reserve their footprint; the build only marks a plan (up to maxPlans).
       // Phase 16: terrain work sites block too; a terrain work needs its `from` terrain (canPlace).
-      if (placementError(ctx, cmd.side, cmd.defId, cmd.x, cmd.y)) return 'cannot place here';
+      const where = placementError(ctx, cmd.side, cmd.defId, cmd.x, cmd.y); // 18a: the specific placement reason
+      if (where) return where;
       const plans = ctx.world.rules.construction.plans;
       const terrain = ctx.defs.buildings.get(cmd.defId)?.kind === 'terrain';
       const maxPlans = terrain ? ctx.world.rules.construction.maxTerrainPlans : plans.maxPlans;
@@ -585,8 +613,8 @@ function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId:
   const u = spawnUnit(ctx, s, unitId, at);
   const combat = def.behavior !== 'supply' && def.behavior !== 'engineer';
   if (guardId !== undefined) { assignGuard(u, guardId); return u; } // phase 9b: guard request (orders.ts)
-  // Phase 12: hold where it appears (a guard request wins).
-  if (hold && combat) { holdHere(u); return u; }
+  // Phase 12: hold where it appears (a guard request wins). 18a: a system hold (recruitable builders, normal retreats).
+  if (hold && combat) { holdHere(u, true); return u; }
   if (combat && from?.rallyPoint) { sendToRally(u, from.rallyPoint); return u; }
   // rules.squads: gather at the rally point (up to maxHolding units wait there).
   const sq = ctx.world.rules.squads;

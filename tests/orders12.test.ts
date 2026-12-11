@@ -93,8 +93,13 @@ describe('move / attack-move / hold', () => {
     sim.step();
     expect(t.state).toBe('retreating');
     expect(t.retreatReason).toBe('fuel');
-    order(sim, [t.id], { type: 'hold' });
+    order(sim, [t.id], { type: 'move', x: 5.5, y: 8.5, attack: false });
     expect(ofType(sim.step(), 'commandRejected')[0]?.reason).toBe('units are retreating');
+    // 18a: an explicit hold is taken even by a fuel retreat — it stays and waits for trucks
+    order(sim, [t.id], { type: 'hold' });
+    expect(ofType(sim.step(), 'commandRejected')).toEqual([]);
+    expect(t.state).toBe('idle');
+    expect(t.order).toMatchObject({ type: 'hold' });
   });
 
   it('spawnUnit.hold: the new unit holds where it appears', () => {
@@ -102,7 +107,7 @@ describe('move / attack-move / hold', () => {
     sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'itank', spawnId: 'p1', hold: true });
     sim.run(3);
     const [t] = byDef(sim, 'itank');
-    expect(t.order).toEqual({ type: 'hold', x: 0.5, y: 5.5 });
+    expect(t.order).toEqual({ type: 'hold', x: 0.5, y: 5.5, system: true }); // 18a: a game-issued hold
     expect(t.x).toBe(0.5);
     expect(t.y).toBe(5.5);
   });
@@ -209,7 +214,7 @@ describe('command queue', () => {
     expect(ofType(sim.step(), 'commandRejected')[0]?.reason).toBe('invalid queue index');
     sim.state.sides.player.money = 1000;
     const ev = sim.step();
-    expect(ofType(ev, 'commandRejected').map((r) => r.reason)).toEqual(['cannot place here']);
+    expect(ofType(ev, 'commandRejected').map((r) => r.reason)).toEqual(['terrain not buildable']); // 18a: specific reason
     expect(byDef(sim, 'mg').map((e) => e.tile!.x)).toEqual([6]); // the next one ran in the same tick
     expect(sim.state.sides.player.queue!.map((c) => (c as { x: number }).x)).toEqual([7]);
   });
@@ -297,7 +302,7 @@ describe('logistics (phase 12)', () => {
 });
 
 describe('12c.1: stranded retreat', () => {
-  it('a dry unit that cannot reach its base holds where it stands after maxWait and stays out of battle', () => {
+  it('a dry unit that cannot reach its base waits where it stands (18a: stranded, no give-up) and stays out of battle', () => {
     const sim = new Simulation(world((w) => {
       fuelOn(w);
       w.rules!.retreat = { maxWait: 5 };
@@ -309,15 +314,15 @@ describe('12c.1: stranded retreat', () => {
     let ev = sim.run(3);
     expect(ofType(ev, 'retreat')).toHaveLength(1);
     expect(t.state).toBe('retreating');
-    expect(t.fuel).toBe(0);
-    ev = sim.run(5);
-    expect(t.order).toMatchObject({ type: 'hold' });
-    expect(t.state).toBe('idle');
-    expect(t.retreatReason).toBe('ammo');
+    // 18a: it would run dry on the way, so it doesn't drive at all — it waits for a truck
+    expect(t.fuel).toBe(1);
+    expect(t.strandedFuel).toBe(1);
+    expect(t.x).toBe(12.5);
     expect(outOfBattle(t)).toBe(true);
-    ev = sim.run(20);
+    ev = sim.run(25);
     expect(ofType(ev, 'retreat')).toEqual([]);
-    expect(t.order).toMatchObject({ type: 'hold' });
+    expect(t.state).toBe('retreating');
+    expect(t.order).toBeUndefined();
   });
 });
 

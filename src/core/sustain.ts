@@ -33,16 +33,21 @@
  * trip, but refills to 100 % (hp too if baseRepairRate > 0), never leaves the map (no base / give-up →
  * back to its order). 12c.1: a retreating unit that hasn't moved for maxWait s with no truck coming
  * gets a hold order where it stands; a ground unit with an empty tank doesn't block the waves-cleared win.
+ * 18a: a player hold (order.system unset) suppresses every trigger except air fuel; a game-issued hold (system) does
+ * not. Base choice prefers the nearest base that supplies the needed type (factory producing it, or stock + incoming
+ * cargo); a ground unit that would run dry on the way (or does) strands where it is (strandedFuel) and waits for a
+ * truck until its resume level — re-checking only when its fuel grew; a fuel retreat at an empty base never gives up.
  *
  * All state lives on the entity (fuel, retreatReason, rearmAtId, rearmIdle, path...), so saves are exact.
  */
 import type { UnitDef } from './schema';
 import type { Entity, SimContext, Vec2 } from './types';
 import { distTo, weaponHasAmmo } from './combat';
-import { computePath, moveAlongPath, takePathRequest } from './movement';
+import { computePath, moveAlongPath, takePathRequest, unitPathMode } from './movement';
 import { removeEntity } from './economy';
 import { entityStat, fuelRuleOn, hasInfiniteAmmo } from './stats';
 import { SUPPLY_RADIUS, isStore, needLists } from './logistics';
+import { routeCost } from './terrain';
 import { endResupply, holdHere } from './orders';
 
 /** Air units turn home when the fuel left is at most this × the fuel needed to get there. */
@@ -53,6 +58,11 @@ const REPATH_RETRY = 1;
 const DEPART_RADIUS = 0.5;
 
 const EPS = 1e-9;
+/**
+ * 18a: a store counts as able to supply a retreating unit when its stock (+ cargo of own trucks heading there) of the
+ * needed type is at least min(missing, this × the unit's capacity) — a depot with a few units of fuel is no destination.
+ */
+const BASE_SUPPLY_MIN = 0.25;
 
 type Reason = 'ammo' | 'fuel' | 'hp';
 const REASONS: readonly Reason[] = ['ammo', 'fuel', 'hp'];
@@ -99,16 +109,68 @@ function usableBase(e: Entity, b: Entity | undefined): b is Entity {
   return !!b && b.side === e.side && b.hp > 0 && b.buildRemaining <= 0;
 }
 
-/** Nearest own completed base for e (see header), or null. */
-function chooseBase(ctx: SimContext, e: Entity, def: UnitDef): Entity | null {
+/** 18a: what a retreating ground unit goes to a base for: missing fuel (fuel type) and / or missing ammo (type lists). */
+interface Wanted { fuel: number; ft: string | null; ammo: number; lists: string[][]; fuelCap: number; ammoCap: number }
+
+function wanted(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason | 'order'): Wanted | null {
+  if (reason === 'hp') return null; // any base heals
+  const ft = fuelRuleOn(ctx.world.rules) ? ctx.world.rules.fuel.ammoType ?? null : null;
+  const fuelCap = e.fuel !== undefined && ft ? def.fuel : 0;
+  const cap = ammoCap(ctx, e, def);
+  const w: Wanted = { fuel: 0, ft, ammo: 0, lists: [], fuelCap, ammoCap: cap };
+  if ((reason === 'fuel' || reason === 'order') && fuelCap > 0) w.fuel = Math.max(0, fuelCap - e.fuel!);
+  if ((reason === 'ammo' || reason === 'order') && cap > 0) { w.ammo = Math.max(0, cap - total(e.ammo)); w.lists = needLists(ctx, e); }
+  return w.fuel > EPS || w.ammo > EPS ? w : null;
+}
+
+/**
+ * 18a: base b can supply what e wants: a factory that makes the type (or has it in storage), a store with stock +
+ * cargo of own trucks heading to it ≥ min(missing, BASE_SUPPLY_MIN × capacity). An hq never.
+ */
+function supplies(ctx: SimContext, b: Entity, w: Wanted): boolean {
+  const bk = ctx.defs.buildings.get(b.defId);
+  if (!bk || !(bk.kind === 'factory' || isStore(ctx, b))) return false;
+  let incoming: Record<string, number> | null = null;
+  const have = (types: string[]): number => {
+    if (!incoming) {
+      incoming = {};
+      for (const t of Object.values(ctx.state.entities)) {
+        if (t.side !== b.side || t.deliverToId !== b.id || t.kind !== 'unit' || ctx.defs.units.get(t.defId)?.behavior !== 'supply') continue;
+        for (const k in t.ammo) incoming[k] = (incoming[k] ?? 0) + t.ammo[k];
+      }
+    }
+    let n = 0;
+    for (const t of new Set(types)) n += (b.ammo[t] ?? 0) + (incoming[t] ?? 0);
+    return n;
+  };
+  const enough = (types: string[], missing: number, cap: number): boolean => {
+    // a factory that makes the type (pinned `producing` = only that one; productionRate > 0)
+    if (bk.kind === 'factory' && entityStat(ctx, b, 'productionRate') > 0 &&
+        types.some((t) => (b.producing ? b.producing === t : bk.produces.includes(t)))) return true;
+    return have(types) + EPS >= Math.min(missing, Math.max(1, BASE_SUPPLY_MIN * cap));
+  };
+  if (w.fuel > EPS && !enough([w.ft!], w.fuel, w.fuelCap)) return false;
+  if (w.ammo > EPS && !enough(w.lists.flat(), w.ammo, w.ammoCap)) return false;
+  return true;
+}
+
+/**
+ * Nearest own completed base for e (see header), or null. 18a: for a ground unit retreating for fuel / ammo (or an
+ * ordered resupply) the nearest base that can supply it (supplies) wins; none can → the nearest one, as before.
+ */
+function chooseBase(ctx: SimContext, e: Entity, def: UnitDef, reason?: Reason | 'order'): Entity | null {
   const air = def.movement === 'air';
+  const w = air || !reason ? null : wanted(ctx, e, def, reason);
   for (const hq of air ? [false] : [false, true]) {
     let best: Entity | null = null, bd = Infinity;
+    let ok: Entity | null = null, od = Infinity;
     for (const b of Object.values(ctx.state.entities)) {
       if (!usableBase(e, b) || !baseKindOk(ctx, b, air, hq)) continue;
       const d = Math.hypot(b.x - e.x, b.y - e.y);
       if (d < bd - EPS) { best = b; bd = d; }
+      if (w && !hq && d < od - EPS && supplies(ctx, b, w)) { ok = b; od = d; }
     }
+    if (ok) return ok;
     if (best) return best;
   }
   return null;
@@ -153,8 +215,15 @@ function triggered(ctx: SimContext, e: Entity, def: UnitDef, r: Reason): boolean
 /** First active trigger, skipping the one suppressed by a give-up (retreatReason while fighting). */
 function retreatTrigger(ctx: SimContext, e: Entity, def: UnitDef): Reason | null {
   if (e.retreatReason && (e.retreatReason === 'order' || !triggered(ctx, e, def, e.retreatReason))) delete e.retreatReason;
+  // 18a (playtests A1 / B1): an explicit (player) hold suppresses every trigger — the unit stays and trucks top it up
+  // (logistics.topsUp / urgent). Aircraft still go home for fuel (holding = circling, it would crash).
+  if (e.order?.type === 'hold' && !e.order.system) return def.movement === 'air' && triggered(ctx, e, def, 'fuel') ? 'fuel' : null;
   // 12c.1: a ground unit holding with an empty tank can't go anywhere — it waits for a truck.
   if (e.order?.type === 'hold' && emptyTank(e)) return null;
+  // 18a (playtest A1: a dry tank given a little fuel drove off on its own and ran dry again): a ground unit with no order
+  // and an empty tank retreats for fuel even when a give-up suppresses that — it strands where it is (retreatStep) and
+  // resumes only at resumeFuelFraction.
+  if (!e.order && e.guardOf === undefined && e.buildingAt === undefined && emptyTank(e) && triggered(ctx, e, def, 'fuel')) return 'fuel';
   for (const r of REASONS) {
     if (!triggered(ctx, e, def, r)) continue;
     if (r !== e.retreatReason) return r;
@@ -179,8 +248,9 @@ function startRetreat(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason):
   ctx.events.push({ type: 'retreat', entityId: e.id, reason });
   e.state = 'retreating';
   e.retreatReason = reason;
-  e.rearmAtId = chooseBase(ctx, e, def)?.id ?? null;
+  e.rearmAtId = chooseBase(ctx, e, def, reason)?.id ?? null;
   delete e.rearmIdle;
+  delete e.strandedFuel;
   delete e.entrenchIdle;
   // Phase 9: retreating drops a dig-in order (entrench / ambush); the speed limit stays.
   // Phase 12: move / hold orders are kept and resumed after rearming (13d: attack too).
@@ -235,12 +305,13 @@ function depart(ctx: SimContext, e: Entity): void {
 export function beginResupply(ctx: SimContext, e: Entity): boolean {
   const def = ctx.defs.units.get(e.defId);
   if (!def || !isCombatUnit(def)) return false;
-  const base = chooseBase(ctx, e, def);
+  const base = chooseBase(ctx, e, def, 'order');
   if (!base) return false;
   e.state = 'retreating';
   e.retreatReason = 'order';
   e.rearmAtId = base.id;
   delete e.rearmIdle;
+  delete e.strandedFuel;
   clearNav(e);
   return true;
 }
@@ -262,22 +333,54 @@ function retreatStep(ctx: SimContext, e: Entity, def: UnitDef): void {
   const r = e.retreatReason;
   if (r && (r === 'order' || !triggered(ctx, e, def, r)) && resumeReady(ctx, e, def)) { finishRearm(ctx, e); return; }
   if (syncReason(ctx, e, def)) { finishRearm(ctx, e); return; }
+  // 18a: stranded (can't reach the base on its fuel / ran dry): waits where it is for trucks; only more fuel makes it
+  // look again (a supplying base it can now reach → drives on, else strands again with the new amount).
+  if (e.strandedFuel !== undefined) {
+    if (e.fuel === undefined || e.fuel <= e.strandedFuel + EPS) return;
+    delete e.strandedFuel;
+    e.rearmAtId = chooseBase(ctx, e, def, reasonOf(e))?.id ?? e.rearmAtId;
+    clearNav(e);
+  } else if (emptyTank(e) && e.rearmAtId != null) {
+    strand(e);
+    return;
+  }
   const x = e.x, y = e.y;
   updateRetreating(ctx, e, def);
   if (e.state !== 'retreating' || ctx.state.entities[e.id] !== e) return;
+  if (e.strandedFuel !== undefined) return;
+  if (emptyTank(e) && e.rearmAtId != null) { strand(e); return; } // ran dry on the way (18a)
   if (Math.hypot(e.x - x, e.y - y) > EPS || truckComing(ctx, e)) { e.rearmIdle = 0; return; }
   e.rearmIdle = (e.rearmIdle ?? 0) + ctx.dt;
   if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
   if (e.retreatReason === 'order') {
     endResupply(e);
-    if (!e.order && e.guardOf === undefined) holdHere(e);
+    if (!e.order && e.guardOf === undefined) holdHere(e, true);
     return;
   }
   const reason = e.retreatReason;
   delete e.rearmAtId;
   delete e.rearmIdle;
-  holdHere(e);
+  holdHere(e, true);
   e.retreatReason = reason;
+}
+
+/** 18a: e stops where it is and waits for a truck (state stays 'retreating'; see retreatStep). */
+function strand(e: Entity): void {
+  e.strandedFuel = e.fuel ?? 0;
+  delete e.rearmIdle;
+  clearNav(e);
+}
+
+/**
+ * 18a: a ground unit that burns fuel would run dry on this path to its base (path cost × fuelUse beyond the fuel left,
+ * with a SUPPLY_RADIUS + 1 tile allowance: it stops next to the base, not at its centre).
+ */
+function wouldRunDry(ctx: SimContext, e: Entity, def: UnitDef, path: Vec2[]): boolean {
+  if (e.layer === 'air' || e.fuel === undefined || def.fuel <= 0 || def.fuelUse <= 0) return false;
+  const mode = unitPathMode(ctx, e);
+  if (mode === 'air') return false;
+  const cost = routeCost(ctx.grid, ctx.defs, mode, { x: e.x, y: e.y }, path);
+  return (cost - SUPPLY_RADIUS - 1) * def.fuelUse > e.fuel + EPS;
 }
 
 function updateRetreating(ctx: SimContext, e: Entity, def: UnitDef): void {
@@ -288,7 +391,7 @@ function updateRetreating(ctx: SimContext, e: Entity, def: UnitDef): void {
     if (usableBase(e, b)) base = b;
     else {
       // Base lost: the next nearest one, or leave the map (an ordered resupply is called off instead).
-      base = chooseBase(ctx, e, def);
+      base = chooseBase(ctx, e, def, reasonOf(e));
       e.rearmAtId = base?.id ?? null;
       clearNav(e);
       if (!base && e.retreatReason === 'order') { endResupply(e); return; }
@@ -309,6 +412,8 @@ function updateRetreating(ctx: SimContext, e: Entity, def: UnitDef): void {
     e.pathVersion = ctx.grid.version;
     e.goalId = base?.id ?? null;
     e.repathAt = st.time + REPATH_RETRY;
+    // 18a (playtest B1: units drove to an empty depot / dry): it can't make it on its fuel → wait here for a truck.
+    if (base && e.path && wouldRunDry(ctx, e, def, e.path)) { strand(e); return; }
   }
   if (!e.path) return;
   const done = moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
@@ -375,12 +480,18 @@ function resumeReady(ctx: SimContext, e: Entity, def: UnitDef): boolean {
   return true;
 }
 
+/** The retreat reason to pick a base for (chooseBase), or undefined. */
+function reasonOf(e: Entity): Reason | 'order' | undefined {
+  return e.retreatReason;
+}
+
 /** Rearmed: back to its order / behavior ('rearmed'). */
 function finishRearm(ctx: SimContext, e: Entity): void {
   e.state = 'moving';
   delete e.retreatReason;
   delete e.rearmAtId;
   delete e.rearmIdle;
+  delete e.strandedFuel;
   clearNav(e);
   ctx.events.push({ type: 'rearmed', entityId: e.id });
 }
@@ -397,7 +508,7 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   const b = e.rearmAtId != null ? ctx.state.entities[e.rearmAtId] : undefined;
   if (!usableBase(e, b)) {
     e.state = 'retreating';
-    e.rearmAtId = chooseBase(ctx, e, def)?.id ?? null;
+    e.rearmAtId = chooseBase(ctx, e, def, reasonOf(e))?.id ?? null;
     delete e.rearmIdle;
     clearNav(e);
     updateRetreating(ctx, e, def);
@@ -419,6 +530,20 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   // 13d (fix 1): a dry unit at a base doesn't leave the map either — it waits for a truck / stock (an
   // ordered resupply still goes back to its order). Leaving the map is only for a side with no base at all.
   if (e.retreatReason !== 'order' && !hasAmmo(ctx, e, def)) return;
+  // 18a (playtest B1 ping-pong: gave up at a depot without fuel, drove back to its move target and ran dry): a ground
+  // unit short of fuel doesn't give up — another base that can supply it (and that it can reach: retreatStep strands
+  // it otherwise) is tried, else it keeps waiting for a truck / stock.
+  if (e.retreatReason !== 'order' && e.layer !== 'air' && resumeBlocks(ctx, e, def, 'fuel')) {
+    e.rearmIdle = 0;
+    const nb = chooseBase(ctx, e, def, 'fuel');
+    const w = wanted(ctx, e, def, 'fuel');
+    if (nb && nb.id !== b.id && w && supplies(ctx, nb, w)) {
+      e.state = 'retreating';
+      e.rearmAtId = nb.id;
+      clearNav(e);
+    }
+    return;
+  }
   // Give up waiting.
   delete e.rearmIdle;
   clearNav(e);

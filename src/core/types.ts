@@ -146,6 +146,13 @@ export interface Entity {
   speedGroup?: { id: number; tick: number };
   /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
   supplyBlockedSince?: number;
+
+  // ---- phase 18a
+  /** 18a: a retreating ground unit that can't reach its base on the fuel it has (or ran dry on the way) waits here for a truck:
+   *  fuel it had at the last reachability check (re-checked only when it got more); resumes at the resume levels */
+  strandedFuel?: number;
+  /** 18a: crew member assigned by recruit (not by a construct order) — may be swapped for a closer free builder while walking */
+  crewAuto?: boolean;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -159,7 +166,8 @@ export type UnitOrder =
   | { type: 'entrench'; x: number; y: number; dug: boolean; digLeft: number }
   /** phase 12: move (attack = attack-move) to (x, y), then hold there (arrived) */
   | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean; /** phase 17: given by a building rally point (builders on it may still be recruited for construction) */ rally?: boolean }
-  | { type: 'hold'; x: number; y: number }
+  | { type: 'hold'; x: number; y: number; /** 18a: given by the game (spawn hold, released crew, stranded, attack target gone), not by
+     *  the player — an explicit (player) hold suppresses every retreat trigger and keeps builders out of recruiting; a system one doesn't */ system?: boolean }
   /** phase 15: keep firing indirect weapons at (x, y) */
   | { type: 'bombard'; x: number; y: number }
   /** phase 15: hold; indirect weapons fire only at enemies detected inside the circle */

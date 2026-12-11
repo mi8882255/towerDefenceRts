@@ -146,6 +146,10 @@ describe('crews: recruit', () => {
     expect(holder.order?.type).toBe('hold');
     const site = placeStructure(ctxOf(sim), 'player', 'mg', 3, 8, false);
     sim.step();
+    // 18a: an explicit (player) hold keeps the builder out of recruiting; a game-issued (system) hold is free
+    expect(holder.buildingAt).toBeUndefined();
+    (holder.order as { system?: boolean }).system = true;
+    sim.step();
     expect(guard.buildingAt).toBeUndefined();
     expect(guard.guardOf).toBe(hq.id);
     expect(holder.buildingAt).toBe(site.id);

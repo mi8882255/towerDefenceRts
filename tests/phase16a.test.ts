@@ -80,7 +80,7 @@ const world = (mod: (w: WorldInput) => void = () => {}) => WorldSchema.parse(inp
 /** A unit that holds its spot. */
 function unit(sim: Simulation, side: Side, defId: string, x: number, y: number): Entity {
   const e = spawnUnit(ctxOf(sim), side, defId, { x, y });
-  e.order = { type: 'hold', x, y };
+  e.order = { type: 'hold', x, y, system: true }; // 18a: a game-style hold (stays put; retreats / recruit as before)
   e.state = 'idle';
   return e;
 }
@@ -222,22 +222,23 @@ describe('16a.2 terrain works', () => {
     build(sim, 'roadworks', 10, 1);       // sand: not in from
     build(sim, 'clearing', 7, 3);         // half forest, half grass
     build(sim, 'roadworks', 0, 0);        // HQ
-    expect(rejected(sim.step())).toEqual(['cannot place here', 'cannot place here', 'cannot place here']);
+    // 18a: specific reasons
+    expect(rejected(sim.step())).toEqual(['terrain not buildable', 'terrain not buildable', 'occupied']);
     const work = byDef(sim, 'roadworks').find((e) => e.tile!.x === 3)!;
     expect(work.buildRemaining).toBeGreaterThan(0);
     build(sim, 'roadworks', 3, 8);        // another work on it
     build(sim, 'nest', 3, 8);             // a structure on it
     build(sim, 'nest', 3, 8, 'enemy');    // the site is visible: the enemy can't build there either
-    expect(rejected(sim.step())).toEqual(['cannot place here', 'cannot place here', 'cannot place here']);
+    expect(rejected(sim.step())).toEqual(['occupied', 'occupied', 'occupied']);
     build(sim, 'nest', 9, 9);
     sim.step();
     build(sim, 'roadworks', 9, 9);        // a work on a structure
-    expect(rejected(sim.step())).toEqual(['cannot place here']);
+    expect(rejected(sim.step())).toEqual(['occupied']);
     // build zones
     const z = new Simulation(world((w) => { w.map.buildZones = [{ side: 'player', rect: { x: 0, y: 0, w: 8, h: 12 } }]; }));
     build(z, 'roadworks', 3, 8);
     build(z, 'roadworks', 9, 8);
-    expect(rejected(z.step())).toEqual(['cannot place here']);
+    expect(rejected(z.step())).toEqual(['outside build zone']);
   });
 
   it('does not block movement; plans count against maxTerrainPlans, not maxPlans', () => {

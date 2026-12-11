@@ -375,3 +375,9 @@ button.poor:hover:not(:disabled) { opacity: 0.85; }
 .terrain-tip .camo-bad { color: #ff8a7a; }
 .terrain-tip .camo-good { color: var(--good); }
 .build-group { margin: 6px 0 2px; font-size: 11px; opacity: 0.7; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* phase 18b: stranded-unit badges, truck overview */
+.topbar .alert-badge { background: #6e1f1a; color: #ffd9d4; border: 1px solid #e0382d; border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+.topbar .alert-badge.ammo { background: #6b4416; border-color: #e8963a; color: #ffe6c4; }
+.topbar .truck-stat { font-size: 12px; color: #b9c4d6; cursor: help; }
+.topbar .truck-stat.warn { color: #f0c846; font-weight: 700; }

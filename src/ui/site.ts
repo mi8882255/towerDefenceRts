@@ -9,7 +9,7 @@ import { camoHidden, entityAbilities, entityStat } from '../core/stats';
 import { detected } from '../core/orders';
 import { planWaits, type PlanWait } from '../core/construction';
 import { ownPlanAt, planCount } from '../core/economy';
-import { DEPOT_REQUEST_FILL, depotUsedTypes } from '../core/logistics';
+import { DEPOT_REQUEST_FILL, depotShares } from '../core/logistics';
 
 export interface SiteInfo {
   /** 0..1 built */
@@ -198,12 +198,13 @@ export function depotInfo(ctx: SimContext, e: Entity): DepotInfo | null {
   if (e.kind !== 'building' || e.planned || e.buildRemaining > 0 || e.hp <= 0) return null;
   if (ctx.defs.buildings.get(e.defId)?.kind !== 'depot') return null;
   const capacity = Math.floor(entityStat(ctx, e, 'storage'));
-  const used = depotUsedTypes(ctx, e);
-  const share = used.length ? capacity / used.length : 0;
+  const shares = depotShares(ctx, e); // 18a: shares by nearby demand, not an even split
+  const used = Object.keys(shares).filter((k) => shares[k] > 0);
   const types = new Set<string>([...used, ...Object.keys(e.ammo).filter((k) => (e.ammo[k] ?? 0) > 0)]);
   const rows: DepotRow[] = [...types].sort().map((type) => {
     const stock = e.ammo[type] ?? 0;
     const isUsed = used.includes(type);
+    const share = shares[type] ?? 0;
     return {
       type, stock, share: isUsed ? share : 0, used: isUsed,
       requesting: isUsed && stock < DEPOT_REQUEST_FILL * (e.stockTarget ?? 1) * share - 1e-6,

@@ -93,6 +93,12 @@ export interface RenderOptions {
   selectBox?: { x0: number; y0: number; x1: number; y1: number } | null;
   /** phase 9c: order placement preview */
   orderPreview?: OrderPreview | null;
+  /** phase 18b: fuel range verdict at the cursor (move / attack-move / rally pick): marker colour + label */
+  fuelMark?: { x: number; y: number; rgb: string; label: string } | null;
+  /** phase 18b: reachable radius (tiles, on roads) of the single selected fuel unit */
+  reachRing?: { x: number; y: number; empty: number; retreat: number } | null;
+  /** phase 18b: own units with an empty tank / empty magazines */
+  stranded?: readonly { x: number; y: number; kind: 'fuel' | 'ammo' }[];
   /** phase 10a: fog of war of the viewing side (null/missing = everything visible) */
   fog?: FogView | null;
   /** phase 12e: just-given move orders, an expanding ring at the point (age in wall-clock seconds) */
@@ -265,7 +271,10 @@ export class Renderer {
 
     if (world.rules.squads.enabled) this.drawRally(src, cam, opt.localSide === undefined ? 'player' : opt.localSide, opt.now);
     if (opt.ghost) this.drawGhost(src, cam, opt.ghost);
+    if (opt.reachRing) this.drawReachRing(cam, opt.reachRing);
+    if (opt.stranded?.length) this.drawStranded(cam, opt.stranded);
     if (opt.orderPreview) this.drawOrderPreview(src, cam, opt.orderPreview, pos);
+    if (opt.fuelMark) this.drawFuelMark(cam, opt.fuelMark);
     this.drawFireMarks(src, cam, opt, pos, localSide);
     for (const pg of opt.pings ?? []) this.drawPing(cam, pg);
     if (opt.selectBox) this.drawSelectBox(opt.selectBox);
@@ -1465,6 +1474,65 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(cur.x, cur.y, Math.max(4, s * 0.25), 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  /** 18b: coloured ring + label at the cursor: how much fuel is left on arrival */
+  private drawFuelMark(cam: Camera, m: { x: number; y: number; rgb: string; label: string }): void {
+    const ctx = this.ctx;
+    const c = cam.worldToScreen(m.x, m.y);
+    const r = Math.max(7, cam.scale * 0.45);
+    ctx.fillStyle = `rgba(${m.rgb},0.22)`;
+    ctx.strokeStyle = `rgb(${m.rgb})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    this.label(m.label, c.x, c.y + r + 4, `rgb(${m.rgb})`);
+  }
+
+  /** 18b: approximate fuel range on roads of the selected unit (empty tank = outer, retreat level = inner) */
+  private drawReachRing(cam: Camera, rr: { x: number; y: number; empty: number; retreat: number }): void {
+    const ctx = this.ctx;
+    const c = cam.worldToScreen(rr.x, rr.y);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 6]);
+    for (const [rad, col] of [[rr.empty, '255,90,79'], [rr.retreat, '240,200,70']] as const) {
+      if (rad <= 0.5) continue;
+      ctx.strokeStyle = `rgba(${col},0.7)`;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, rad * cam.scale, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+
+  /** 18b: marker over units with fuel 0 (red fuel can) or ammo 0 (orange dot) */
+  private drawStranded(cam: Camera, list: readonly { x: number; y: number; kind: 'fuel' | 'ammo' }[]): void {
+    const ctx = this.ctx;
+    const v = cam.visibleTiles();
+    for (const u of list) {
+      if (u.x < v.x0 - 1 || u.x > v.x1 + 1 || u.y < v.y0 - 1 || u.y > v.y1 + 1) continue;
+      const p = cam.worldToScreen(u.x, u.y);
+      const r = Math.max(5, cam.scale * 0.28);
+      const y = p.y - cam.scale * 0.75;
+      ctx.fillStyle = u.kind === 'fuel' ? '#e0382d' : '#e8963a';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(p.x, y - r);
+      ctx.lineTo(p.x + r, y + r);
+      ctx.lineTo(p.x - r, y + r);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.font = `bold ${Math.max(7, Math.round(r * 1.1))}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', p.x, y + r * 0.4);
+      ctx.textBaseline = 'alphabetic';
+    }
   }
 
   private drawSelectBox(b: { x0: number; y0: number; x1: number; y1: number }): void {

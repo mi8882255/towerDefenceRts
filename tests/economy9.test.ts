@@ -232,7 +232,7 @@ describe('income buildings and resource deposits', () => {
     sim.enqueue({ type: 'build', side: 'player', defId: 'mine', x: 5, y: 8 });
     const ev = sim.step();
     const rej = ofType(ev, 'commandRejected');
-    expect(rej.map((r) => r.reason)).toEqual(['cannot place here', 'cannot place here']);
+    expect(rej.map((r) => r.reason)).toEqual(['no resource deposit here', 'cannot place here']); // 18a: specific reason (waves keep the old one)
     expect(rej[1].command).toMatchObject({ type: 'build', side: 'enemy', x: 9 });
     const mines = byDef(sim, 'mine');
     expect(mines.map((m) => [m.side, m.tile!.x])).toEqual([['enemy', 11]]);

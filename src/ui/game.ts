@@ -29,6 +29,8 @@ import { Minimap } from './minimap';
 import { centroid, ControlGroups, keyPanSpeed, minZoomFor } from './ui17';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
+import { FUEL_RGB, cycleNext, groupVerdict, placeBlockReason, rallyVerdict, reachRing, spawnVerdict, strandedUnits, truckStats, type FuelVerdict, type Stranded } from './ui18';
+import { localizeReason } from '../i18n/reasons';
 import { FogOfWar, fogControls } from './fog';
 import type { Fog } from '../core/schema';
 
@@ -139,6 +141,11 @@ export class Game {
   private rallyPick = false;
   /** phase 16b: picking the rally point of the selected barracks / airfield */
   private buildingRallyPick = false;
+  /** phase 18b: stranded own units (refreshed ~2/s), cycling cursor per kind, one-slot cache of the fuel verdict at the cursor */
+  private stranded: Stranded[] = [];
+  private strandedAt = 0;
+  private dryCursor: number | null = null;
+  private fuelCache: { key: string; v: FuelVerdict | null } | null = null;
   /** phase 16b: terrain-work line drag (tiles under the mouse button) */
   private lineDrag: { x0: number; y0: number; x1: number; y1: number } | null = null;
   /** open help / encyclopedia / briefing modal */
@@ -271,6 +278,7 @@ export class Game {
       },
     }, {
       localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next,
+      onDryClick: (kind) => this.cycleStranded(kind),
       topExtra: () => fogControls(this.fog, { net: !!this.opts.net, spectator: this.localSide === null, onLevel: (f) => this.setFogLevel(f) }),
       moneySide: () => this.fog.viewer(),
       visibleAt: this.fog.visibleAt,
@@ -551,6 +559,9 @@ export class Game {
       selectedIds: this.selection,
       selectBox: this.box?.moved ? this.box : null,
       orderPreview: this.orderPreview(),
+      fuelMark: this.fuelMark(),
+      reachRing: this.reachRing(),
+      stranded: this.updateStranded(now),
       ghost: this.ghost(),
       now: nowSec,
       buildMode: this.buildDef != null,
@@ -678,7 +689,9 @@ export class Game {
     const block = pb === 'limit' && this.buildQueue ? null : pb; // a queued build just waits for a free plan slot
     const valid = affordable && !block && canPlace(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h, this.buildDef);
     const needsResource = !!this.sim.defs.buildings.get(this.buildDef)?.needsResource;
-    const hint = needsResource && !coversResource(this.sim.grid, this.sim.defs, x, y, w, h) ? t('build.needsDeposit')
+    const why = !block && affordable && !valid ? placeBlockReason(this.sim.grid, this.sim.defs, this.sim.world, side, x, y, w, h) : null;
+    const hint = why ? localizeReason(why)
+      : needsResource && !coversResource(this.sim.grid, this.sim.defs, x, y, w, h) ? t('build.needsDeposit')
       : block === 'overlap' ? t('plan.ghostOverlap') : block === 'limit' ? t('plan.ghostLimit') // 14d
       : this.buildQueue ? t('queue.ghostHint') : undefined;
     return { defId: this.buildDef, x, y, w, h, valid, hint, deposits: needsResource };
@@ -999,6 +1012,8 @@ export class Game {
     const side = this.localSide;
     const ids = this.orderableSelection();
     if (!side || !ids.length) return;
+    const env = { grid: this.sim.grid, defs: this.sim.defs, rules: this.sim.world.rules };
+    if (groupVerdict(env, this.sim.state, ids, { x, y })?.state === 'dry') this.hud.toast(t('fuel18.warn'), 'warn');
     for (const c of moveCommands(this.sim.state, side, ids, x, y, attack, this.sim.grid.width, this.sim.grid.height)) this.issue(c);
     this.pings.push({ x, y, at: performance.now() / 1000, attack });
   }
@@ -1194,6 +1209,73 @@ export class Game {
     if (pick.type === 'move' || pick.type === 'attackMove') return { kind: pick.type, x: m.x, y: m.y, ids, radius: 0, targetId: null };
     const ctx = makeStatContext(this.sim.world, this.sim.defs, this.sim.grid, this.sim.state);
     return { kind: pick.type, x: m.x, y: m.y, ids: ids.filter((id) => canDigIn(ctx, this.sim.state.entities[id])), radius: this.sim.world.rules.orders.entrenchRadius, targetId: null };
+  }
+
+  // ---------------------------------------------------------------- 18b: fuel range, stranded units
+
+  /** Verdict of a move / attack-move / rally target under the cursor; one-slot cache keyed by tile, selection, second, grid version. */
+  private fuelMark(): { x: number; y: number; rgb: string; label: string } | null {
+    if (!this.localSide || !this.mouse.inside) return null;
+    const pick = this.orderPick;
+    const move = !!pick && (pick.type === 'move' || pick.type === 'attackMove');
+    const kind = move ? 'o' : this.rallyPick ? 's' : this.buildingRallyPick ? 'b' : '';
+    if (!kind) return null;
+    const m = this.cam.screenToWorld(this.mouse.x, this.mouse.y);
+    const { width, height } = this.sim.grid;
+    if (m.x < 0 || m.y < 0 || m.x >= width || m.y >= height) return null;
+    const ids = move ? this.orderableSelection() : [];
+    const b = kind === 'b' ? this.rallyBuilding() : null;
+    if (move && !ids.length) return null;
+    if (kind === 'b' && !b) return null;
+    const key = `${kind}|${Math.floor(m.x)},${Math.floor(m.y)}|${ids.length}|${ids[0] ?? ''}|${ids[ids.length - 1] ?? ''}|${b?.id ?? ''}|${Math.floor(this.sim.state.time)}|${this.sim.grid.version}`;
+    if (!this.fuelCache || this.fuelCache.key !== key) {
+      const env = { grid: this.sim.grid, defs: this.sim.defs, rules: this.sim.world.rules };
+      const to = { x: m.x, y: m.y };
+      let v: FuelVerdict | null = null;
+      if (move) v = groupVerdict(env, this.sim.state, ids, to);
+      else if (b) v = rallyVerdict(env, b.defId, { x: b.x, y: b.y }, to);
+      else v = spawnVerdict(env, this.sim.world.map.spawns.filter((s) => s.side === this.localSide), to);
+      this.fuelCache = { key, v };
+    }
+    return this.fuelLabel(this.fuelCache.v, m);
+  }
+
+  private fuelLabel(v: FuelVerdict | null, m: { x: number; y: number }): { x: number; y: number; rgb: string; label: string } | null {
+    if (!v) return null;
+    const label = v.state === 'dry' ? t('fuel18.dry') : t(v.state === 'low' ? 'fuel18.low' : 'fuel18.ok', { pct: Math.round(v.pct * 100) });
+    return { x: m.x, y: m.y, rgb: FUEL_RGB[v.state], label };
+  }
+
+  /** Approximate fuel range of a single selected own unit (no order mode active). */
+  private reachRing(): { x: number; y: number; empty: number; retreat: number } | null {
+    if (this.selection.length !== 1 || this.buildDef) return null;
+    const e = this.sim.state.entities[this.selection[0]];
+    if (!e || e.kind !== 'unit' || e.side !== this.localSide || e.hp <= 0) return null;
+    return reachRing(this.sim.world.rules, this.sim.defs.units.get(e.defId), e);
+  }
+
+  private updateStranded(now: number): Stranded[] {
+    if (now - this.strandedAt > 500) {
+      this.strandedAt = now;
+      const { state, defs, world } = this.sim;
+      this.stranded = strandedUnits(state, defs, world.rules, this.localSide, world.rules.infiniteAmmo);
+      const fuel = this.stranded.filter((u) => u.kind === 'fuel').length;
+      this.hud.setAlerts(fuel, this.stranded.length - fuel, truckStats(state, defs, this.localSide));
+    }
+    return this.stranded;
+  }
+
+  /** Click on a badge: select the next stranded unit of the kind and centre the camera on it. */
+  private cycleStranded(kind: 'fuel' | 'ammo'): void {
+    const list = this.stranded.filter((u) => u.kind === kind);
+    const id = cycleNext(list.map((u) => u.id), this.dryCursor);
+    if (id === null) return;
+    this.dryCursor = id;
+    const u = list.find((x) => x.id === id)!;
+    const e = this.sim.state.entities[id];
+    this.cam.centerOn(e?.x ?? u.x, e?.y ?? u.y);
+    this.cam.clamp(this.sim.grid.width, this.sim.grid.height);
+    this.selection = [id];
   }
 
   private firePreview(pick: OrderPick, m: { x: number; y: number }): OrderPreview | null {

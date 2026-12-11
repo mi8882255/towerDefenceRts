@@ -36,7 +36,8 @@ describe('economy', () => {
     sim.enqueue({ type: 'build', side: 'player', defId: 'mg', x: 10, y: 1 }); // enemy zone
     sim.enqueue({ type: 'build', side: 'player', defId: 'mg', x: 3, y: 5 });  // road
     sim.enqueue({ type: 'build', side: 'player', defId: 'nope', x: 3, y: 1 });
-    expect(rejected(sim.step())).toEqual(['cannot place here', 'cannot place here', 'unknown structure']);
+    // 18a: specific placement reasons
+    expect(rejected(sim.step())).toEqual(['outside build zone', 'terrain not buildable', 'unknown structure']);
     sim.state.sides.player.money = 50;
     sim.enqueue({ type: 'build', side: 'player', defId: 'mg', x: 3, y: 1 });
     expect(rejected(sim.step())).toEqual(['not enough money']);

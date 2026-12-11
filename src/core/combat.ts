@@ -616,7 +616,8 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   }
   if (amount <= 0) return;
   // Phase 17 (rules.orders.springOnDamage): enemy damage springs an un-sprung ambush group (not friendly fire).
-  if (sourceSide !== target.side && target.order?.type === 'ambush' && !target.order.sprung &&
+  // 18a: only a dug-in member counts — a group still walking to its spot is not an ambush yet.
+  if (sourceSide !== target.side && target.order?.type === 'ambush' && !target.order.sprung && target.order.dug &&
       ctx.world.rules.orders.springOnDamage) springAmbush(ctx, target);
   target.hp -= amount;
   if (target.kind !== 'unit') target.lastDamagedAt = ctx.state.time; // phase 9a repair delay

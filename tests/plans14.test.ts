@@ -120,9 +120,10 @@ describe('plans: a plan is only a mark', () => {
     const plans = byDef(s2, 'bunker');
     expect(plans.length).toBe(4);
     const u = spawnUnit(ctxOf(s2), 'player', 'grunt', { x: 3.5, y: 7.5 });
-    s2.enqueue({ type: 'orderUnits', side: 'player', ids: [u.id], order: { type: 'move', x: 7.5, y: 7.5, attack: false } });
+    // 18a: (7, 7) is rock — a move there would snap to a passable tile; go next to it
+    s2.enqueue({ type: 'orderUnits', side: 'player', ids: [u.id], order: { type: 'move', x: 8.5, y: 7.5, attack: false } });
     s2.run(4);
-    expect(u.x).toBeCloseTo(7.5, 3);
+    expect(u.x).toBeCloseTo(8.5, 3);
     expect(u.y).toBeCloseTo(7.5, 3);
     expect(plans.every((p) => p.planned)).toBe(true);
   });
@@ -134,7 +135,7 @@ describe('plans: a plan is only a mark', () => {
     const p = planAt(sim, 5, 8);
     build(sim, 5, 8);
     build(sim, 4, 7, 'player', 'big');
-    expect(rejected(sim.step())).toEqual(['cannot place here', 'cannot place here']);
+    expect(rejected(sim.step())).toEqual(['occupied', 'occupied']); // 18a: specific reason
     expect(sim.state.sides.player.money).toBe(900);
     // enemy: plans on, so an enemy build is a plan too — it doesn't block the player plan; let it start (crew on site)
     build(sim, 5, 8, 'enemy');

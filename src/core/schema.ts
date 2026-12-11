@@ -400,6 +400,7 @@ export const ConstructionRulesSchema = z.object({
     enabled: z.boolean().default(false).describe('Phase 13: construction progresses only while builders (units with the build ability) work at the site; speed = min(builders, crew) / crew'),
     recruit: z.boolean().default(true).describe('Idle own builders (no order, not guarding) are sent to new sites automatically, nearest first, up to the crew size'),
     guardAfter: z.boolean().default(true).describe('Builders become the guard detachment of the finished structure (up to rules.guards.maxPerStructure), the rest go back to idle'),
+    recruitRadius: z.number().positive().optional().describe('Phase 18: recruit only takes free builders within this straight-line distance (tiles) of the site; missing = any distance'),
   }).default({ enabled: false, recruit: true, guardAfter: true }).describe('Construction crews (phase 13)'),
   camoRevealRange: z.number().nonnegative().default(3).describe('Phase 13: an enemy unit within this many tiles sees a camouflaged structure'),
   plans: z.object({
@@ -421,6 +422,7 @@ export const LogisticsRulesSchema = z.object({
   topUpStructures: z.boolean().default(true).describe('Idle trucks keep filling own towers / buildings with weapons up to full ammo capacity (lowest priority, after every real request), so stationary defenses stockpile over time'),
   constructionTrucks: z.number().int().nonnegative().default(0).describe('Phase 16: per side, at least this many trucks (if the side has them) serve construction materials requests first whenever any exist, so a site is not starved by resupply; 0 = no reservation'),
   avoidVisibleThreats: z.boolean().default(true).describe('Trucks also avoid routes within weapon range of enemy towers / entrenched units currently seen by any own entity'),
+  maxConstructionShare: Prob.default(1).describe('Phase 18: 0..1, at most this fraction (rounded up) of a side\'s trucks may be on construction / repair materials jobs at once, so fuel and ammo are not starved by open sites (trucks reserved by constructionTrucks are not limited); 1 = no limit'),
 });
 export type LogisticsRules = z.infer<typeof LogisticsRulesSchema>;
 

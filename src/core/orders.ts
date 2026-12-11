@@ -19,8 +19,11 @@
  *                (extra units skipped; none fits → rejected). Also requested by spawnUnit.guardId.
  *     move       (phase 12) go to (x, y) — attack = attack-move: ground units stop to fight what they can
  *                engage; plain move never stops (weapons still fire at what is in range). Arrived (or
- *                the path ends) → holds there (air circles). Retreating units are skipped.
- *     hold       (phase 12) stay where it stands and fight what comes in range (air circles).
+ *                the path ends) → holds there (air circles). Retreating units are skipped. 18a: a point on terrain
+ *                the unit can't enter snaps to the nearest passable tile (also entrench / ambush).
+ *     hold       (phase 12) stay where it stands and fight what comes in range (air circles). 18a: every unit takes it
+ *                (a retreat, also for fuel, is called off); an explicit hold suppresses every retreat trigger (air:
+ *                not fuel) — the unit waits for trucks (topsUp); game-issued holds carry `system: true` and don't.
  *     attack     (13d) a living enemy entity, visible (14a.3: stealth > 0 → detected by an own entity; else by
  *                the side's visibility, rules.fog off = always — attackVisible): drive to it,
  *                weapons that can reach it fire only at it (combat.acquireTarget); dead → hold there;
@@ -56,7 +59,8 @@ import type { AmbushTrigger, Command, Entity, EntityId, GameState, SimContext, U
 import type { SpatialHash } from './spatial';
 import { camoTerrainMul, entityAbilities, effectiveStealth, entityStat, hasAbility, isTerrainWork, unitCamoCandidate, weaponStat, weaponTargets } from './stats';
 import { bombardReach, canEngage, canShoot, distTo, engageableTarget, entityDist, hasIndirect, pointSight, resetSpotting } from './combat';
-import { computePath, moveAlongPath } from './movement';
+import { computePath, moveAlongPath, unitPathMode } from './movement';
+import { nearestPassableTile, terrainCost } from './terrain';
 import { beginResupply } from './sustain';
 import { joinCrew } from './construction';
 import { entityInVision } from './visibility';
@@ -102,6 +106,20 @@ function canDigIn(ctx: SimContext, e: Entity): boolean {
   return entityAbilities(ctx, e).includes('entrench');
 }
 
+/**
+ * 18a (playtest: tanks ordered onto a mountain idled silently): a ground unit's target on a tile its mobility can't enter
+ * becomes the centre of the nearest passable tile (terrain.nearestPassableTile); air units / passable tiles unchanged.
+ */
+function snapTarget(ctx: SimContext, e: Entity, x: number, y: number): Vec2 {
+  if (e.layer === 'air') return { x, y };
+  const mode = unitPathMode(ctx, e);
+  if (mode === 'air' || mode === 'road') return { x, y };
+  const tx = Math.floor(x), ty = Math.floor(y);
+  // terrain only: a structure's footprint stays a valid goal (findPath enters the goal footprint)
+  if (terrainCost(ctx.defs, mode, ctx.grid.terrain[ty * ctx.grid.width + tx]) !== null) return { x, y };
+  return nearestPassableTile(ctx.grid, ctx.defs, mode, { x, y }) ?? { x, y };
+}
+
 function inMap(ctx: SimContext, x: number, y: number): boolean {
   return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < ctx.grid.width && y < ctx.grid.height;
 }
@@ -119,6 +137,7 @@ function movable(e: Entity): boolean {
  * give-up, sustain.ts) and suppresses that trigger until its condition clears — no bouncing back.
  */
 function endRetreat(e: Entity): void {
+  delete e.strandedFuel;
   if (e.retreatReason === 'order') { endResupply(e); return; }
   if (e.state !== 'retreating' && e.state !== 'rearming') return;
   delete e.rearmAtId;
@@ -131,6 +150,7 @@ function endRetreat(e: Entity): void {
 export function endResupply(e: Entity): void {
   if (e.retreatReason !== 'order') return;
   delete e.retreatReason;
+  delete e.strandedFuel;
   delete e.rearmAtId;
   delete e.rearmIdle;
   if (e.state === 'retreating' || e.state === 'rearming') e.state = 'moving';
@@ -143,15 +163,20 @@ function setStandingOrder(e: Entity, order: UnitOrder): void {
   e.order = order;
   delete e.guardOf;
   delete e.buildingAt;
+  delete e.crewAuto;
   delete e.revealed;
   delete e.entrenchIdle;
   e.state = order.type === 'hold' ? 'idle' : 'moving';
   clearNav(e);
 }
 
-/** Phase 12: hold where it stands (orderUnits hold, spawnUnit.hold, a stranded retreat). */
-export function holdHere(e: Entity): void {
-  setStandingOrder(e, { type: 'hold', x: e.x, y: e.y });
+/**
+ * Phase 12: hold where it stands (orderUnits hold, spawnUnit.hold, a stranded retreat, a released crew...).
+ * 18a: `system` = issued by the game, not the player: only an explicit (player) hold suppresses retreat triggers
+ * (sustain) and keeps a builder from being recruited (construction).
+ */
+export function holdHere(e: Entity, system = false): void {
+  setStandingOrder(e, system ? { type: 'hold', x: e.x, y: e.y, system: true } : { type: 'hold', x: e.x, y: e.y });
 }
 
 /** Phase 16: a unit launched by a building with a rallyPoint attack-moves there, then holds (air units circle). */
@@ -225,13 +250,15 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       const group = o.type === 'ambush' ? ctx.state.nextId++ : 0;
       for (const e of able) {
         // 13d (fix 5): a spot beyond entrenchRadius is not clamped any more — the unit drives there and digs in.
-        const base = { x, y, dug: false, digLeft: rules.digInTime };
+        const p = snapTarget(ctx, e, x, y); // 18a
+        const base = { x: p.x, y: p.y, dug: false, digLeft: rules.digInTime };
         const order: UnitOrder = trigger
           ? { type: 'ambush', ...base, trigger: structuredClone(trigger), group, sprung: false }
           : { type: 'entrench', ...base };
         e.order = order;
         delete e.guardOf;
         delete e.buildingAt;
+        delete e.crewAuto;
         delete e.revealed;
         delete e.entrenchIdle;
         e.state = 'moving';
@@ -246,7 +273,8 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       for (const e of able) {
         // 13d (fix 7): a new move not given together with (same tick as) matchSpeed drops the matched speed.
         if (e.speedGroup && e.speedGroup.tick !== ctx.state.tick) { delete e.speedLimit; delete e.speedGroup; }
-        setStandingOrder(e, { type: 'move', x: o.x, y: o.y, attack: !!o.attack, arrived: false });
+        const p = snapTarget(ctx, e, o.x, o.y); // 18a: an impassable tile (mountain...) → the nearest passable one
+        setStandingOrder(e, { type: 'move', x: p.x, y: p.y, attack: !!o.attack, arrived: false });
       }
       return null;
     }
@@ -262,9 +290,9 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       return null;
     }
     case 'hold': {
-      const able = units.filter(movable);
-      if (!able.length) return 'units are retreating';
-      for (const e of able) holdHere(e);
+      // 18a: an explicit hold is taken by every unit — a retreat (fuel too) is called off: it stays where it is and trucks
+      // top it up (logistics.topsUp); no retreat trigger fires while it holds (sustain.retreatTrigger).
+      for (const e of units) holdHere(e);
       return null;
     }
     case 'resupply': {
@@ -278,6 +306,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
         delete e.order;
         delete e.guardOf;
         delete e.buildingAt;
+        delete e.crewAuto;
         delete e.revealed;
         delete e.entrenchIdle;
         // Phase 17: back to its behaviour — a retreat reason left by an order / give-up no longer suppresses its trigger.
@@ -296,7 +325,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!reach.length) return 'point is out of range';
       resetSpotting(ctx);
       const able = reach.filter((e) => pointSight(ctx, e, o.x, o.y) !== 'blind' || hasAbility(ctx, e, 'blindFire'));
-      if (!able.length) return 'blind fire not available';
+      if (!able.length) return 'no spotter sees the target';
       for (const e of able) setStandingOrder(e, { type: 'bombard', x: o.x, y: o.y });
       return null;
     }
@@ -359,7 +388,7 @@ export function fireTargetCommand(ctx: SimContext, cmd: Extract<Command, { type:
   if (!bombardReach(ctx, e, p.x, p.y)) return 'point is out of range';
   resetSpotting(ctx);
   // 15d: a watch zone never fires blind, so it needs no blindFire.
-  if (!watch && pointSight(ctx, e, p.x, p.y) === 'blind' && !hasAbility(ctx, e, 'blindFire')) return 'blind fire not available';
+  if (!watch && pointSight(ctx, e, p.x, p.y) === 'blind' && !hasAbility(ctx, e, 'blindFire')) return 'no spotter sees the target';
   e.fireTarget = { x: p.x, y: p.y };
   if (watch) e.fireWatchRadius = cmd.watchRadius; else delete e.fireWatchRadius;
   return null;
@@ -554,7 +583,7 @@ function canHitLayer(ctx: SimContext, e: Entity, t: Entity): boolean {
  */
 function updateAttack(ctx: SimContext, e: Entity, o: AttackOrder): void {
   const t = ctx.state.entities[o.targetId];
-  if (!t || t.hp <= 0 || t.side === e.side) { holdHere(e); return; }
+  if (!t || t.hp <= 0 || t.side === e.side) { holdHere(e, true); return; }
   if (!attackVisible(ctx, e.side, t)) {
     setStandingOrder(e, { type: 'move', x: t.x, y: t.y, attack: true, arrived: false });
     return;
@@ -758,6 +787,7 @@ export function guardRequestError(ctx: SimContext, side: Entity['side'], id: Ent
 export function assignGuard(e: Entity, id: EntityId): void {
   e.guardOf = id;
   delete e.buildingAt;
+  delete e.crewAuto;
   delete e.order;
   delete e.revealed;
   delete e.entrenchIdle;

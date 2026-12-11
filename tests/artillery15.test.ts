@@ -241,7 +241,7 @@ describe('15a bombard order and setFireTarget', () => {
     const sim = new Simulation(artWorld());
     const a = unit(sim, 'player', 'arty', 5.5, 7.5);
     bombard(sim, 'player', [a.id], 15.5, 7.5); // nobody sees it
-    expect(rejected(sim.run(0.1))).toEqual(['blind fire not available']);
+    expect(rejected(sim.run(0.1))).toEqual(['no spotter sees the target']); // 18a: reason renamed
     expect(a.order?.type).toBe('hold');
 
     sim.state.sides.player.researched.push('recon');
@@ -275,7 +275,7 @@ describe('15a bombard order and setFireTarget', () => {
     sim.enqueue(set(mg.id, { x: 10, y: 7 }));
     sim.enqueue(set(t.id, { x: 15.5, y: 7.5 })); // nobody sees it
     sim.enqueue({ type: 'setFireTarget', side: 'enemy', entityId: t.id, point: null });
-    expect(rejected(sim.step())).toEqual(['no artillery', 'blind fire not available', 'not your entity']);
+    expect(rejected(sim.step())).toEqual(['no artillery', 'no spotter sees the target', 'not your entity']); // 18a: reason renamed
     expect(t.fireTarget).toBeUndefined();
 
     unit(sim, 'player', 'scout', 10.5, 7.5);
