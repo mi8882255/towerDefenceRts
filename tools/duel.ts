@@ -232,6 +232,13 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
       c.point ??= null;
       break;
+    case 'addTruck':
+      if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
+      break;
+    case 'setStockTarget':
+      if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
+      c.fraction ??= null;
+      break;
     default:
       return { err: `unknown command type ${c.type}` };
   }
