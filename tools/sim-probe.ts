@@ -952,6 +952,9 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   // Both AIs think on the same tick. Before ARCHITECTURE 11f the side enqueued first got the lower entity ids and an
   // edge; the core now applies the sides in a per-tick seeded order, so --order player-first / enemy-first give the
   // same game (a regression check for 11f).
+  if (process.env.PROG && i > 0 && i % (aiEvery * Math.round(Number(process.env.PROG) / (aiEvery / tickRate))) === 0) {
+    console.log(`  progress t=${sim.state.time.toFixed(0)} ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const q = (a as ScriptedAi).progress(); return `${n}: L=${q.L.toFixed(0)} supply=${q.supply.toFixed(0)} stage=${q.stage.toFixed(0)} waves=${q.waves} route=${q.route}`; }).join(' | '));
+  }
   const thinkEnemy = () => {
     if (enemyAi && i > 0 && i % aiEvery === 0) for (const c of enemyAi.decide(buildAiView(sim, 'enemy')).commands) {
     sim.enqueue(c); aiCmds++;
@@ -996,6 +999,7 @@ if (enemyAi || playerAi) {
   console.log(`ai rts (depots/nests/ambushers/hunts/attacks/cancels/builders/constructs): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats ?? { depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0 }; return `${n} ${t.depots}/${t.nests}/${t.ambushers}/${t.hunts}/${t.attacks}/${t.cancels}/${t.builders}/${t.constructs}`; }).join('  '));
   // phase 14c: trucks bought, staging legs reached, stale plans sold, defenders sent to a hit HQ / key building
   console.log(`ai 14c (trucks bought/stages/plan cancels/defenders): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.trucks ?? 0}/${t.stages ?? 0}/${t.planCancels ?? 0}/${t.defends ?? 0}`; }).join('  '));
+  console.log(`ai 17d (addTrucks/fortifies/stockTargets/routeSwitches/spreads): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.addTrucks ?? 0}/${t.fortifies ?? 0}/${t.stockTargets ?? 0}/${t.routeSwitches ?? 0}/${t.spreads ?? 0}`; }).join('  '));
 }
 console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.trucksLost.enemy}`);
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);

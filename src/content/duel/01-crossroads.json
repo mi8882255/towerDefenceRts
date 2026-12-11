@@ -94,6 +94,8 @@
       "camoStealth": 0.85,
       "revealTime": 4,
       "camoDetectionMul": 0.8,
+      "entrenchCamo": true,
+      "springOnDamage": true,
       "camoRevealRange": 2.5
     },
     "artillery": {
@@ -103,6 +105,7 @@
       "autoTarget": true,
       "maxWatchRadius": 4,
       "friendlyDugInMul": 0.3,
+      "clearanceIgnoresDugIn": true,
       "autoTargetClearance": 3
     },
     "guards": {
@@ -1514,6 +1517,8 @@
       "storage": 0,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1566,6 +1571,8 @@
       "truckUnit": "supply_truck",
       "truckCount": 2,
       "truckRebuildTime": 12,
+      "maxExtraTrucks": 5,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1610,6 +1617,8 @@
       "storage": 400,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1654,6 +1663,8 @@
       "storage": 0,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 2,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1698,6 +1709,8 @@
       "storage": 300,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 15,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1742,6 +1755,8 @@
       "storage": 0,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1786,6 +1801,8 @@
       "storage": 0,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1838,6 +1855,8 @@
       "truckUnit": "supply_truck",
       "truckCount": 1,
       "truckRebuildTime": 15,
+      "maxExtraTrucks": 5,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1886,6 +1905,8 @@
       "truckUnit": "supply_truck",
       "truckCount": 2,
       "truckRebuildTime": 15,
+      "maxExtraTrucks": 5,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -1896,7 +1917,7 @@
       "id": "field_depot",
       "name": "Field Depot",
       "cost": 60,
-      "hp": 250,
+      "hp": 120,
       "armorClass": "structure",
       "turnRate": 90,
       "detectionRange": 0,
@@ -1921,19 +1942,24 @@
       "needsResource": false,
       "w": 1,
       "h": 1,
-      "buildTime": 40,
+      "buildTime": 25,
       "crew": 2,
       "camouflage": false,
-      "materials": 100,
+      "materials": 60,
       "productionRate": 0,
       "produces": [],
-      "storage": 150,
+      "storage": 100,
+      "truckUnit": "supply_truck",
       "truckCount": 0,
-      "truckRebuildTime": 10,
+      "truckRebuildTime": 12,
+      "maxExtraTrucks": 2,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
-      "upgrades": [],
+      "upgrades": [
+        "fortify_depot"
+      ],
       "locked": false
     },
     {
@@ -1974,6 +2000,8 @@
       "storage": 250,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -2026,6 +2054,8 @@
       "storage": 0,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -2076,6 +2106,8 @@
       "storage": 0,
       "truckCount": 0,
       "truckRebuildTime": 10,
+      "maxExtraTrucks": 0,
+      "productionSlots": 1,
       "rearmRate": 20,
       "engineerCount": 0,
       "engineerRebuildTime": 15,
@@ -2100,6 +2132,8 @@
       },
       "cost": 100,
       "researchTime": 15,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "local",
       "requires": [],
       "appliesTo": {
@@ -2131,6 +2165,8 @@
       },
       "cost": 150,
       "researchTime": 20,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "local",
       "requires": [],
       "appliesTo": {
@@ -2168,6 +2204,8 @@
       },
       "cost": 150,
       "researchTime": 20,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "local",
       "requires": [],
       "appliesTo": {
@@ -2199,6 +2237,8 @@
       },
       "cost": 200,
       "researchTime": 25,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "local",
       "requires": [],
       "appliesTo": {
@@ -2228,6 +2268,8 @@
       },
       "cost": 300,
       "researchTime": 30,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2259,6 +2301,8 @@
       },
       "cost": 400,
       "researchTime": 40,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2288,6 +2332,8 @@
       },
       "cost": 400,
       "researchTime": 40,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2317,6 +2363,8 @@
       },
       "cost": 900,
       "researchTime": 60,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [
         "research_airfield"
@@ -2356,6 +2404,8 @@
       },
       "cost": 500,
       "researchTime": 50,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [
         "research_airfield"
@@ -2387,6 +2437,8 @@
       },
       "cost": 250,
       "researchTime": 25,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2418,6 +2470,8 @@
       },
       "cost": 500,
       "researchTime": 45,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2453,6 +2507,8 @@
       },
       "cost": 900,
       "researchTime": 70,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [
         "research_fast_production_1"
@@ -2490,6 +2546,8 @@
       },
       "cost": 350,
       "researchTime": 40,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2523,6 +2581,8 @@
       },
       "cost": 600,
       "researchTime": 60,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [],
       "appliesTo": {
@@ -2556,6 +2616,8 @@
       },
       "cost": 500,
       "researchTime": 50,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [
         "research_artillery"
@@ -2590,6 +2652,8 @@
       },
       "cost": 450,
       "researchTime": 45,
+      "upgradeTime": 0,
+      "materials": 0,
       "scope": "global",
       "requires": [
         "research_artillery"
@@ -2607,6 +2671,47 @@
           "stat": "scatter",
           "op": "mul",
           "value": 0.7
+        }
+      ]
+    },
+    {
+      "id": "fortify_depot",
+      "name": "Fortify",
+      "description": "Reinforces the depot: three times the hit points and twice the storage. Takes a minute and needs a load or two of materials.",
+      "loc": {
+        "ru": {
+          "name": "Укрепление",
+          "description": "Укрепляет склад: втрое больше прочности и вдвое больше места. Занимает минуту, нужен подвоз материалов."
+        },
+        "uk": {
+          "name": "Зміцнення",
+          "description": "Зміцнює склад: втричі більше міцності та вдвічі більше місця. Займає хвилину, потрібен підвіз матеріалів."
+        }
+      },
+      "cost": 80,
+      "researchTime": 0,
+      "upgradeTime": 60,
+      "materials": 200,
+      "scope": "local",
+      "requires": [],
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "field_depot"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "hp",
+          "op": "mul",
+          "value": 3
+        },
+        {
+          "type": "stat",
+          "stat": "storage",
+          "op": "mul",
+          "value": 2
         }
       ]
     }

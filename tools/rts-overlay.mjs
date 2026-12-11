@@ -77,6 +77,20 @@ export function rtsExtraDefs(defs) {
   return defs;
 }
 
+/** Phase 17d: the field depot of RTS worlds — fast and fragile (trucks may be homed there), fortified by a local upgrade */
+export const FIELD_DEPOT_RTS = { hp: 120, storage: 100, buildTime: 25, crew: 2, materials: 60, truckUnit: 'supply_truck', truckCount: 0, maxExtraTrucks: 2, truckRebuildTime: 12 };
+export const FORTIFY_UPGRADE = {
+  id: 'fortify_depot', name: 'Fortify', scope: 'local', cost: 80, researchTime: 0, upgradeTime: 60, materials: 200,
+  appliesTo: { kind: 'building', ids: ['field_depot'] },
+  effects: [{ type: 'stat', stat: 'hp', op: 'mul', value: 3 }, { type: 'stat', stat: 'storage', op: 'mul', value: 2 }],
+  description: 'Reinforces the depot: three times the hit points and twice the storage. Takes a minute and needs a load or two of materials.',
+  loc: { ru: { name: 'Укрепление', description: 'Укрепляет склад: втрое больше прочности и вдвое больше места. Занимает минуту, нужен подвоз материалов.' },
+    uk: { name: 'Зміцнення', description: 'Зміцнює склад: втричі більше міцності та вдвічі більше місця. Займає хвилину, потрібен підвіз матеріалів.' } },
+};
+/** Phase 17d: extra trucks that may be bought per factory / barracks slots */
+export const RTS_MAX_EXTRA_TRUCKS = 5;
+export const RTS_BARRACKS_SLOTS = 2;
+
 /** Re-times towers / buildings / units of a defs object ({ towers, buildings, units, ammoTypes }) in place. Idempotent. */
 export function rtsDefs(defs, materialsAmmo, all) {
   for (const coll of ['towers', 'buildings']) for (const d of defs[coll]) {
@@ -97,6 +111,13 @@ export function rtsDefs(defs, materialsAmmo, all) {
   if (defs.ammoTypes.some((a) => a.id === 'artillery_shells')) {
     for (const b of defs.buildings) if (b.id === 'munitions_plant' && !b.produces.includes('artillery_shells')) b.produces.push('artillery_shells');
   }
+  // phase 17d: field depot fast + fragile (with its own trucks), fortified by a local upgrade; bought trucks for factories; two barracks slots
+  for (const b of defs.buildings) {
+    if (b.id === 'field_depot') { Object.assign(b, FIELD_DEPOT_RTS); b.upgrades = [...new Set([...(b.upgrades ?? []), FORTIFY_UPGRADE.id])]; }
+    if (b.kind === 'factory' && b.truckUnit) b.maxExtraTrucks = RTS_MAX_EXTRA_TRUCKS;
+    if (b.kind === 'barracks') b.productionSlots = RTS_BARRACKS_SLOTS;
+  }
+  if (defs.buildings.some((b) => b.id === 'field_depot') && !defs.upgrades.some((u) => u.id === FORTIFY_UPGRADE.id)) defs.upgrades.push(structuredClone(FORTIFY_UPGRADE));
   if (materialsAmmo && !defs.ammoTypes.some((a) => a.id === 'materials')) defs.ammoTypes.push(structuredClone(materialsAmmo));
   for (const b of defs.buildings) if (b.kind === 'factory' && !b.produces.includes('materials')) b.produces.push('materials');
   return defs;
@@ -114,11 +135,11 @@ export function rtsRules(rules) {
   rules.construction.camoDenyRadius = 3;
   rules.construction.guardMaxNonCombat = 1;
   rules.logistics = { ...(rules.logistics ?? {}), constructionTrucks: 1 };
-  rules.artillery = { ...(rules.artillery ?? {}), spotterScatterMul: 1.2, friendlyDugInMul: 0.3, autoTargetClearance: 3 };
+  rules.artillery = { ...(rules.artillery ?? {}), spotterScatterMul: 1.2, friendlyDugInMul: 0.3, autoTargetClearance: 3, clearanceIgnoresDugIn: true };
   if (rules.retreat) rules.retreat.resumeFuelFraction = 0.7;
   rules.production = { enabled: true, maxQueue: 20 };
   // phase 15d: hiding costs vision in RTS worlds
-  rules.orders = { ...(rules.orders ?? {}), camoDetectionMul: RTS_CAMO_DETECTION_MUL, camoRevealRange: 2.5 };
+  rules.orders = { ...(rules.orders ?? {}), camoDetectionMul: RTS_CAMO_DETECTION_MUL, camoRevealRange: 2.5, entrenchCamo: true, springOnDamage: true };
   return rules;
 }
 

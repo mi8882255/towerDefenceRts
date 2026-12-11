@@ -101,6 +101,16 @@ export function routePath(sim: AiSimRef, side: Side, hq: Entity | undefined, ene
   return c.geo[0]?.path ?? [];
 }
 
+/** Phase 17d: the paths of the lanes (same order as attackLanes: cheapest first); shares the lane cache. */
+export function lanePaths(sim: AiSimRef, side: Side, hq: Entity | undefined, enemyHq: Entity | undefined): Vec2[][] {
+  if (!hq || !enemyHq) return [];
+  routePath(sim, side, hq, enemyHq); // fills the cache
+  const mode = armyMode(sim);
+  if (!mode || mode === 'air') return [];
+  const c = cache.get(sim.grid);
+  return c ? c.geo.map((g) => g.path) : [];
+}
+
 /** Up to MAX_LANES lanes (cheapest first); [] when there is no usable ground route or off-road is disabled (classic TD). */
 export function attackLanes(sim: AiSimRef, side: Side, hq: Entity | undefined, enemyHq: Entity | undefined, foes: Entity[]): AiLane[] {
   if (!hq || !enemyHq || sim.world.rules.offRoad === false) return [];

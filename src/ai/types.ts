@@ -43,6 +43,10 @@ export interface AiStructure {
   stock?: number;
   /** local upgrades already bought */
   ups?: string[];
+  /** phase 17d: extra trucks bought here (addTruck), a local upgrade in progress, the depot stock target (fraction) when set */
+  xt?: number;
+  upg?: true;
+  tgt?: number;
 }
 
 /** A cluster of visible opponent units. */
@@ -81,6 +85,9 @@ export interface AiBuildingInfo {
   camo?: true;
   /** phase 13 (rules.construction.crews): builders for the full build speed */
   crew?: number;
+  /** phase 17d: extra trucks that may be bought for it (addTruck); units a launch building makes at once (productionSlots > 1) */
+  xt?: number;
+  sl?: number;
 }
 
 /** One of my ground combat units for the scripted army plan (not sent to the LLM): ids for orderUnits. */
@@ -221,6 +228,8 @@ export interface AiView {
   };
   /** phase 13: the direct route from my HQ to the opponent HQ, sampled every ~8 tiles (build anywhere only) */
   route?: [number, number][];
+  /** phase 17d: per attack lane (same order as `lanes`; [0] = the route above): its route points and field depot places */
+  alts?: { route: [number, number][]; field?: { def: string; at: [number, number, number][] }[] }[];
   /** phase 13 rules: crews = construction needs builders; prod = units are produced over time (maxQueue); plans = maxPlans (builds only mark plans) */
   rts?: { crews?: true; prod?: number; plans?: number };
   /** phase 14c: the supply truck I can buy (cheapest ground one) and how many trucks I have */

@@ -100,7 +100,7 @@ describe('default world', () => {
     // (phase 15b: the artillery battery is the slow, 3-man exception)
     for (const t of w.towers.filter((x) => x.id !== 'artillery_battery')) { expect(t.buildTime, t.id).toBeGreaterThanOrEqual(30); expect(t.buildTime, t.id).toBeLessThanOrEqual(90); expect(t.crew).toBe(2); }
     expect(w.towers.find((t) => t.id === 'flak_tower')!.buildTime).toBeGreaterThanOrEqual(40);
-    for (const b of w.buildings.filter((x) => x.kind !== 'hq' && x.kind !== 'terrain')) { expect(b.buildTime, b.id).toBeGreaterThanOrEqual(40); expect(b.buildTime, b.id).toBeLessThanOrEqual(120); }
+    for (const b of w.buildings.filter((x) => x.kind !== 'hq' && x.kind !== 'terrain' && x.id !== 'field_depot')) { expect(b.buildTime, b.id).toBeGreaterThanOrEqual(40); expect(b.buildTime, b.id).toBeLessThanOrEqual(120); }
     // starting builders: a free wave at 0 per side that starts two sites
     for (const side of ['player', 'enemy']) {
       const s = w.waves.find((x) => x.at === 0 && x.side === side)!;
@@ -113,6 +113,15 @@ describe('default world', () => {
     expect(fd.kind).toBe('depot');
     expect(fd.cost).toBeLessThan(dp.cost); expect(fd.storage).toBeLessThan(dp.storage); expect(fd.hp).toBeLessThan(dp.hp); expect(fd.crew).toBe(2);
     expect(fd.camouflage).toBe(false);
+    // phase 17d: the field depot is fast and fragile, fortified by a timed local upgrade; trucks can be homed at depots and factories; two barracks slots
+    expect(fd.buildTime).toBeLessThanOrEqual(30); expect(fd.hp).toBeLessThanOrEqual(150); expect(fd.maxExtraTrucks).toBeGreaterThan(0); expect(fd.truckUnit).toBe('supply_truck');
+    const fort = w.upgrades.find((u) => u.id === 'fortify_depot')!;
+    expect(fd.upgrades).toContain('fortify_depot');
+    expect(fort.scope).toBe('local'); expect(fort.upgradeTime).toBeGreaterThanOrEqual(45); expect(fort.materials).toBeGreaterThan(0);
+    expect(fort.effects).toEqual(expect.arrayContaining([expect.objectContaining({ stat: 'hp', op: 'mul', value: 3 }), expect.objectContaining({ stat: 'storage', op: 'mul', value: 2 })]));
+    for (const b of w.buildings.filter((x) => x.kind === 'factory')) expect(b.maxExtraTrucks, b.id).toBeGreaterThanOrEqual(4);
+    expect(w.buildings.find((b) => b.kind === 'barracks')!.productionSlots).toBe(2);
+    expect(w.rules.orders.entrenchCamo && w.rules.orders.springOnDamage && w.rules.artillery.clearanceIgnoresDugIn).toBe(true);
     expect(cd.camouflage).toBe(true); expect(cd.cost).toBeGreaterThan(fd.cost);
     for (const id of ['ambush_nest', 'at_post']) expect(w.towers.find((t) => t.id === id)!.camouflage, id).toBe(true);
     expect(w.towers.find((t) => t.id === 'ambush_nest')!.weapons).toEqual(['mg']); // short range: hunts trucks and infantry

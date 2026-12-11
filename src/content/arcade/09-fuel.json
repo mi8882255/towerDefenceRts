@@ -83,7 +83,8 @@
     "artillery": {
       "spotterScatterMul": 1.2,
       "friendlyDugInMul": 0.3,
-      "autoTargetClearance": 3
+      "autoTargetClearance": 3,
+      "clearanceIgnoresDugIn": true
     },
     "production": {
       "enabled": true,
@@ -91,7 +92,9 @@
     },
     "orders": {
       "camoDetectionMul": 0.8,
-      "camoRevealRange": 2.5
+      "camoRevealRange": 2.5,
+      "entrenchCamo": true,
+      "springOnDamage": true
     },
     "offRoad": true
   },
@@ -924,7 +927,8 @@
       },
       "buildTime": 90,
       "crew": 4,
-      "materials": 300
+      "materials": 300,
+      "maxExtraTrucks": 5
     },
     {
       "id": "refinery",
@@ -961,7 +965,8 @@
       },
       "buildTime": 90,
       "crew": 3,
-      "materials": 300
+      "materials": 300,
+      "maxExtraTrucks": 5
     },
     {
       "id": "depot",
@@ -1000,11 +1005,11 @@
       "id": "field_depot",
       "name": "Field Depot",
       "cost": 60,
-      "hp": 250,
-      "storage": 150,
-      "buildTime": 40,
+      "hp": 120,
+      "storage": 100,
+      "buildTime": 25,
       "crew": 2,
-      "materials": 100,
+      "materials": 60,
       "color": "#8a7f55",
       "description": "Cheap forward store: a small stock of ammo and fuel next to the advance, where trucks reload and retreating units rearm. Quick to build, but fragile and easy to see.",
       "loc": {
@@ -1016,7 +1021,14 @@
           "name": "Польовий склад",
           "description": "Дешевий передовий склад: невеликий запас набоїв і пального біля наступаючих, де вантажівки завантажуються, а юніти, що відступили, поповнюються. Будується швидко, але тендітний і помітний."
         }
-      }
+      },
+      "truckUnit": "supply_truck",
+      "truckCount": 0,
+      "maxExtraTrucks": 2,
+      "truckRebuildTime": 12,
+      "upgrades": [
+        "fortify_depot"
+      ]
     },
     {
       "id": "barracks",
@@ -1040,7 +1052,8 @@
       },
       "buildTime": 60,
       "crew": 3,
-      "materials": 250
+      "materials": 250,
+      "productionSlots": 2
     },
     {
       "id": "munitions_plant",
@@ -1078,7 +1091,8 @@
       },
       "buildTime": 90,
       "crew": 3,
-      "materials": 300
+      "materials": 300,
+      "maxExtraTrucks": 5
     },
     {
       "id": "airfield",
@@ -1240,6 +1254,46 @@
         }
       },
       "requires": []
+    },
+    {
+      "id": "fortify_depot",
+      "name": "Fortify",
+      "scope": "local",
+      "cost": 80,
+      "researchTime": 0,
+      "upgradeTime": 60,
+      "materials": 200,
+      "appliesTo": {
+        "kind": "building",
+        "ids": [
+          "field_depot"
+        ]
+      },
+      "effects": [
+        {
+          "type": "stat",
+          "stat": "hp",
+          "op": "mul",
+          "value": 3
+        },
+        {
+          "type": "stat",
+          "stat": "storage",
+          "op": "mul",
+          "value": 2
+        }
+      ],
+      "description": "Reinforces the depot: three times the hit points and twice the storage. Takes a minute and needs a load or two of materials.",
+      "loc": {
+        "ru": {
+          "name": "Укрепление",
+          "description": "Укрепляет склад: втрое больше прочности и вдвое больше места. Занимает минуту, нужен подвоз материалов."
+        },
+        "uk": {
+          "name": "Зміцнення",
+          "description": "Зміцнює склад: втричі більше міцності та вдвічі більше місця. Займає хвилину, потрібен підвіз матеріалів."
+        }
+      }
     }
   ],
   "terrainTypes": [

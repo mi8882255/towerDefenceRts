@@ -63,7 +63,7 @@ const SITE_QUEUE = 2; // units queued per production site (one making, one next:
 const KEEP_HOME = 0.25; // share of the staged army (by type) that stays home when a wave leaves
 const POOL_MAX = 8; // builders I keep (alive + being made)
 const DEPOT_GAP = 10; // a field depot is at least this far from another one
-const DEPOT_MAX = 8;
+const DEPOT_MAX = 16;
 /** phase 14c: logistics scaling, staging, depot chain, defence (see ARCHITECTURE 14c AI) */
 const TRUCK_PER_ARMOUR = 2.5; // one truck per this many armoured units
 const TRUCK_MIN = 8;
@@ -75,7 +75,7 @@ const FINAL_REACH = 64; // the opponent HQ is this close (route tiles) to my las
 const DEPOT_WAIT = 150; // s a staged wave waits for the next depot before trying the final leg on its own fuel
 /** phase 16c: the staged group is out of reach of every visible opponent tower / battery (+ STAGE_PAD), gathers and rearms at the forward depot, then commits as one group */
 const STAGE_PAD = 6;
-const STAGE_GAP = 10; // the staging point is at least this far (route tiles, x2 between the two staged groups) short of the middle
+const STAGE_GAP = 8; // the staging point is at least this far (route tiles, x2 between the two staged groups) short of the middle
 const STAGE_MIN = 30; // s dug in at the staging point (depot there) before an early commit
 const STAGE_FORCE = 300; // s after which the staged group commits (8+ units) even when it does not outweigh the opponent
 const COMMIT_N = 20; // units: a staged group this big (with its depot, outweighing the opponent) commits after STAGE_MIN
@@ -88,6 +88,13 @@ const COVER_R = 16;
 const HEAT_CELL = 6;
 const ATTACK_REACH = 16; // wave units this close to a key opponent building get an attack order on it
 const CLAIM_TTL = 15;
+// phase 17d
+const TRUCK_LAG_MAX = 8; // extra trucks bought while deliveries lag (units low on ammo / fuel)
+const TRUCK_BUY_GAP = 8; // s between addTruck purchases
+const SLOT_SPREAD = 3.5; // tiles between the holding slots of a staged group (along the route)
+const FORTIFY_CALM = 40; // s without an enemy group near a depot before it is fortified
+const FRONT_STOCK = 0.5; // stock target of depots near the front / under threat
+const FORTIFY_MIN_MONEY = 150;
 
 /** A pending purchase of one def: how many units still to claim when they show up, and until when. */
 interface Claim { n: number; until: number }
@@ -193,8 +200,16 @@ export class ScriptedAi implements AiController {
   private lastNestAt = -Infinity;
   /** phase 16c: barracks given a rally point (units they launch walk to the muster point themselves instead of holding at the door) */
   private rallied = new Map<number, number>();
+  /** phase 17d: the attack lane (index into v.lanes / v.alts) my staged advance follows; re-chosen only after a failed push */
+  private routeIdx = 0;
+  private selFails = -1;
+  /** the staged advance may pass the middle of the map (no depot came and the opponent's HQ is out of fuel reach) */
+  private beyond = false;
+  private truckBuys: number[] = [];
+  private lastFortifyAt = -Infinity;
+  private foeNearDepot = new Map<number, number>();
   /** counters (diagnostics / tests) */
-  stats = { depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0 };
+  stats = { fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0 };
   /** phase 14c: route geometry and the arc of my last supply point (finished depot / factory), refreshed every think; plans seen (id -> first seen) */
   private g: Geo | null = null;
   private supply = 0;
@@ -252,6 +267,18 @@ export class ScriptedAi implements AiController {
 
     const towerInfo = new Map(v.towers.map((t) => [t.id, t]));
     const buildingInfo = new Map(v.buildings.map((b) => [b.id, b]));
+    // phase 17d: after a failed push (and no wave out) the advance takes another lane
+    if (v.alts && v.lanes && v.rts && (this.selFails < 0 || (this.selFails !== this.laneFailures && !this.waves.some((w) => w.ids.size > 0)))) {
+      const tMin = Math.min(...v.lanes.map((l) => l.t ?? 0));
+      let best = this.routeIdx, bs = Infinity;
+      v.lanes.forEach((l, i) => {
+        if (!v.alts![i]?.route.length) return;
+        const sc = this.laneScore(l, v.time, tMin);
+        if (sc < bs - 1e-9) { bs = sc; best = i; }
+      });
+      if (best !== this.routeIdx) { this.routeIdx = best; this.stats.routeSwitches++; this.beyond = false; }
+      this.selFails = this.laneFailures;
+    }
     this.g = this.geoOf(v);
     this.supply = this.g ? this.supplyArc(v, buildingInfo) : 0;
     const unitInfo = new Map(v.units.map((u) => [u.id, u]));
@@ -450,14 +477,36 @@ export class ScriptedAi implements AiController {
     this.emergency = !!v.rts?.prod && ((!factories.length && !!factoryDef && !v.infiniteAmmo && v.mine.structures.length > 0) || money < 0);
 
     // ---- 3d. phase 14c: supply trucks scale with the armour (one per 2.5 armoured units, at least 8), bought at my factories
+    // phase 17d: and with the lag of deliveries (units low on ammo / fuel); bought with addTruck where a home has room (a depot
+    // near the front first when lagging), else spawned at a factory
     if (canSend && v.truck && !saving && !full() && v.time >= 45) {
       const fac = factories.filter((s) => !s.building && !s.plan);
       const inProd = (v.production ?? []).filter((p) => p.startsWith(`${v.truck!.id}@`)).length;
-      const want = Math.min(TRUCK_MAX, Math.max(TRUCK_MIN, Math.ceil(armoured / TRUCK_PER_ARMOUR)));
+      const lagN = Math.max((v.mine.army ?? []).filter((a) => a.lw && !a.bld && this.owned.has(a.id)).length, v.fuel ? v.fuel.low + v.fuel.dry : 0);
+      const lagging = lagN >= 3;
+      const want = Math.min(TRUCK_MAX + (lagging ? TRUCK_LAG_MAX : 0), Math.max(TRUCK_MIN, Math.ceil(armoured / TRUCK_PER_ARMOUR)) + (lagging ? Math.min(TRUCK_LAG_MAX, Math.ceil(lagN / 2)) : 0));
       const unitDef0 = new Map(v.units.map((u) => [u.id, u]));
       const pi = this.prodInfo(v, unitDef0);
-      let have = v.truck.n + inProd;
-      for (let n = 0; n < 2 && have < want && fac.length && inProd + n < 4 && !full(); n++) {
+      this.truckBuys = this.truckBuys.filter((t) => v.time - t < 25);
+      let have = v.truck.n + inProd + this.truckBuys.length;
+      for (let n = 0; n < 2 && have < want && (fac.length || lagging) && inProd + n < 4 && !full(); n++) {
+        if (lagging && money - v.truck.cost < RESERVE + 60) break;
+        // addTruck: a finished factory / depot with room left; with lag the depot nearest to the front
+        const homes = v.mine.structures.filter((q) => !q.building && !q.plan && (buildingInfo.get(q.def)?.xt ?? 0) > (q.xt ?? 0));
+        const arcOf = (q: { x: number; y: number }) => (this.g ? this.project(q.x + 0.5, q.y + 0.5).arc : 0);
+        const home = [...homes].sort((a, b) => lagging
+          ? Number(buildingInfo.get(b.def)?.kind === 'depot') - Number(buildingInfo.get(a.def)?.kind === 'depot') || arcOf(b) - arcOf(a) || a.id - b.id
+          : (a.xt ?? 0) - (b.xt ?? 0) || a.id - b.id)[0];
+        if (home && (this.truckBuys.length === 0 || v.time - this.truckBuys[this.truckBuys.length - 1] >= TRUCK_BUY_GAP) && spend(v.truck.cost)) {
+          cmds.push({ type: 'addTruck', side, entityId: home.id as EntityId });
+          this.truckBuys.push(v.time);
+          home.xt = (home.xt ?? 0) + 1;
+          have++;
+          this.stats.trucks++;
+          this.stats.addTrucks++;
+          continue;
+        }
+        if (!fac.length) break;
         const site = [...fac].sort((a, b) => (pi.load.get(String(a.id)) ?? 0) - (pi.load.get(String(b.id)) ?? 0) || a.id - b.id)[0];
         if (v.rts?.prod && (pi.load.get(String(site.id)) ?? 0) >= SITE_QUEUE + 1) break;
         if (!spend(v.truck.cost)) break;
@@ -467,6 +516,9 @@ export class ScriptedAi implements AiController {
         this.stats.trucks++;
       }
     }
+
+    // ---- 3d2. phase 17d: depot care: fortify the calm one nearest the front, lower stock targets near the front / under threat
+    if (canBuild && v.rts && !full()) this.depotCare(v, buildingInfo, cmds, full, spend);
 
     // ---- 3e. phase 14c: faster production is the research worth buying first (a lab first, when it is missing)
     if (canBuild && !saving && !full() && v.time >= 100 && !v.researching.length) {
@@ -644,6 +696,7 @@ export class ScriptedAi implements AiController {
     const home = v.hq;
     const foe = v.enemyHq;
 
+    const rts0 = !!v.rts;
     // ---- waves: forget the dead; a wiped wave marks its lane as failed
     for (const w of [...this.waves]) {
       for (const id of w.ids) if (!byId.has(id)) w.ids.delete(id);
@@ -656,7 +709,11 @@ export class ScriptedAi implements AiController {
       // the remnants go home (and become reserve once they stand there)
       const rest = [...w.ids].filter((id) => !this.defending.has(id));
       for (const id of rest) this.launched.delete(id);
-      if (home && rest.length) order(rest, { type: 'move', x: home.x, y: home.y, attack: true });
+      // phase 17d: with a supply chain the remnants hold at my last depot on the route (a holding force at the front), else go home
+      const holdAt = this.g && rts0 && this.supply > 20 ? this.pointAt(this.supply) : null;
+      if (holdAt && rest.length) order(rest, { type: 'move', x: Math.round(holdAt[0]), y: Math.round(holdAt[1]), attack: true });
+      else if (home && rest.length) order(rest, { type: 'move', x: home.x, y: home.y, attack: true });
+      this.beyond = false;
     }
     for (const id of [...this.launched]) if (!this.waves.some((w) => w.ids.has(id))) this.launched.delete(id);
 
@@ -794,7 +851,7 @@ export class ScriptedAi implements AiController {
     }
     const ready1 = ready0.filter((a) => !stay.has(a.id));
     const tMin = Math.min(...(v.lanes ?? []).map((l) => l.t ?? 0));
-    const lane = [...(v.lanes ?? [])].sort((a, b) => this.laneScore(a, v.time, tMin) - this.laneScore(b, v.time, tMin))[0] ?? null;
+    const lane = (rts && v.alts ? v.lanes?.[this.routeIdx] : undefined) ?? [...(v.lanes ?? [])].sort((a, b) => this.laneScore(a, v.time, tMin) - this.laneScore(b, v.time, tMin))[0] ?? null;
     // phase 14c: on a route with a supply chain the wave marches in legs: gather and dig in at a staging point ahead of my last
     // depot, advance when the next depot stands; only the units whose fuel reaches the leg's end (staging point / opponent HQ) go
     const g = this.g;
@@ -923,9 +980,15 @@ export class ScriptedAi implements AiController {
     for (const id of [...this.planSeen.keys()]) if (!now.has(id)) this.planSeen.delete(id);
   }
 
+  /** Diagnostics (phase 17d): route length, arc of my last supply point, the furthest staging arc of the waves, route index. */
+  progress(): { L: number; supply: number; stage: number; waves: number; route: number } {
+    return { L: this.g?.L ?? 0, supply: this.supply, stage: Math.max(0, ...this.waves.filter((w) => w.sp && w.ids.size).map((w) => w.sp!.arc)), waves: this.waves.filter((w) => w.ids.size).length, route: this.routeIdx };
+  }
+
   private geoOf(v: AiView): Geo | null {
-    if (!v.hq || !v.enemyHq || !v.route?.length) return null;
-    const pts: [number, number][] = [[v.hq.x, v.hq.y], ...v.route, [v.enemyHq.x, v.enemyHq.y]];
+    const route = v.alts?.[this.routeIdx]?.route ?? v.route;
+    if (!v.hq || !v.enemyHq || !route?.length) return null;
+    const pts: [number, number][] = [[v.hq.x, v.hq.y], ...route, [v.enemyHq.x, v.enemyHq.y]];
     const arcs = [0];
     for (let i = 1; i < pts.length; i++) arcs.push(arcs[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
     return { pts, arcs, L: arcs[arcs.length - 1] };
@@ -979,11 +1042,11 @@ export class ScriptedAi implements AiController {
    * The next staging arc past my last supply point (phase 16c): a route point (a field depot can stand there) out of reach of every
    * visible opponent tower / battery (+ STAGE_PAD), as far ahead as STAGE_AHEAD allows; no such point = no advance (sup + 6).
    */
-  private stageArc(v: AiView, sup: number): number {
+  private stageArc(v: AiView, sup: number, beyond = this.beyond): number {
     const g = this.g!;
     // the first leg stops short of the middle (the opponent's own staging group digs in around it); later legs follow my depots
     // (phase 16c: never past the middle minus STAGE_GAP: the opponent's own staging group, on a mirrored map, stands as far from its side)
-    const goal = Math.min(sup + STAGE_AHEAD, g.L - 30, 0.5 * g.L - STAGE_GAP);
+    const goal = Math.min(sup + STAGE_AHEAD, g.L - 30, beyond ? Infinity : 0.5 * g.L - STAGE_GAP);
     const tp = v.enemy.tpos ?? [];
     let best = -1;
     for (let k = 1; k < g.arcs.length - 1; k++) {
@@ -1050,7 +1113,9 @@ export class ScriptedAi implements AiController {
     const opts = from ? from.map((id) => ({ ref: { fromId: id }, site: String(id) })) : v.spawns.map((sp) => ({ ref: { spawnId: sp }, site: sp }));
     let best: (typeof opts)[number] | undefined;
     for (const o of opts) if (!best || (load.get(o.site) ?? 0) < (load.get(best.site) ?? 0)) best = o;
-    return best && (load.get(best.site) ?? 0) < SITE_QUEUE ? best : null;
+    const st = from ? v.mine.structures.find((q) => String(q.id) === best?.site) : undefined;
+    const slots = (st && v.buildings.find((b) => b.id === st.def)?.sl) || 1; // phase 17d: productionSlots
+    return best && (load.get(best.site) ?? 0) < SITE_QUEUE + slots - 1 ? best : null;
   }
 
   private claimUntil(v: AiView, u: AiUnitInfo, load: number): number {
@@ -1184,6 +1249,48 @@ export class ScriptedAi implements AiController {
   }
 
   /**
+   * Phase 17d: depot care. The finished depot furthest along the route that has seen no enemy group for FORTIFY_CALM s gets the local
+   * "fortify" upgrade (when money is spare); depots near the front (the furthest one, or with an enemy group near) get a lower
+   * stock target (less to lose, trucks fill them to FRONT_STOCK of a share), the rest go back to the default.
+   */
+  private depotCare(
+    v: AiView, buildingInfo: Map<string, AiView['buildings'][number]>, cmds: Command[], full: () => boolean, spend: (c: number, keep?: number) => boolean,
+  ): void {
+    const depots = v.mine.structures.filter((s) => !s.building && !s.plan && buildingInfo.get(s.def)?.kind === 'depot');
+    if (!depots.length || !this.g) return;
+    const foe = v.enemy.groups.filter((g) => !g.air && g.n >= 2);
+    const arcOf = new Map(depots.map((s) => [s.id, this.project(s.x + 0.5, s.y + 0.5).arc]));
+    for (const s of depots) {
+      const near = foe.some((g) => Math.hypot(g.x - s.x, g.y - s.y) <= 28) || !!s.attacked;
+      if (near) this.foeNearDepot.set(s.id, v.time); else if (!this.foeNearDepot.has(s.id)) this.foeNearDepot.set(s.id, -Infinity);
+    }
+    const sorted = [...depots].sort((a, b) => arcOf.get(b.id)! - arcOf.get(a.id)! || a.id - b.id);
+    const far = (q: { x: number; y: number }) => !!v.hq && Math.hypot(q.x - v.hq.x, q.y - v.hq.y) > 25;
+    const frontId = sorted[0] && far(sorted[0]) ? sorted[0].id : -1;
+    // stock targets
+    for (const s of depots) {
+      if (full()) break;
+      const threatened = v.time - (this.foeNearDepot.get(s.id) ?? -Infinity) < FORTIFY_CALM;
+      const wantLow = s.id === frontId || threatened;
+      if (wantLow && s.tgt !== FRONT_STOCK) { cmds.push({ type: 'setStockTarget', side: v.side, entityId: s.id as EntityId, fraction: FRONT_STOCK }); this.stats.stockTargets++; }
+      else if (!wantLow && s.tgt !== undefined) cmds.push({ type: 'setStockTarget', side: v.side, entityId: s.id as EntityId, fraction: null });
+    }
+    // fortify: calm, nobody upgrading, money spare; the furthest one without it
+    if (full() || v.time - this.lastFortifyAt < 15 || depots.some((s) => s.upg)) return;
+    for (const s of sorted) {
+      if (v.time - (this.foeNearDepot.get(s.id) ?? -Infinity) < FORTIFY_CALM) continue;
+      const up = v.localUpgrades.filter((u) => u.for.includes(s.def) && !s.ups?.includes(u.id)).sort((a, b) => a.cost - b.cost)[0];
+      if (!up) continue;
+      if (spend(up.cost, RESERVE + FORTIFY_MIN_MONEY)) {
+        cmds.push({ type: 'upgradeEntity', side: v.side, entityId: s.id as EntityId, upgradeId: up.id });
+        this.lastFortifyAt = v.time;
+        this.stats.fortifies++;
+      }
+      break;
+    }
+  }
+
+  /**
    * The next field depot (phase 14c): on the route DEPOT_FROM..DEPOT_TO tiles past my last supply point and behind the staged group
    * (the wave that holds the front), spaced from other depots, escorted, out of enemy tower / group reach. null = none now.
    */
@@ -1191,7 +1298,7 @@ export class ScriptedAi implements AiController {
     v: AiView, army: AiArmyUnit[], buildingInfo: Map<string, AiView['buildings'][number]>,
     safe: (x: number, y: number, pad: number) => boolean,
   ): { def: string; x: number; y: number } | null {
-    const fields = v.spots.field, g = this.g, hq = v.hq;
+    const fields = v.alts?.[this.routeIdx]?.field ?? v.spots.field, g = this.g, hq = v.hq;
     if (!fields?.length || !g || !hq || v.time - this.lastDepotAt < 20) return null;
     const front = this.waves.filter((w) => w.sp && w.ids.size).sort((a, b) => b.sp!.arc - a.sp!.arc)[0];
     if (!front) return null;
@@ -1283,26 +1390,32 @@ export class ScriptedAi implements AiController {
   ): void {
     const g = this.g, sp = w.sp, foe = v.enemyHq;
     if (!g || !sp || !foe) return;
-    const near = (a: AiArmyUnit) => Math.hypot(a.x - sp.x, a.y - sp.y) <= 9;
+    const near = (a: AiArmyUnit) => Math.hypot(a.x - sp.x, a.y - sp.y) <= 12;
     const goTo = (ids: number[], x: number, y: number) => order(ids, { type: 'move', x: Math.round(x), y: Math.round(y), attack: true });
+    // phase 17d: the group does not stack on one tile: up to 3 holding slots along the route behind the staging point (stable by unit id)
+    const nSlots = Math.min(3, Math.max(1, Math.ceil(mem.length / 5)));
+    const slotOf = (id: number) => { const [x, y] = this.pointAt(sp.arc - SLOT_SPREAD * (id % nSlots)); return [Math.round(x), Math.round(y)] as const; };
+    const bySlot = (ids: number[]) => { const m = new Map<number, number[]>(); for (const id of ids) { const k = id % nSlots; if (!m.has(k)) m.set(k, []); m.get(k)!.push(id); } return m; };
+    const goSlots = (ids: number[]) => { for (const [k, list] of bySlot(ids)) { const [x, y] = slotOf(k); order(list, { type: 'move', x, y, attack: true }); } if (nSlots > 1) this.stats.spreads++; };
+    const digSlots = (ids: number[]) => { for (const [k, list] of bySlot(ids)) { const [x, y] = slotOf(k); order(list, { type: 'entrench', x, y }); } };
     if (!w.dug) {
       const there = mem.filter((a) => near(a) || (a.arr && (a.o === 'm' || a.o === 'a')));
       if (there.length >= 0.6 * mem.length || (v.time - (w.legAt ?? v.time) > 240 && there.length >= 1)) {
         w.dug = true; w.dugAt = v.time;
-        order(mem.filter((a) => unitDef.get(a.def)?.ab?.includes('entrench')).map((a) => a.id), { type: 'entrench', x: Math.round(sp.x), y: Math.round(sp.y) });
+        digSlots(mem.filter((a) => unitDef.get(a.def)?.ab?.includes('entrench')).map((a) => a.id));
         this.stats.stages++;
       } else {
         const stray = mem.filter((a) => ((a.o !== 'm' && a.o !== 'a') || a.arr) && !near(a));
-        if (stray.length) goTo(stray.map((a) => a.id), sp.x, sp.y);
+        if (stray.length) goSlots(stray.map((a) => a.id));
       }
       return;
     }
     // dug in: units back from a resupply trip rejoin; then the next leg
     const canDig = (a: AiArmyUnit) => !!unitDef.get(a.def)?.ab?.includes('entrench');
     const late = mem.filter((a) => near(a) && a.arr && (a.o === 'a' || a.o === 'm') && canDig(a)); // reinforcements that just arrived dig in too
-    if (late.length) order(late.map((a) => a.id), { type: 'entrench', x: Math.round(sp.x), y: Math.round(sp.y) });
+    if (late.length) digSlots(late.map((a) => a.id));
     const back = mem.filter((a) => !near(a) && (a.o === 'h' || a.o === undefined || ((a.o === 'a' || a.o === 'm') && a.arr)));
-    if (back.length) goTo(back.map((a) => a.id), sp.x, sp.y);
+    if (back.length) goSlots(back.map((a) => a.id));
     let final = g.L - this.supply <= FINAL_REACH;
     let arc = final ? g.L : this.stageArc(v, this.supply);
     const waited = v.time - (w.dugAt ?? v.time);
@@ -1319,7 +1432,10 @@ export class ScriptedAi implements AiController {
       if (!ripe) return;
     } else if (arc - sp.arc < 12) {
       if (!ripe) return; // the next depot is not there yet
-      final = true; arc = g.L; // no depot came: only the opponent HQ is worth leaving the dug-in line for, on my own fuel
+      // phase 17d: the opponent HQ is too far for my fuel (a big map): the ripe group takes the next leg past the middle, a depot follows it
+      const far = g.L - this.supply > FINAL_REACH ? this.stageArc(v, this.supply, true) : -1;
+      if (far - sp.arc >= 12) { arc = far; this.beyond = true; }
+      else { final = true; arc = g.L; } // no depot came: only the opponent HQ is worth leaving the dug-in line for, on my own fuel
     }
     const [tx, ty] = final ? [foe.x, foe.y] : this.pointAt(arc);
     const fit = mem.filter((a) => !a.lw && this.fuelOk(a, unitDef.get(a.def), tx, ty));

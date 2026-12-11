@@ -49,7 +49,7 @@ describe('buildAiView', () => {
     const sim = new Simulation(defaultWorld());
     const v = buildAiView(sim, 'enemy');
     const size = JSON.stringify(v).length;
-    expect(size).toBeLessThan(6400); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(size).toBeLessThan(6600); // phase 17d: +buildings xt / sl; phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(size).toBeGreaterThan(1000);
     expect(v.side).toBe('enemy');
     expect(v.money).toBe(sim.world.rules.startMoney.enemy);
@@ -83,7 +83,7 @@ describe('buildAiView', () => {
     for (let i = 0; i < 6; i++) sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'infantry', spawnId: 'p_main' });
     sim.run(40);
     const v = buildAiView(sim, 'enemy');
-    expect(JSON.stringify(v).length).toBeLessThan(6400); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(JSON.stringify(v).length).toBeLessThan(6600); // phase 17d: +buildings xt / sl; phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(v.enemy.units.infantry).toBeGreaterThan(0);
     expect(v.enemy.groups.reduce((a, g) => a + g.n, 0)).toBe(Object.values(v.enemy.units).reduce((a, b) => a + b, 0));
   });
@@ -188,7 +188,7 @@ describe('launch buildings and fuel (AI)', () => {
     expect(v.launch.barracks).toEqual([]);
     expect(v.fuel).toMatchObject({ units: 1, low: 1, dry: 0 });
     expect(v.ammoNeed.fuel).toBeGreaterThan(0.5);
-    expect(JSON.stringify(v).length).toBeLessThan(6400); // phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(JSON.stringify(v).length).toBeLessThan(6600); // phase 17d: +buildings xt / sl; phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     // fuel off: no fuel info, no tanks
     const off = buildAiView(new Simulation(defaultWorld((w) => { w.rules.fuel.enabled = false; })), 'enemy');
     expect(off.fuel).toBeUndefined();
@@ -1110,7 +1110,7 @@ describe('ScriptedAi phase 14c (logistics scaling, HQ defence, staging, plans)',
   };
   type Priv = {
     owned: Set<number>; launched: Set<number>; builders: Set<number>; waves: { ids: Set<number>; sp?: { x: number; y: number; arc: number } }[];
-    stats: { trucks: number; planCancels: number; defends: number; stages: number };
+    stats: { trucks: number; planCancels: number; defends: number; stages: number; addTrucks: number };
   };
   const priv = (ai: ScriptedAi) => ai as unknown as Priv;
   const ordersOf = (cmds: Command[]) => cmds.filter((c): c is Extract<Command, { type: 'orderUnits' }> => c.type === 'orderUnits');
@@ -1132,6 +1132,39 @@ describe('ScriptedAi phase 14c (logistics scaling, HQ defence, staging, plans)',
     expect(v.rts?.plans).toBeGreaterThan(0);
   });
 
+  it('phase 17d: lagging deliveries buy trucks with addTruck (a depot near the front first); a calm forward depot is fortified, the front one gets a lower stock target', () => {
+    const { v, ai } = staged();
+    v.truck!.n = 9;
+    v.mine.army = tanks(6, 30, 30, { lw: true });
+    for (const a of v.mine.army) priv(ai).owned.add(a.id);
+    const fdef = v.buildings.find((b) => b.id === 'field_depot')!;
+    expect(fdef.xt).toBeGreaterThan(0);
+    const fac = v.mine.structures.find((s) => v.buildings.find((b) => b.id === s.def)?.kind === 'factory')!;
+    v.mine.structures.push({ id: 90001, def: 'field_depot', x: Math.round(v.hq!.x + 40), y: Math.round(v.hq!.y), hp: 100 } as never);
+    const cmds = ai.decide(v).commands;
+    const add = cmds.filter((c) => c.type === 'addTruck') as Extract<Command, { type: 'addTruck' }>[];
+    expect(add.length).toBeGreaterThan(0);
+    expect(add[0].entityId).toBe(90001); // the forward depot first
+    expect(fac).toBeTruthy();
+    expect(priv(ai).stats).toMatchObject({ addTrucks: add.length });
+    // fortify (calm) + stock target (front depot)
+    expect(cmds.some((c) => c.type === 'upgradeEntity' && c.entityId === 90001 && c.upgradeId === 'fortify_depot')).toBe(true);
+    expect(cmds.some((c) => c.type === 'setStockTarget' && c.entityId === 90001 && c.fraction === 0.5)).toBe(true);
+  });
+
+  it('phase 17d: a staged group spreads over holding slots along the route instead of one tile', () => {
+    const { v, ai } = staged();
+    const army = tanks(12, 60, 60, { o: 'a', arr: true });
+    v.mine.army = army;
+    for (const a of army) { priv(ai).owned.add(a.id); priv(ai).launched.add(a.id); }
+    const g0 = v.route![1];
+    priv(ai).waves = [{ ids: new Set(army.map((a) => a.id)), n0: 12, lane: null, wps: [], wp: 0, at: 200, sp: { x: g0[0], y: g0[1], arc: 40 } } as never];
+    const cmds = ai.decide(v).commands;
+    const digs = ordersOf(cmds).filter((c) => c.order.type === 'entrench');
+    expect(digs.length).toBeGreaterThan(1);
+    expect(new Set(digs.map((c) => JSON.stringify([(c.order as { x: number }).x, (c.order as { y: number }).y]))).size).toBeGreaterThan(1);
+  });
+
   it('buys supply trucks from a factory: at least 8, then one per 2.5 armoured units, none past the target', () => {
     const { v, ai } = staged();
     v.truck!.n = 3;
@@ -1143,11 +1176,11 @@ describe('ScriptedAi phase 14c (logistics scaling, HQ defence, staging, plans)',
       expect(c.type === 'spawnUnit' && c.fromId).toBeTruthy();
       expect(v.mine.structures.find((s) => s.id === (c as { fromId: number }).fromId)!.def).toMatch(/factory|refinery|munitions/);
     }
-    expect(priv(ai).stats.trucks).toBe(buy.length);
+    expect(priv(ai).stats.trucks).toBe(buy.length + cmds.filter((c) => c.type === 'addTruck').length); // phase 17d: addTruck at homes with room
     // 30 tanks want 12 trucks: with 12 there is nothing to buy; with few armoured units the minimum of 8 holds
     const v2 = structuredClone(v);
     v2.truck!.n = 12;
-    expect(new ScriptedAi({ tauntChance: 0 }).decide(v2).commands.some((c) => c.type === 'spawnUnit' && c.unitId === 'supply_truck')).toBe(false);
+    expect(new ScriptedAi({ tauntChance: 0 }).decide(v2).commands.some((c) => (c.type === 'spawnUnit' && c.unitId === 'supply_truck') || c.type === 'addTruck')).toBe(false);
     const v3 = structuredClone(v);
     v3.mine.army = tanks(2, 30, 30);
     v3.truck!.n = 8;

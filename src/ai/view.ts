@@ -9,7 +9,7 @@ import { findPath, nearestRoadTile } from '../core/pathfinding';
 import { computeVisibility } from '../core/visibility';
 import { distTo, entityDist } from '../core/combat';
 import { CREW_RADIUS, planWaits } from '../core/construction';
-import { attackLanes, routePath } from './lanes';
+import { attackLanes, lanePaths, routePath } from './lanes';
 import {
   effectiveStealth, entityAbilities, entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isUnlocked, makeStatContext, weaponAmmoTypes, weaponStat, weaponTargets,
 } from '../core/stats';
@@ -289,6 +289,9 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     }
     if (attacked.has(e.id)) s.attacked = true;
     if (e.upgrades.length) s.ups = [...e.upgrades];
+    if (e.extraTrucks) s.xt = e.extraTrucks;
+    if (e.upgrading) s.upg = true;
+    if (e.stockTarget !== undefined) s.tgt = e.stockTarget;
     structures.push(s);
   }
   // when trimming keep buildings (HQ, factories, launch buildings: the AI acts on them), then attacked / damaged towers
@@ -385,6 +388,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (b.needsResource) info.res = true;
     if (b.camouflage) info.camo = true;
     if (crewsOn) info.crew = b.crew;
+    if (b.maxExtraTrucks > 0 && b.truckUnit) info.xt = b.maxExtraTrucks;
+    if (b.productionSlots > 1) info.sl = b.productionSlots;
     return info;
   });
   // completed own buildings by def (launch points for units with requiresBuilding)
@@ -580,41 +585,56 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   let route: [number, number][] | undefined;
   let field: { def: string; at: [number, number, number][] }[] | undefined;
   let nest: { def: string; at: [number, number, number][] }[] | undefined;
+  let alts: { route: [number, number][]; field?: { def: string; at: [number, number, number][] }[] }[] | undefined;
   if (hq && enemyHq && !world.map.buildZones.some((z) => z.side === side)) {
-    const path = routePath(sim, side, hq, enemyHq);
-    const pts: [number, number][] = [];
-    let acc = 0;
-    const gap = Math.max(8, path.length / 8);
-    for (let i = 1; i < path.length; i++) {
-      acc += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
-      if (acc < gap) continue;
-      acc = 0;
-      const p = path[i];
-      if (Math.hypot(p.x - hq.x, p.y - hq.y) < 6 || Math.hypot(p.x - enemyHq.x, p.y - enemyHq.y) < 6) continue;
-      pts.push([r0(p.x), r0(p.y)]);
-    }
+    // phase 17d: route points sampled every 8..14 tiles (long routes: 14), up to 40; the field depot / nest places of each
+    const sample = (path: { x: number; y: number }[]): [number, number][] => {
+      const pts: [number, number][] = [];
+      let acc = 0;
+      const gap = Math.min(14, Math.max(8, path.length / 8));
+      for (let i = 1; i < path.length; i++) {
+        acc += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+        if (acc < gap) continue;
+        acc = 0;
+        const p = path[i];
+        if (Math.hypot(p.x - hq.x, p.y - hq.y) < 6 || Math.hypot(p.x - enemyHq.x, p.y - enemyHq.y) < 6) continue;
+        pts.push([r0(p.x), r0(p.y)]);
+      }
+      return pts.slice(0, 40);
+    };
+    const depots = buildings.filter((b) => b.kind === 'depot' && !b.res).sort((a, b) => a.cost - b.cost);
+    const defsF = [depots.find((b) => !b.camo), depots.find((b) => b.camo)].filter((b): b is AiBuildingInfo => !!b);
+    const near = (rt: [number, number][], w: number, h: number, defId: string | undefined, k: number): [number, number, number] | undefined => {
+      const [px, py] = rt[k];
+      let best: { x: number; y: number; d: number; df: number } | undefined;
+      for (let y = py - 5; y <= py + 5; y++) for (let x = px - 5; x <= px + 5; x++) {
+        if (!canPlace(grid, defs, world, side, x, y, w, h, defId)) continue;
+        const d = Math.hypot(x + w / 2 - px, y + h / 2 - py), df = distFoe(x + w / 2, y + h / 2);
+        if (d < 1.5 || (best && (d > best.d + 1e-9 || (Math.abs(d - best.d) <= 1e-9 && (df > best.df + 1e-9 || (Math.abs(df - best.df) <= 1e-9 && (y > best.y || (y === best.y && x > best.x)))))))) continue;
+        best = { x, y, d, df };
+      }
+      return best && [best.x, best.y, k];
+    };
+    const placesOf = (rt: [number, number][], w: number, h: number, id: string) => rt.map((_, k) => near(rt, w, h, id, k)).filter((q): q is [number, number, number] => !!q);
+    const fieldOf = (rt: [number, number][]) => defsF.map((b) => ({ def: b.id, at: placesOf(rt, b.w, b.h, b.id) })).filter((q) => q.at.length);
+    const pts = sample(routePath(sim, side, hq, enemyHq));
     if (pts.length) {
-      route = pts.slice(0, 10);
-      const near = (w: number, h: number, defId: string | undefined, k: number): [number, number, number] | undefined => {
-        const [px, py] = route![k];
-        let best: { x: number; y: number; d: number; df: number } | undefined;
-        for (let y = py - 5; y <= py + 5; y++) for (let x = px - 5; x <= px + 5; x++) {
-          if (!canPlace(grid, defs, world, side, x, y, w, h, defId)) continue;
-          const d = Math.hypot(x + w / 2 - px, y + h / 2 - py), df = distFoe(x + w / 2, y + h / 2);
-          if (d < 1.5 || (best && (d > best.d + 1e-9 || (Math.abs(d - best.d) <= 1e-9 && (df > best.df + 1e-9 || (Math.abs(df - best.df) <= 1e-9 && (y > best.y || (y === best.y && x > best.x)))))))) continue;
-          best = { x, y, d, df };
-        }
-        return best && [best.x, best.y, k];
-      };
-      const places = (w: number, h: number, id: string) => route!.map((_, k) => near(w, h, id, k)).filter((q): q is [number, number, number] => !!q);
-      const depots = buildings.filter((b) => b.kind === 'depot' && !b.res).sort((a, b) => a.cost - b.cost);
-      const defsF = [depots.find((b) => !b.camo), depots.find((b) => b.camo)].filter((b): b is AiBuildingInfo => !!b);
-      const f = defsF.map((b) => ({ def: b.id, at: places(b.w, b.h, b.id) })).filter((q) => q.at.length);
+      route = pts;
+      const f = fieldOf(pts);
       if (f.length) field = f;
       const nestDef = [...towers].filter((t) => t.camo).sort((a, b) => a.cost - b.cost)[0];
       if (nestDef) {
-        const at = places(1, 1, nestDef.id);
+        const at = placesOf(pts, 1, 1, nestDef.id);
         if (at.length) nest = [{ def: nestDef.id, at }];
+      }
+      // phase 17d: the other lanes as alternative routes (index = lane index); field depot places only
+      const lp = lanePaths(sim, side, hq, enemyHq);
+      if (lp.length > 1) {
+        alts = lp.map((p, i) => {
+          if (i === 0) return { route: pts, ...(field ? { field } : {}) };
+          const rt = sample(p), fl = rt.length ? fieldOf(rt) : [];
+          return { route: rt, ...(fl.length ? { field: fl } : {}) };
+        });
       }
     }
   }
@@ -636,6 +656,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     },
     spots: { tower: towerSpots, base: baseSpots, building, resource, ...(field ? { field } : {}), ...(nest ? { nest } : {}) },
     ...(route ? { route } : {}),
+    ...(alts ? { alts } : {}),
     ...(crewsOn || prodOn ? { rts: { ...(crewsOn ? { crews: true as const } : {}), ...(prodOn ? { prod: world.rules.production.maxQueue } : {}), ...(world.rules.construction.plans.enabled ? { plans: world.rules.construction.plans.maxPlans } : {}) } } : {}),
     ...(truck ? { truck } : {}),
     towers, buildings, units, research,
