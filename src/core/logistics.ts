@@ -59,9 +59,9 @@ import { findPath, nearestRoadTile } from './pathfinding';
 import { distTo } from './combat';
 import { moveAlongPath } from './movement';
 import { spawnUnit } from './economy';
-import { entityStat, entityWeapons, fuelRuleOn, hasInfiniteAmmo, weaponAmmoTypes } from './stats';
+import { entityStat, entityWeapons, fuelRuleOn, hasInfiniteAmmo, rtsRules, weaponAmmoTypes } from './stats';
 import { isEngineer, materialsNeed, materialsType } from './construction';
-import { type DangerView, dangerView, pruneDanger, routeDangerous } from './danger';
+import { type DangerView, dangerView, pruneDanger, routeDangerous, routeThreatened } from './danger';
 import { type PathMode, minTerrainCost, nearestPassableTile, pathMode, routeCost, terrainCost } from './terrain';
 
 /** Need tier of construction materials (needs()): phase 16 construction trucks take only these. */
@@ -305,6 +305,8 @@ interface Need {
   lists: string[][]; room: number; into: 'materials' | 'ammo' | 'fuel' | 'stock'; tier: number;
   /** 14a.2 depot stock request ('stock', tier −1): per type (one single-type list each) how much it still takes */
   caps?: Record<string, number>;
+  /** 19a: a reserve top-up above the resupply threshold (topsUp) — not worth a long haul (MINOR_TRIP) */
+  minor?: boolean;
 }
 
 /** Unit leaving the map (retreat with no base): not served any more. */
@@ -418,7 +420,9 @@ function needs(ctx: SimContext, e: Entity, dispatch: boolean): Need[] {
     const room = freeSpace(ctx, e);
     const lists = needLists(ctx, e);
     if (room > 0 && lists.length) {
-      out.push({ lists, room, into: 'ammo', tier });
+      const n: Need = { lists, room, into: 'ammo', tier };
+      if (dispatch && tier < URGENT_TIER && total(e.ammo) > ctx.world.rules.resupplyThreshold * capacityOf(ctx, e) + EPS) n.minor = true;
+      out.push(n);
       ammoFrac = total(e.ammo) / capacityOf(ctx, e);
     }
   }
@@ -430,6 +434,7 @@ function needs(ctx: SimContext, e: Entity, dispatch: boolean): Need[] {
     const want = dispatch ? topsUp(e) || e.fuel! <= ctx.world.rules.resupplyThreshold * fcap + EPS : true;
     if (room > 0 && want) {
       const n: Need = { lists: [[ft]], room, into: 'fuel', tier };
+      if (dispatch && tier < URGENT_TIER && e.fuel! > ctx.world.rules.resupplyThreshold * fcap + EPS) n.minor = true;
       if (e.fuel! / fcap < ammoFrac && out.length && out[out.length - 1].into === 'ammo') out.splice(out.length - 1, 0, n);
       else out.push(n);
     }
@@ -502,6 +507,38 @@ export function depotShares(ctx: SimContext, d: Entity): Record<string, number> 
   return out;
 }
 
+/** 19a: storage of depot d split evenly between the side's used types (no construction materials). */
+function evenShares(ctx: SimContext, d: Entity): Record<string, number> {
+  const mat = materialsType(ctx);
+  const types = [...usedTypes(ctx, d.side)].filter((t) => t !== mat).sort();
+  const cap = capacityOf(ctx, d);
+  const out: Record<string, number> = {};
+  for (const t of types) out[t] = cap / types.length;
+  return out;
+}
+
+/**
+ * 19a: shares depot d asks / keeps stock for: by nearby demand (depotShares); RTS worlds, no demand near and the player
+ * set a stock target (setStockTarget) — evenly between the side's used types, so a depot built ahead of the army is
+ * stocked before it arrives.
+ */
+function requestShares(ctx: SimContext, d: Entity): Record<string, number> {
+  const sh = depotShares(ctx, d);
+  if (d.stockTarget === undefined || Object.keys(sh).length || !rtsRules(ctx.world.rules)) return sh;
+  return evenShares(ctx, d);
+}
+
+/**
+ * 19a: per-type limits of what deliveries / pushes / leftovers may put into depot d (× stockTarget): its demand shares;
+ * RTS worlds with no demand near — an even split (playtests D/E: depots filled up with 250 AP shells or 100 materials,
+ * no room left for fuel). Empty = no limit (classic).
+ */
+function limitShares(ctx: SimContext, d: Entity): Record<string, number> {
+  const sh = depotShares(ctx, d);
+  if (Object.keys(sh).length || !rtsRules(ctx.world.rules)) return sh;
+  return evenShares(ctx, d);
+}
+
 /**
  * 14a.2: stock request of depot d. Each used type's share is storage / number of used types; the depot
  * asks (dispatch) when some type is below DEPOT_REQUEST_FILL of its share and takes every used type up to
@@ -509,14 +546,14 @@ export function depotShares(ctx: SimContext, d: Entity): Record<string, number> 
  */
 function depotNeed(ctx: SimContext, d: Entity, dispatch: boolean): Need | null {
   if (!liveDepot(ctx, d)) return null;
-  const types = depotUsedTypes(ctx, d);
+  // 18a: each type's share follows the nearby demand (depotShares) instead of storage / number of types; 19a: requestShares
+  const shares = requestShares(ctx, d);
+  const types = Object.keys(shares);
   const cap = capacityOf(ctx, d);
   if (!types.length || cap <= 0) return null;
   // Phase 17: stockTarget (setStockTarget) scales the per-type share it fills up to (0 = asks for nothing).
   const target = d.stockTarget ?? 1;
   if (target <= 0) return null;
-  // 18a: each type's share follows the nearby demand (depotShares) instead of storage / number of types.
-  const shares = depotShares(ctx, d);
   const share = (t: string) => shares[t] * target;
   const stock = (t: string) => d.ammo[t] ?? 0;
   if (dispatch && !types.some((t) => stock(t) < DEPOT_REQUEST_FILL * share(t) - EPS)) return null;
@@ -544,7 +581,7 @@ function depotNeed(ctx: SimContext, d: Entity, dispatch: boolean): Need | null {
 function spareFor(ctx: SimContext, s: Entity, t: string): number {
   const have = Math.floor((s.ammo[t] ?? 0) + EPS);
   if (buildingKind(ctx, s) !== 'depot') return have;
-  const shares = depotShares(ctx, s);
+  const shares = requestShares(ctx, s); // 19a: a pre-stocked depot keeps its stock too
   if (shares[t] === undefined) return have;
   return Math.max(0, Math.floor(have - shares[t] + EPS)); // 18a: its demand-weighted share
 }
@@ -713,10 +750,28 @@ export function updateLogistics(ctx: SimContext): void {
     if (isSupply(ctx, e) && e.deliverToId != null && !servesMaterials(ctx, e)) claimed.add(e.deliverToId);
   }
   const reserve = constructionReserve(ctx);
-  for (const t of Object.values(ctx.state.entities)) {
-    if (isSupply(ctx, t) && t.hp > 0) updateTruck(ctx, t, claimed, dv, reserve);
-  }
+  // 19a (RTS; playtest D: an empty truck claimed a howitzer and drove 80 tiles to load 1 shell while a truck with 74 shells
+  // idled next to it): idle trucks with cargo on board pick their jobs first, then everyone in id order.
+  const rts = rtsRules(ctx.world.rules);
+  const loaded = (t: Entity) => rts && t.state === 'idle' && total(t.ammo) > 0;
+  const trucks = Object.values(ctx.state.entities).filter((t) => isSupply(ctx, t) && t.hp > 0);
+  const first = trucks.filter(loaded);
+  for (const t of first) updateTruck(ctx, t, claimed, dv, reserve);
+  const done = new Set(first);
+  for (const t of trucks) if (!done.has(t) && t.hp > 0 && ctx.state.entities[t.id] === t) updateTruck(ctx, t, claimed, dv, reserve);
 }
+
+/**
+ * 19a (RTS): a land / road truck doesn't chase a flying aircraft — it serves one only while it is on the ground (rearming
+ * at an airfield, or parked: idle).
+ */
+function chaseable(ctx: SimContext, truck: Entity, c: Entity): boolean {
+  if (c.kind !== 'unit' || c.layer !== 'air' || truck.layer === 'air' || !rtsRules(ctx.world.rules)) return true;
+  return c.state === 'rearming' || c.state === 'idle';
+}
+
+/** 19a: a minor need (reserve top-up) is served only from a source within this trip (truck → source → consumer, tiles). */
+export const MINOR_TRIP = 50;
 
 /** Phase 16: per tick, is truck t reserved for construction materials right now (lazy, per side). */
 type Reserve = (t: Entity) => boolean;
@@ -787,6 +842,7 @@ function usedTypes(ctx: SimContext, side: Side): Set<string> {
  * each list's share goes to the first type of the list this factory makes.
  */
 function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[], used: Set<string>): number[] {
+  if (rtsRules(ctx.world.rules)) return autoTargets19(ctx, f, types, demand, used);
   const n = types.filter((t) => used.has(t)).length;
   const base = n ? capacityOf(ctx, f) / n : 0;
   const target = types.map((t) => (used.has(t) ? base : 0));
@@ -798,6 +854,76 @@ function autoTargets(ctx: SimContext, f: Entity, types: string[], demand: Need[]
     }
   }
   return target;
+}
+
+/** 19a: auto production never aims at more than this fraction of a factory's storage in construction materials. */
+export const AUTO_MATERIALS_MAX = 0.5;
+/** 19a: part of the storage split evenly between the used types; the rest follows the open requests. */
+const AUTO_BASE_PART = 0.5;
+
+/**
+ * 19a (RTS worlds; playtests C/E: a refinery ended 400/400 materials, 0 fuel — construction requests stacked on top of the
+ * base share, so materials always had the largest deficit): targets sum to the storage. AUTO_BASE_PART of it is split
+ * evenly between the used types, the rest by the open requests (a need's room split between its lists, each list's part
+ * to the first type this factory makes); construction materials are capped at AUTO_MATERIALS_MAX of the storage (the
+ * excess goes to the other types by their requests, or evenly). No request at all → everything evenly.
+ */
+function autoTargets19(ctx: SimContext, f: Entity, types: string[], demand: Need[], used: Set<string>): number[] {
+  const cap = capacityOf(ctx, f);
+  const n = types.filter((t) => used.has(t)).length;
+  const req = types.map(() => 0);
+  for (const nd of demand) {
+    const share = nd.room / nd.lists.length;
+    for (const list of nd.lists) {
+      const t = list.find((x) => types.includes(x));
+      if (t !== undefined) req[types.indexOf(t)] += share;
+    }
+  }
+  let sum = 0;
+  for (const r of req) sum += r;
+  const basePart = sum > EPS ? AUTO_BASE_PART : 1;
+  const target = types.map((t, i) => (used.has(t) && n ? (basePart * cap) / n : 0) + (sum > EPS ? ((1 - basePart) * cap * req[i]) / sum : 0));
+  const mi = types.indexOf(materialsType(ctx) ?? '');
+  const max = AUTO_MATERIALS_MAX * cap;
+  if (mi >= 0 && target[mi] > max + EPS && types.length > 1) {
+    const extra = target[mi] - max;
+    target[mi] = max;
+    // the excess goes to the other wanted types (by their own target)
+    let rest = 0;
+    types.forEach((_, i) => { if (i !== mi) rest += target[i]; });
+    if (rest > EPS) types.forEach((_, i) => { if (i !== mi) target[i] += (extra * target[i]) / rest; });
+  }
+  return target;
+}
+
+/**
+ * 19a (RTS worlds): a full factory that can't make the type it wants (largest deficit ≥ 1, or its pinned type) scraps one
+ * unit of construction materials or of a type it doesn't make (leftovers), whichever is most above its target (≥ 1 over;
+ * types it doesn't make have target 0), refunding its cost — a
+ * refinery full of materials nobody fetches goes back to fuel (also after setProduction). Returns true if room was made.
+ */
+function recycle(ctx: SimContext, f: Entity, types: string[], target: number[] | null, want: number): boolean {
+  if (!rtsRules(ctx.world.rules) || want < 0) return false;
+  const tgt = (t: string): number => {
+    const i = types.indexOf(t);
+    if (i < 0) return 0;
+    return target ? target[i] : capacityOf(ctx, f);
+  };
+  const wt = types[want];
+  if (tgt(wt) - (f.ammo[wt] ?? 0) < 1 - EPS) return false;
+  const mat = materialsType(ctx);
+  let best: string | null = null, bx = 1 - EPS;
+  for (const t of Object.keys(f.ammo).sort()) {
+    // only construction materials (no depot stocks them, they pile up) or types this factory doesn't make (leftovers)
+    if (t === wt || (t !== mat && types.includes(t))) continue;
+    const x = (f.ammo[t] ?? 0) - tgt(t);
+    if (x > bx) { best = t; bx = x; }
+  }
+  if (!best) return false;
+  take(f.ammo, best, 1);
+  const side = ctx.state.sides[f.side];
+  side.money += ctx.defs.ammoTypes.get(best)?.cost ?? 0;
+  return true;
 }
 
 /**
@@ -823,7 +949,7 @@ function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[], u
   let n = 0;
   let blocked = false;
   while (progress + EPS >= 1) {
-    if (space <= 0) { blocked = true; break; }
+    if (space <= 0 && !rtsRules(ctx.world.rules)) { blocked = true; break; }
     let k = 0;
     if (types.length > 1) {
       target ??= autoTargets(ctx, f, types, demandOf(f.side), usedOf(f.side));
@@ -835,6 +961,11 @@ function produce(ctx: SimContext, f: Entity, demandOf: (side: Side) => Need[], u
         if (d > best + EPS) { best = d; k = i; }
       });
       if (k < 0) { blocked = true; break; }
+    }
+    if (space <= 0) {
+      // 19a: full — scrap a surplus unit of another type to make room for the wanted one, else blocked
+      if (!recycle(ctx, f, types, target, k)) { blocked = true; break; }
+      space++;
     }
     const w = work(types[k]);
     if (progress + EPS < w) break; // a slow round (productionWork > 1): keep accumulating
@@ -911,6 +1042,15 @@ function pathDangerous(truck: Entity, dv: DangerViews): boolean {
 }
 
 /**
+ * Route (from the truck) unsafe for a trip to consumer c: normally any danger (routeDangerous); a starving consumer
+ * (13d) ignores danger — 19a (RTS worlds) except visible threats on the way that don't cover the route's end.
+ */
+function unsafe(ctx: SimContext, dv: DangerViews, truck: Entity, path: Vec2[], startIdx: number, forced: boolean): boolean {
+  if (!forced) return routeDangerous(dv(truck.side), truck.layer, truck, path, startIdx);
+  return rtsRules(ctx.world.rules) && routeThreatened(dv(truck.side), truck.layer, truck, path, startIdx);
+}
+
+/**
  * 12c.2: an orphan truck (its factory sold / destroyed) adopts the nearest own completed factory (straight line,
  * ties: lower id) as its new home; with none it keeps the old orphan behaviour. Not added to the factory's
  * `trucks` (the factory keeps its own fleet size and rebuilds as before).
@@ -935,7 +1075,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       const src = alive(ctx, truck.goalId);
       if (!target || !src || !isConsumer(ctx, target)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
       if (!atHome(ctx, truck, src)) {
-        if (pathDangerous(truck, dv) && !starving(ctx, target)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
+        if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, starving(ctx, target))) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
         if (preempt(ctx, truck, target, claimed, dv)) return; // 18a: an urgent unit goes first
         const done = truck.path ? moveAlongPath(ctx, truck, speed) : true;
         if (!atHome(ctx, truck, src)) {
@@ -947,7 +1087,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       const need = needs(ctx, target, true).find((n) => availFor(ctx, src, n) > 0);
       if (need) transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, room));
       const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
-      if (!route || (!starving(ctx, target) && routeDangerous(dv(truck.side), truck.layer, truck, route))) {
+      if (!route || unsafe(ctx, dv, truck, route, 0, starving(ctx, target))) {
         if (route) blockSupply(ctx, target);
         release(ctx, truck, claimed); startReturn(ctx, truck); return;
       }
@@ -961,7 +1101,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       const target = alive(ctx, truck.deliverToId);
       const depotRun = target !== null && isStore(ctx, target);
       const stillWanted = target !== null && (depotRun ? storeRoom(ctx, target) > 0 || accepts(ctx, target, truck.ammo)
-        : accepts(ctx, target, truck.ammo));
+        : accepts(ctx, target, truck.ammo)) && chaseable(ctx, truck, target);
       if (!target || !stillWanted) {
         release(ctx, truck, claimed);
         truck.deliverToId = null;
@@ -983,7 +1123,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         }
         setPath(ctx, truck, route);
       }
-      if (pathDangerous(truck, dv) && (depotRun || !starving(ctx, target))) {
+      if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, !depotRun && starving(ctx, target))) {
         // Danger ahead (a truck was hit there, or a threat came into view): turn back.
         if (!depotRun) blockSupply(ctx, target);
         release(ctx, truck, claimed);
@@ -1019,7 +1159,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         const ok = storeTypes(ctx, target);
         // 18a: a depot with demand near it takes only the types it uses, each up to its share (a push loaded before the
         // demand appeared must not fill it with junk); the rest stays on the truck.
-        const shares = liveDepot(ctx, target) ? depotShares(ctx, target) : {};
+        const shares = liveDepot(ctx, target) ? limitShares(ctx, target) : {}; // 19a: even split with no demand (RTS)
         const used = Object.keys(shares).length > 0;
         const target1 = target.stockTarget ?? 1;
         for (const [t, k] of Object.entries(truck.ammo)) {
@@ -1075,8 +1215,11 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       const room = Math.max(0, storeLimit(ctx, home) - total(home.ammo)); // phase 17: a depot home's stock target
       let left = Math.floor(room);
       const back: Record<string, number> = {};
+      // 19a (RTS): a depot park spot takes leftovers only up to its shares (limitShares × stockTarget); the rest stays on board
+      const shares = rtsRules(ctx.world.rules) && liveDepot(ctx, home) ? limitShares(ctx, home) : null;
       for (const [t, k] of Object.entries(truck.ammo)) {
-        const n = Math.min(left, Math.floor(k));
+        const lim = shares ? Math.max(0, Math.floor((shares[t] ?? 0) * (home.stockTarget ?? 1) - (home.ammo[t] ?? 0) + EPS)) : Infinity;
+        const n = Math.min(left, Math.floor(k), lim);
         if (n > 0) { back[t] = n; left -= n; }
       }
       transfer(truck.ammo, home.ammo, back);
@@ -1306,7 +1449,7 @@ function dispatchConsumer(
   const capMat = allowLoad && mode !== 'construct' && materialsCapped(ctx, truck.side);
   const cands: { e: Entity; d: number; ns: Need[]; tier: number }[] = [];
   for (const e of Object.values(ctx.state.entities)) {
-    if (e.side !== truck.side) continue;
+    if (e.side !== truck.side || !chaseable(ctx, truck, e)) continue;
     let ns = openNeeds(ctx, e, truck, claimed);
     if (mode === 'construct') ns = ns.filter((n) => n.into === 'materials' && n.tier === CONSTRUCT_TIER); // phase 16
     else if (mode === 'urgent') ns = ns.filter((n) => n.tier >= URGENT_TIER);
@@ -1360,6 +1503,7 @@ function tryNeed(
       const a = Math.min(cargoRoom, availFor(ctx, s, need) - pendingFor(pending, s, need));
       if (a <= 0 || (allowLoad && onBoard + a < minLoad - EPS)) continue;
       const trip = (atHome(ctx, truck, s) ? 0 : Math.hypot(s.x - truck.x, s.y - truck.y)) + Math.hypot(c.x - s.x, c.y - s.y);
+      if (need.minor && onBoard <= 0 && trip > MINOR_TRIP && rtsRules(ctx.world.rules)) continue; // 19a
       const score = trip + SHORTFALL_TILES * (1 - Math.min(a, want) / want);
       if (score < best - EPS) { best = score; src = s; srcAvail = a; }
     }
@@ -1368,9 +1512,8 @@ function tryNeed(
   if (allowLoad && onBoard + srcAvail < minLoad - EPS) return 'skip';
   const route = routeTo(ctx, truck, c);
   if (!route || !inServiceRange(ctx, truck, c)) return 'unreachable';
-  const view = dv(truck.side);
   const forced = !stock && starving(ctx, c);
-  if (!forced && routeDangerous(view, truck.layer, truck, route)) { if (!stock) blockSupply(ctx, c); return 'unreachable'; }
+  if (unsafe(ctx, dv, truck, route, 0, forced)) { if (!stock) blockSupply(ctx, c); return 'unreachable'; }
 
   truck.deliverToId = c.id;
   delete c.supplyBlocked;
@@ -1380,7 +1523,7 @@ function tryNeed(
     transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, cargoRoom));
   } else if (src && onBoard <= 0) {
     const toSrc = routeHome(ctx, truck, src);
-    if (toSrc && (forced || !routeDangerous(view, truck.layer, truck, toSrc))) {
+    if (toSrc && !unsafe(ctx, dv, truck, toSrc, 0, forced)) {
       truck.state = 'loading';
       truck.goalId = src.id;
       truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
@@ -1425,7 +1568,7 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
     // 18a: a depot with demand near it only the types it uses, each up to its share (no filling it with junk that
     // leaves no room for fuel — playtest B1: a 2×2 depot full of artillery shells beside dry tanks).
     const ok = storeTypes(ctx, depot);
-    const shares = liveDepot(ctx, depot) ? depotShares(ctx, depot) : {};
+    const shares = liveDepot(ctx, depot) ? limitShares(ctx, depot) : {}; // 19a: even split with no demand (RTS)
     const used = Object.keys(shares).length > 0;
     const target = depot.stockTarget ?? 1;
     const types = Object.keys(home.ammo).filter((t) => (!ok || ok.has(t)) && (!used || shares[t] !== undefined))

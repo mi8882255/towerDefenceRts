@@ -15,7 +15,7 @@
 import type { Layer, Side } from './schema';
 import type { DangerMark, Entity, SimContext, Vec2 } from './types';
 import { distTo, entityDist } from './combat';
-import { effectiveStealth, entityStat, entityWeapons, weaponStat, weaponTargets } from './stats';
+import { effectiveStealth, entityStat, entityWeapons, rtsRules, weaponStat, weaponTargets } from './stats';
 
 /** Marks closer than this to an existing one just refresh it (tiles). */
 const MERGE_DIST = 1;
@@ -81,7 +81,12 @@ export interface DangerView {
 function isThreat(ctx: SimContext, e: Entity): boolean {
   if (e.hp <= 0 || e.buildRemaining > 0 || e.weapons.length === 0) return false;
   if (e.kind === 'tower') return true;
-  return e.kind === 'unit' && e.state === 'entrenched';
+  if (e.kind !== 'unit') return false;
+  if (e.state === 'entrenched') return true;
+  // 19a (RTS worlds; playtest C: ~20 trucks drove one by one into a stranded enemy APC stack): a stationary armed enemy
+  // unit (not driving / retreating on its way; a stranded retreat stands) is a threat too.
+  return rtsRules(ctx.world.rules) && armed(ctx, e) &&
+    (e.state === 'retreating' ? e.strandedFuel !== undefined : e.state !== 'moving');
 }
 
 function visibleTo(ctx: SimContext, observers: Entity[], t: Entity): boolean {
@@ -169,6 +174,29 @@ export function routeDangerous(view: DangerView, layer: Layer, from: Vec2, path:
     const n = Math.max(1, Math.ceil(d / SAMPLE_STEP));
     for (let k = 1; k <= n; k++) {
       if (isDangerous(view, layer, px + ((q.x - px) * k) / n, py + ((q.y - py) * k) / n, short)) return true;
+    }
+    px = q.x; py = q.y;
+  }
+  return false;
+}
+
+/**
+ * 19a: a route forced through danger (logistics: the consumer starved for SUPPLY_BLOCK_MAX s) still refuses visible threats
+ * on the way — only marks and the threats that cover the route's end (the consumer is in battle there) are ignored.
+ */
+export function routeThreatened(view: DangerView, layer: Layer, from: Vec2, path: Vec2[], startIdx = 0): boolean {
+  if (!view.threats.length || startIdx >= path.length) return false;
+  const end = path[path.length - 1];
+  const ts = view.threats.filter((t) => t.layers.includes(layer) && Math.hypot(t.x - end.x, t.y - end.y) > t.r);
+  if (!ts.length) return false;
+  let px = from.x, py = from.y;
+  for (let i = startIdx; i < path.length; i++) {
+    const q = path[i];
+    const d = Math.hypot(q.x - px, q.y - py);
+    const n = Math.max(1, Math.ceil(d / SAMPLE_STEP));
+    for (let k = 1; k <= n; k++) {
+      const x = px + ((q.x - px) * k) / n, y = py + ((q.y - py) * k) / n;
+      for (const t of ts) if (Math.hypot(t.x - x, t.y - y) <= t.r) return true;
     }
     px = q.x; py = q.y;
   }

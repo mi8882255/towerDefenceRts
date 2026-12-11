@@ -45,6 +45,9 @@
  *     construct  (phase 13a, rules.construction.crews) builders ('build' ability) join an own site under construction
  *                (Entity.buildingAt, driven by construction.updateBuilder); any other order / guard / resume drops it.
  *   Retreat (sustain.ts) drops entrench / ambush, keeps move / hold (resumed after rearming) and guardOf.
+ *   19a: move / attack / construct (RTS: entrench / ambush too) call any retreat off, fuel included; refused ('out of fuel')
+ *   only for retreating units with an empty tank. RTS: group move / entrench / ambush spread over formation spots; a
+ *   pool builder's move is marked `crew` (recruitable once arrived); aircraft holding near an own airfield park on it.
  *   All state lives on the entity (order, speedLimit, revealed, guardOf).
  *
  * Guards (updateGuard, from movement.updateUnits): stand within GUARD_POST tiles of the structure's
@@ -57,12 +60,12 @@
 import type { Side, UnitDef } from './schema';
 import type { AmbushTrigger, Command, Entity, EntityId, GameState, SimContext, UnitOrder, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
-import { camoTerrainMul, entityAbilities, effectiveStealth, entityStat, hasAbility, isTerrainWork, unitCamoCandidate, weaponStat, weaponTargets } from './stats';
+import { camoTerrainMul, entityAbilities, effectiveStealth, entityStat, hasAbility, isTerrainWork, rtsRules, unitCamoCandidate, weaponStat, weaponTargets } from './stats';
 import { bombardReach, canEngage, canShoot, distTo, engageableTarget, entityDist, hasIndirect, pointSight, resetSpotting } from './combat';
 import { computePath, moveAlongPath, unitPathMode } from './movement';
 import { nearestPassableTile, terrainCost } from './terrain';
-import { beginResupply } from './sustain';
-import { joinCrew } from './construction';
+import { airParking, beginResupply, refillParked } from './sustain';
+import { isBuilder, joinCrew } from './construction';
 import { entityInVision } from './visibility';
 
 const EPS = 1e-9;
@@ -102,7 +105,8 @@ function orderable(ctx: SimContext, cmd: OrderCommand): Entity[] {
 
 function canDigIn(ctx: SimContext, e: Entity): boolean {
   if (e.layer === 'air' || ctx.defs.units.get(e.defId)?.movement === 'air') return false;
-  if (e.state === 'retreating' || e.state === 'rearming') return false;
+  // 19a (RTS worlds): an entrench / ambush order calls a retreat off like move does (movable); classic: skipped
+  if ((e.state === 'retreating' || e.state === 'rearming') && !rtsRules(ctx.world.rules)) return false;
   return entityAbilities(ctx, e).includes('entrench');
 }
 
@@ -120,17 +124,55 @@ function snapTarget(ctx: SimContext, e: Entity, x: number, y: number): Vec2 {
   return nearestPassableTile(ctx.grid, ctx.defs, mode, { x, y }) ?? { x, y };
 }
 
+/** 19a: spacing of formation spots of a group order (tiles). */
+export const FORMATION_SPACING = 1;
+
+/**
+ * 19a (RTS; playtest C: a group move stacked 11 APCs on one point, one splash killed them all): the ground units of a group
+ * move / entrench / ambush order get distinct spots around (x, y) — the k-th unit (id order) the k-th point of a grid with
+ * FORMATION_SPACING, nearest to the centre first (ties: row, then column), kept inside the map. Air units and single
+ * units get the point itself.
+ */
+function formation(ctx: SimContext, units: Entity[], x: number, y: number): (e: Entity) => Vec2 {
+  const ground = units.filter((e) => e.layer !== 'air');
+  if (ground.length < 2 || !rtsRules(ctx.world.rules)) return () => ({ x, y });
+  const r = Math.ceil(Math.sqrt(ground.length) / 2) + 1;
+  const offs: [number, number][] = [];
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) offs.push([dx, dy]);
+  offs.sort((a, b) => a[0] * a[0] + a[1] * a[1] - (b[0] * b[0] + b[1] * b[1]) || a[1] - b[1] || a[0] - b[0]);
+  // spots on a structure's footprint are skipped (the centre itself stays — the order named it)
+  const g = ctx.grid;
+  const spots: Vec2[] = [];
+  for (const [dx, dy] of offs) {
+    const p = {
+      x: Math.min(g.width - 0.5, Math.max(0.5, x + dx * FORMATION_SPACING)),
+      y: Math.min(g.height - 0.5, Math.max(0.5, y + dy * FORMATION_SPACING)),
+    };
+    if ((dx || dy) && g.occupancy[Math.floor(p.y) * g.width + Math.floor(p.x)] !== 0) continue;
+    spots.push(p);
+  }
+  const at = new Map<Entity, Vec2>();
+  ground.forEach((e, k) => at.set(e, spots[k % spots.length]));
+  return (e) => at.get(e) ?? { x, y };
+}
+
 function inMap(ctx: SimContext, x: number, y: number): boolean {
   return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < ctx.grid.width && y < ctx.grid.height;
 }
 
 /**
- * May take a move / attack / hold order. 13d (fix 4): such an order interrupts a retreat / rearm too
- * (setStandingOrder), except a retreat for fuel — that unit goes on to its base while it has fuel.
+ * May take a move / attack / entrench order. 13d (fix 4): such an order interrupts a retreat / rearm too
+ * (setStandingOrder). 19a (playtests: "units are retreating" made the player hold first, then move): a retreat for fuel
+ * is called off too — only a retreating ground unit with an empty tank can't go anywhere and keeps waiting for a truck
+ * (rejected 'out of fuel' when no unit of the order is left).
  */
 function movable(e: Entity): boolean {
-  return (e.state !== 'retreating' && e.state !== 'rearming') || e.retreatReason !== 'fuel';
+  if (e.state !== 'retreating' && e.state !== 'rearming') return true;
+  return !(e.layer !== 'air' && e.fuel !== undefined && e.fuel <= EPS);
 }
+
+/** 19a: rejection when no unit of a move / attack / entrench order may take it (movable). */
+const NOT_MOVABLE = 'out of fuel';
 
 /**
  * 13d: a move / attack / hold order calls off a retreat / rearm. The retreat reason stays (as after a
@@ -144,6 +186,17 @@ function endRetreat(e: Entity): void {
   delete e.rearmIdle;
   e.state = 'moving';
   clearNav(e);
+}
+
+/**
+ * 19a (RTS, playtest C: a builder moved by hand was never auto-recruited again): e is a builder from the free pool / a crew
+ * — no order, a system hold, a rally / pool move, or a crew member (not a guard). A move given to it is marked `crew`.
+ */
+function poolBuilder(ctx: SimContext, e: Entity): boolean {
+  if (!rtsRules(ctx.world.rules) || !ctx.world.rules.construction.crews.enabled || !isBuilder(ctx, e) || e.guardOf !== undefined) return false;
+  if (e.buildingAt !== undefined) return true;
+  const o = e.order;
+  return !o || (o.type === 'hold' && !!o.system) || (o.type === 'move' && (!!o.rally || !!o.crew));
 }
 
 /** Ends an ordered resupply trip: back to the unit's order / behavior. */
@@ -243,18 +296,23 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= ctx.grid.width || y >= ctx.grid.height) {
         return 'point is outside the map';
       }
-      const able = units.filter((e) => canDigIn(ctx, e));
-      if (!able.length) return 'cannot entrench';
+      const diggers = units.filter((e) => canDigIn(ctx, e));
+      if (!diggers.length) return 'cannot entrench';
+      const able = diggers.filter(movable);
+      if (!able.length) return NOT_MOVABLE;
       const rules = ctx.world.rules.orders;
       const trigger = o.type === 'ambush' ? normTrigger(o.trigger) : undefined;
       const group = o.type === 'ambush' ? ctx.state.nextId++ : 0;
+      const spot = formation(ctx, able, x, y); // 19a
       for (const e of able) {
         // 13d (fix 5): a spot beyond entrenchRadius is not clamped any more — the unit drives there and digs in.
-        const p = snapTarget(ctx, e, x, y); // 18a
+        const q = spot(e);
+        const p = snapTarget(ctx, e, q.x, q.y); // 18a
         const base = { x: p.x, y: p.y, dug: false, digLeft: rules.digInTime };
         const order: UnitOrder = trigger
           ? { type: 'ambush', ...base, trigger: structuredClone(trigger), group, sprung: false }
           : { type: 'entrench', ...base };
+        endRetreat(e); // 19a: calls a retreat off (RTS worlds; classic worlds never get here while retreating)
         e.order = order;
         delete e.guardOf;
         delete e.buildingAt;
@@ -269,12 +327,16 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
     case 'move': {
       if (!inMap(ctx, o.x, o.y)) return 'point is outside the map';
       const able = units.filter(movable);
-      if (!able.length) return 'units are retreating';
+      if (!able.length) return NOT_MOVABLE;
+      const spot = formation(ctx, able, o.x, o.y); // 19a
       for (const e of able) {
         // 13d (fix 7): a new move not given together with (same tick as) matchSpeed drops the matched speed.
         if (e.speedGroup && e.speedGroup.tick !== ctx.state.tick) { delete e.speedLimit; delete e.speedGroup; }
-        const p = snapTarget(ctx, e, o.x, o.y); // 18a: an impassable tile (mountain...) → the nearest passable one
+        const q = spot(e);
+        const p = snapTarget(ctx, e, q.x, q.y); // 18a: an impassable tile (mountain...) → the nearest passable one
+        const crew = poolBuilder(ctx, e); // 19a: before setStandingOrder drops the crew / order
         setStandingOrder(e, { type: 'move', x: p.x, y: p.y, attack: !!o.attack, arrived: false });
+        if (crew && e.order?.type === 'move') e.order.crew = true;
       }
       return null;
     }
@@ -283,7 +345,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!t || t.side === cmd.side || t.hp <= 0) return 'invalid attack target';
       if (!attackVisible(ctx, cmd.side, t)) return 'target is not visible';
       const movers = units.filter(movable);
-      if (!movers.length) return 'units are retreating';
+      if (!movers.length) return NOT_MOVABLE;
       const able = movers.filter((e) => canHitLayer(ctx, e, t));
       if (!able.length) return 'cannot attack this target';
       for (const e of able) setStandingOrder(e, { type: 'attack', targetId: t.id });
@@ -319,8 +381,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!inMap(ctx, o.x, o.y)) return 'point is outside the map';
       const art = units.filter((e) => canShoot(ctx, e) && hasIndirect(ctx, e));
       if (!art.length) return 'no artillery';
-      const movers = art.filter(movable);
-      if (!movers.length) return 'units are retreating';
+      const movers = art; // 19a: bombard / watch don't move — a dry unit may fire from where it waits
       const reach = movers.filter((e) => bombardReach(ctx, e, o.x, o.y));
       if (!reach.length) return 'point is out of range';
       resetSpotting(ctx);
@@ -334,8 +395,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!validWatchRadius(ctx, o.radius)) return 'invalid watch radius';
       const art = units.filter((e) => canShoot(ctx, e) && hasIndirect(ctx, e));
       if (!art.length) return 'no artillery';
-      const movers = art.filter(movable);
-      if (!movers.length) return 'units are retreating';
+      const movers = art; // 19a: bombard / watch don't move — a dry unit may fire from where it waits
       const able = movers.filter((e) => bombardReach(ctx, e, o.x, o.y));
       if (!able.length) return 'point is out of range';
       for (const e of able) setStandingOrder(e, { type: 'watch', x: o.x, y: o.y, radius: o.radius });
@@ -351,7 +411,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       const builders = units.filter((e) => entityAbilities(ctx, e).includes('build'));
       if (!builders.length) return 'cannot build';
       const able = builders.filter(movable);
-      if (!able.length) return 'units are retreating';
+      if (!able.length) return NOT_MOVABLE;
       for (const e of able) { endRetreat(e); joinCrew(e, site.id); }
       return null;
     }
@@ -411,7 +471,17 @@ export function updateOrderedUnit(ctx: SimContext, e: Entity, spatial?: SpatialH
   if (o.type === 'hold') { updateHold(ctx, e, o); return; }
   if (o.type === 'attack') { updateAttack(ctx, e, o); return; }
   // Phase 15: bombard / watch — stand where it is (air circles), combat fires the indirect weapons at the point / zone.
-  if (o.type === 'bombard' || o.type === 'watch') { updateHold(ctx, e, { type: 'hold', x: e.x, y: e.y }); return; }
+  if (o.type === 'bombard' || o.type === 'watch') {
+    // 19a: back from a retreat — drive to where it stood first (unreachable / road end: stays where the path ends).
+    if (o.at) {
+      const r = travel(ctx, e, o.at);
+      if (r === 'moving') { e.state = 'moving'; return; }
+      delete o.at;
+      clearNav(e);
+    }
+    updateHold(ctx, e, { type: 'hold', x: e.x, y: e.y });
+    return;
+  }
   if (o.dug) { e.state = 'entrenched'; return; }
   if (e.state === 'moving') {
     let arrived = Math.hypot(o.x - e.x, o.y - e.y) <= EPS;
@@ -461,6 +531,44 @@ function travel(ctx: SimContext, e: Entity, to: Vec2): 'done' | 'moving' | 'bloc
   return moveAlongPath(ctx, e, entityStat(ctx, e, 'speed')) ? 'done' : 'moving';
 }
 
+/** 19a: an aircraft holding within this distance (tiles) of an own airfield parks on it instead of circling. */
+export const PARK_RADIUS = 6;
+
+/**
+ * 19a (playtest C: planes circled their airfield on hold and burned their tanks): the own completed airfield (nearest,
+ * ties: lower id) within PARK_RADIUS of hold spot p where aircraft e parks — RTS worlds with the fuel rule (airParking).
+ */
+function parkAirfield(ctx: SimContext, e: Entity, p: Vec2): Entity | null {
+  const def = ctx.defs.units.get(e.defId);
+  if (!def || !airParking(ctx, def)) return null;
+  let best: Entity | null = null, bd = Infinity;
+  for (const b of Object.values(ctx.state.entities)) {
+    if (b.side !== e.side || b.kind !== 'building' || b.hp <= 0 || b.buildRemaining > 0 || b.planned) continue;
+    if (ctx.defs.buildings.get(b.defId)?.kind !== 'airfield') continue;
+    const d = Math.hypot(b.x - p.x, b.y - p.y);
+    if (d <= PARK_RADIUS + EPS && d < bd - EPS) { best = b; bd = d; }
+  }
+  return best;
+}
+
+/** 19a: flies to airfield b's centre and stays there on the ground (state 'idle', no fuel burnt), topping up from its storage. */
+function parkAt(ctx: SimContext, e: Entity, b: Entity): void {
+  if (Math.hypot(b.x - e.x, b.y - e.y) > EPS) {
+    const last = e.path?.[e.path.length - 1];
+    if (!e.path || !last || last.x !== b.x || last.y !== b.y || (e.pathIndex ?? 0) >= e.path.length) {
+      e.path = [{ x: b.x, y: b.y }];
+      e.pathIndex = 0;
+      e.pathVersion = ctx.grid.version;
+    }
+    e.state = 'moving';
+    if (!moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'))) return;
+  }
+  clearNav(e);
+  e.pathVersion = ctx.grid.version;
+  e.state = 'idle';
+  refillParked(ctx, e, b);
+}
+
 /** Air units can't stand still: they fly to c, then to a point AIR_ORBIT tiles on, and back. */
 function circle(ctx: SimContext, e: Entity, c: Vec2): void {
   e.state = 'moving';
@@ -487,7 +595,7 @@ function circle(ctx: SimContext, e: Entity, c: Vec2): void {
 function updateMove(ctx: SimContext, e: Entity, o: MoveOrder, spatial: SpatialHash | undefined): void {
   const air = e.layer === 'air';
   if (o.arrived) {
-    if (air) circle(ctx, e, o);
+    if (air) { const ab = parkAirfield(ctx, e, o); if (ab) parkAt(ctx, e, ab); else circle(ctx, e, o); }
     else e.state = 'idle';
     return;
   }
@@ -508,7 +616,11 @@ function updateMove(ctx: SimContext, e: Entity, o: MoveOrder, spatial: SpatialHa
  * trip clears the navigation state), it drives back once, then stays wherever that path ends.
  */
 function updateHold(ctx: SimContext, e: Entity, o: HoldOrder): void {
-  if (e.layer === 'air') { circle(ctx, e, o); return; }
+  if (e.layer === 'air') {
+    const ab = parkAirfield(ctx, e, o);
+    if (ab) parkAt(ctx, e, ab); else circle(ctx, e, o);
+    return;
+  }
   if (e.pathVersion === undefined) {
     e.pathVersion = ctx.grid.version;
     e.pathIndex = 0;
@@ -639,7 +751,8 @@ export function updateSpeedGroups(ctx: SimContext): void {
 
 /** Un-sprung ambush units don't fire (combat.updateCombat). */
 export function holdsFire(e: Entity): boolean {
-  return e.order?.type === 'ambush' && !e.order.sprung;
+  // 19a: a retreating / rearming ambusher keeps its order (RTS) but fights back like any retreating unit
+  return e.order?.type === 'ambush' && !e.order.sprung && e.state !== 'retreating' && e.state !== 'rearming';
 }
 
 /** Called by combat when e fires: an ambusher / a camouflaged structure (13c) is revealed for revealTime s. */
@@ -737,7 +850,7 @@ export function updateAmbushes(ctx: SimContext, spatial: SpatialHash): void {
   revealCamoByProximity(ctx, spatial, ents);
   for (const e of ents) {
     const o = e.order;
-    if (o?.type !== 'ambush' || o.sprung || e.hp <= 0 || !canShoot(ctx, e)) continue;
+    if (o?.type !== 'ambush' || o.sprung || e.hp <= 0 || !canShoot(ctx, e) || e.state === 'retreating' || e.state === 'rearming') continue;
     if (triggerCount(ctx, spatial, e, o.trigger) < (o.trigger.minCount ?? 1)) continue;
     springAmbush(ctx, e);
   }

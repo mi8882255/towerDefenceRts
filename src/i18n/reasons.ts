@@ -52,6 +52,7 @@ const STATIC: Record<string, Tr> = {
   'invalid speed': { en: 'invalid speed', ru: 'недопустимая скорость', uk: 'неприпустима швидкість' },
   'cannot entrench': { en: 'none of these units can entrench', ru: 'эти юниты не умеют окапываться', uk: 'ці юніти не вміють окопуватися' },
   'units are retreating': { en: 'these units are retreating', ru: 'эти юниты отступают', uk: 'ці юніти відступають' },
+  'out of fuel': { en: 'out of fuel — these units cannot move until a truck refuels them', ru: 'нет топлива — юниты не двинутся, пока грузовик их не заправит', uk: 'немає пального — юніти не рушать, доки вантажівка їх не заправить' },
   'cannot resupply': { en: 'no base to resupply at', ru: 'нет базы для пополнения', uk: 'немає бази для поповнення' },
   // economy.ts — phase 12 queue
   'cannot queue this command': { en: 'this command cannot be queued', ru: 'эту команду нельзя поставить в очередь', uk: 'цю команду не можна поставити в чергу' },
@@ -98,9 +99,14 @@ interface Pattern {
   names?: string[];
 }
 
-/** Dynamic reasons (economy.ts launchBuilding: `requires ${building name or id}`). */
+/** Dynamic reasons (economy.ts launchBuilding: `requires ${building name or id}`; build: `too many plans (max N)`). */
 const PATTERNS: Pattern[] = [
   { re: /^requires (?<name>.+)$/, tr: { en: 'requires {name}', ru: 'нужно: {name}', uk: 'потрібно: {name}' }, names: ['name'] },
+  // 19a: economy.ts build — `too many plans (max ${limit})`
+  { re: /^too many plans \(max (?<n>.+)\)$/, tr: {
+    en: 'too many construction plans waiting to start (limit {n})',
+    ru: 'слишком много планов стройки ждут начала (лимит {n})',
+    uk: 'забагато планів будівництва чекають початку (ліміт {n})' } },
 ];
 
 /** True if `reason` has a translation (static or pattern) — i.e. localizeReason will not fall back. */

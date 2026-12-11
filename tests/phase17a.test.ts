@@ -381,8 +381,9 @@ describe('17a.8 depot stockTarget', () => {
       { type: 'setStockTarget', side: 'enemy', entityId: d.id, fraction: 0.5 },
     ];
     for (const c of cmds) sim.enqueue(c);
-    expect(rejected(sim.step())).toEqual(['invalid stock target', 'not a depot', 'structure is under construction', 'not your entity']);
+    expect(rejected(sim.step())).toEqual(['invalid stock target', 'not a depot', 'not your entity']);
     expect(d.stockTarget).toBe(1);
+    expect(site.stockTarget).toBe(0.5); // 19a: a site keeps it for when it is completed
     sim.enqueue({ type: 'setStockTarget', side: 'player', entityId: d.id, fraction: null });
     sim.step();
     expect(d.stockTarget).toBeUndefined();

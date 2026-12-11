@@ -93,8 +93,10 @@ describe('move / attack-move / hold', () => {
     sim.step();
     expect(t.state).toBe('retreating');
     expect(t.retreatReason).toBe('fuel');
+    // 19a: a move calls a fuel retreat off too; only a retreating unit with an empty tank is refused ('out of fuel')
+    t.fuel = 0;
     order(sim, [t.id], { type: 'move', x: 5.5, y: 8.5, attack: false });
-    expect(ofType(sim.step(), 'commandRejected')[0]?.reason).toBe('units are retreating');
+    expect(ofType(sim.step(), 'commandRejected')[0]?.reason).toBe('out of fuel');
     // 18a: an explicit hold is taken even by a fuel retreat — it stays and waits for trucks
     order(sim, [t.id], { type: 'hold' });
     expect(ofType(sim.step(), 'commandRejected')).toEqual([]);

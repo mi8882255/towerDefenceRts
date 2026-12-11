@@ -354,8 +354,10 @@ describe('13d playtest fixes', () => {
     u.fuel = 1;
     sim.step();
     expect(u.retreatReason).toBe('fuel');
+    // 19a: a fuel retreat is called off by a move too, unless the tank is empty ('out of fuel')
+    u.fuel = 0;
     order(sim, 'player', [u.id], { type: 'move', x: 9.5, y: 3.5, attack: false });
-    expect(rejected(sim.step())).toEqual(['units are retreating']);
+    expect(rejected(sim.step())).toEqual(['out of fuel']);
     expect(u.state).toBe('retreating');
     // 18a: an explicit hold is taken by a fuel retreat too
     order(sim, 'player', [u.id], { type: 'hold' });

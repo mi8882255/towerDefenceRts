@@ -492,7 +492,8 @@ function builderCrews(ctx: SimContext): Crews {
 function recruitable(ctx: SimContext, e: Entity): boolean {
   if (e.buildingAt !== undefined || e.guardOf !== undefined || rearming(e) || e.state === 'holding') return false;
   // 18a: only a system hold (spawn hold, released crew, site gone...) — an explicit player hold keeps the builder where it is.
-  if (e.order && !(e.order.type === 'hold' && e.order.system) && !(e.order.type === 'move' && e.order.rally)) return false;
+  // 19a: a pool builder's plain move (order.crew) once it has arrived, too.
+  if (e.order && !(e.order.type === 'hold' && e.order.system) && !(e.order.type === 'move' && (e.order.rally || (e.order.crew && e.order.arrived)))) return false;
   return isBuilder(ctx, e);
 }
 
@@ -514,6 +515,9 @@ function clearNav(e: Entity): void {
   delete e.repathAt;
   e.goalId = null;
 }
+
+/** 19a: seconds an empty crew waits for a free builder within recruitRadius before one from farther away is taken. */
+export const CREW_FAR_WAIT = 20;
 
 /** 18a: a free builder this much closer (tiles) to a site replaces an auto-recruited crew member still walking there. */
 export const CREW_SWAP_MARGIN = 10;
@@ -558,12 +562,26 @@ function recruitCrews(ctx: SimContext): void {
       while (i < cands.length && cands[i].d <= maxD + EPS) { const c = cands[i++].e; if (safe(c, site)) return c; }
       return null;
     };
+    let got = 0;
     for (let k = 0; k < want; k++) {
       const c = next();
       if (!c) break;
       joinCrew(c, site.id);
       c.crewAuto = true;
+      got++;
     }
+    // 19a (playtest C: a first depot far from the base sat at 10 % for ~120 s): an empty crew with no free builder within
+    // recruitRadius for CREW_FAR_WAIT s takes the nearest free (safe) builder at any distance.
+    if (radius < Infinity && want > 0 && !crew.length && !got) {
+      site.crewWaitSince ??= ctx.state.time;
+      if (ctx.state.time - site.crewWaitSince + EPS >= CREW_FAR_WAIT) {
+        const far = free.filter((e) => e.side === site.side && e.buildingAt === undefined)
+          .map((e) => ({ e, d: Math.hypot(e.x - site.x, e.y - site.y) }))
+          .sort((a, b) => a.d - b.d || a.e.id - b.e.id)
+          .find((c) => safe(c.e, site));
+        if (far) { joinCrew(far.e, site.id); far.e.crewAuto = true; delete site.crewWaitSince; }
+      }
+    } else if (site.crewWaitSince !== undefined) delete site.crewWaitSince;
     if (want > 0) continue;
     // Full crew: swap the farthest walking auto-recruits for clearly closer free builders.
     walking.sort((a, b) => Math.hypot(b.x - site.x, b.y - site.y) - Math.hypot(a.x - site.x, a.y - site.y) || a.id - b.id);
@@ -584,6 +602,7 @@ function recruitCrews(ctx: SimContext): void {
  * 14a.4: at least guardKeepBuilders of the crew (the highest ids) stay free for the next site.
  */
 function releaseCrew(ctx: SimContext, site: Entity): void {
+  delete site.crewWaitSince;
   const rules = ctx.world.rules;
   const ents = Object.values(ctx.state.entities);
   let guards = 0;

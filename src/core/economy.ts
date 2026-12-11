@@ -404,7 +404,8 @@ function check(ctx: SimContext, cmd: Command): string | null {
       const plans = ctx.world.rules.construction.plans;
       const terrain = ctx.defs.buildings.get(cmd.defId)?.kind === 'terrain';
       const maxPlans = terrain ? ctx.world.rules.construction.maxTerrainPlans : plans.maxPlans;
-      if (plans.enabled && planCount(ctx, cmd.side, terrain) >= maxPlans) return 'too many plans';
+      // 19a: the limit is part of the reason (i18n pattern)
+      if (plans.enabled && planCount(ctx, cmd.side, terrain) >= maxPlans) return `too many plans (max ${maxPlans})`;
       side.money -= def.cost;
       placeStructure(ctx, cmd.side, cmd.defId, cmd.x, cmd.y, false, plans.enabled);
       return null;
@@ -456,11 +457,11 @@ function check(ctx: SimContext, cmd: Command): string | null {
       return null;
     }
     case 'setStockTarget': {
-      // Phase 17: an own completed depot fills its stock only up to fraction × storage (logistics.depotNeed); null = default.
+      // Phase 17: an own depot fills its stock only up to fraction × storage (logistics.depotNeed); null = default.
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side || (e.hp <= 0 && !e.planned)) return 'not your entity';
       if (e.kind !== 'building' || ctx.defs.buildings.get(e.defId)?.kind !== 'depot' || entityStat(ctx, e, 'storage') <= 0) return 'not a depot';
-      if (e.planned || e.buildRemaining > 0) return 'structure is under construction';
+      // 19a: allowed on a plan / site too — kept on the entity, it applies once the depot is completed
       if (cmd.fraction === null) { delete e.stockTarget; return null; }
       if (typeof cmd.fraction !== 'number' || !Number.isFinite(cmd.fraction)) return 'invalid stock target';
       e.stockTarget = Math.min(1, Math.max(0, cmd.fraction));
@@ -570,12 +571,12 @@ function check(ctx: SimContext, cmd: Command): string | null {
       return null;
     }
     case 'setBuildingRally': {
-      // Phase 16: rally point of an own completed barracks / airfield (any point in the map; null clears).
+      // Phase 16: rally point of an own barracks / airfield (any point in the map; null clears).
       const e = st.entities[cmd.entityId];
-      if (!e || e.side !== cmd.side || e.hp <= 0) return 'not your entity';
+      if (!e || e.side !== cmd.side || (e.hp <= 0 && !e.planned)) return 'not your entity';
       const k = e.kind === 'building' ? ctx.defs.buildings.get(e.defId)?.kind : undefined;
       if (k !== 'barracks' && k !== 'airfield') return 'invalid launch building';
-      if (e.buildRemaining > 0 || e.planned) return 'structure is under construction';
+      // 19a: allowed on a plan / site too — kept on the entity, used once the building launches units
       const p = cmd.point;
       if (p === null) { delete e.rallyPoint; return null; }
       if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
@@ -721,7 +722,7 @@ export function updateQueue(ctx: SimContext, s: Side): void {
     // 13d (fix 6): research waits while the side's lab is still being built (dropped only with no lab site at all).
     if (reason === 'requires a lab' && labSite(ctx, s)) break;
     // 14a: a build waits while the side is at its plan limit (plans start, the slot frees up).
-    if (reason === 'too many plans') break;
+    if (reason?.startsWith('too many plans')) break;
     q.shift();
     if (!reason) break;
     ctx.events.push({ type: 'commandRejected', command: c, reason });

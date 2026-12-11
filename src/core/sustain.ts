@@ -37,6 +37,9 @@
  * not. Base choice prefers the nearest base that supplies the needed type (factory producing it, or stock + incoming
  * cargo); a ground unit that would run dry on the way (or does) strands where it is (strandedFuel) and waits for a
  * truck until its resume level — re-checking only when its fuel grew; a fuel retreat at an empty base never gives up.
+ * 19a: a stranded unit that can't take more fuel stops waiting (unstrand); RTS worlds: a retreat keeps entrench / ambush
+ * (re-dug after rearming) and bombard / watch (order.at); at a base the reason follows what triggers; aircraft relaunch
+ * only full and drop an order beyond a round trip (parkIfOutOfReach → hold at the airfield, orders.parkAt).
  *
  * All state lives on the entity (fuel, retreatReason, rearmAtId, rearmIdle, path...), so saves are exact.
  */
@@ -45,7 +48,7 @@ import type { Entity, SimContext, Vec2 } from './types';
 import { distTo, weaponHasAmmo } from './combat';
 import { computePath, moveAlongPath, takePathRequest, unitPathMode } from './movement';
 import { removeEntity } from './economy';
-import { entityStat, fuelRuleOn, hasInfiniteAmmo } from './stats';
+import { entityStat, fuelRuleOn, hasInfiniteAmmo, rtsRules } from './stats';
 import { SUPPLY_RADIUS, isStore, needLists } from './logistics';
 import { routeCost } from './terrain';
 import { endResupply, holdHere } from './orders';
@@ -254,8 +257,16 @@ function startRetreat(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason):
   delete e.entrenchIdle;
   // Phase 9: retreating drops a dig-in order (entrench / ambush); the speed limit stays.
   // Phase 12: move / hold orders are kept and resumed after rearming (13d: attack too).
-  if (e.order?.type === 'move') e.order.arrived = false;
-  else if (e.order?.type !== 'hold' && e.order?.type !== 'attack') delete e.order;
+  // 19a (playtest D: a tank ordered to dig in came back from rearming order-less and drove alone at the enemy HQ), RTS
+  // worlds: entrench / ambush are kept too (dug again at the spot after rearming, like an ordered resupply), bombard /
+  // watch remember where the unit stood (it drives back there first).
+  const o = e.order;
+  if (o?.type === 'move') o.arrived = false;
+  else if (rtsRules(ctx.world.rules) && (o?.type === 'entrench' || o?.type === 'ambush')) {
+    o.dug = false;
+    o.digLeft = ctx.world.rules.orders.digInTime;
+  } else if (rtsRules(ctx.world.rules) && (o?.type === 'bombard' || o?.type === 'watch')) o.at ??= { x: e.x, y: e.y };
+  else if (o?.type !== 'hold' && o?.type !== 'attack') delete e.order;
   delete e.revealed;
   clearNav(e);
 }
@@ -336,6 +347,9 @@ function retreatStep(ctx: SimContext, e: Entity, def: UnitDef): void {
   // 18a: stranded (can't reach the base on its fuel / ran dry): waits where it is for trucks; only more fuel makes it
   // look again (a supplying base it can now reach → drives on, else strands again with the new amount).
   if (e.strandedFuel !== undefined) {
+    // 19a (playtests D/F: whole armies froze "retreating" with 120/120 fuel): a full tank can't get any fuller — waiting
+    // for a truck is pointless. An ordered resupply ends (back to its order, else holds here); another reason gives up.
+    if (!canTakeFuel(e, def)) { unstrand(e); return; }
     if (e.fuel === undefined || e.fuel <= e.strandedFuel + EPS) return;
     delete e.strandedFuel;
     e.rearmAtId = chooseBase(ctx, e, def, reasonOf(e))?.id ?? e.rearmAtId;
@@ -352,6 +366,30 @@ function retreatStep(ctx: SimContext, e: Entity, def: UnitDef): void {
   if (Math.hypot(e.x - x, e.y - y) > EPS || truckComing(ctx, e)) { e.rearmIdle = 0; return; }
   e.rearmIdle = (e.rearmIdle ?? 0) + ctx.dt;
   if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
+  if (e.retreatReason === 'order') {
+    endResupply(e);
+    if (!e.order && e.guardOf === undefined) holdHere(e, true);
+    return;
+  }
+  const reason = e.retreatReason;
+  delete e.rearmAtId;
+  delete e.rearmIdle;
+  holdHere(e, true);
+  e.retreatReason = reason;
+}
+
+/** 19a: a unit with a fuel tank that a truck could still add to (logistics: whole units, floor(capacity − fuel) ≥ 1). */
+function canTakeFuel(e: Entity, def: UnitDef): boolean {
+  return e.fuel !== undefined && def.fuel > 0 && Math.floor(def.fuel - e.fuel + EPS) >= 1;
+}
+
+/**
+ * 19a: a stranded unit that can't gain more fuel stops waiting: an ordered resupply ends (its order resumes, an order-less
+ * unit holds here); any other reason takes the give-up branch (system hold where it is, the reason stays and suppresses
+ * its trigger, trucks top it up — logistics.topsUp).
+ */
+function unstrand(e: Entity): void {
+  delete e.strandedFuel;
   if (e.retreatReason === 'order') {
     endResupply(e);
     if (!e.order && e.guardOf === undefined) holdHere(e, true);
@@ -475,7 +513,10 @@ function resumeReady(ctx: SimContext, e: Entity, def: UnitDef): boolean {
   const ff = r.resumeFuelFraction ?? f; // 14a.6: own fuel fraction (missing = resumeFraction)
   const cap = ammoCap(ctx, e, def);
   if (cap > 0 && total(e.ammo) < f * cap - EPS) return false;
-  if (e.fuel !== undefined && def.fuel > 0 && e.fuel < ff * def.fuel - EPS) return false;
+  // 19a (playtest C: planes relaunched at 70 % for a target beyond their reach, turned back, landed, relaunched...): RTS
+  // aircraft take off again only with a full tank (as full as trucks can make it: canTakeFuel).
+  if (def.movement === 'air' && airParking(ctx, def)) { if (canTakeFuel(e, def)) return false; }
+  else if (e.fuel !== undefined && def.fuel > 0 && e.fuel < ff * def.fuel - EPS) return false;
   if (def.retreatHp !== null && e.hp <= def.retreatHp * entityStat(ctx, e, 'hp') + EPS) return false;
   return true;
 }
@@ -514,6 +555,13 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
     updateRetreating(ctx, e, def);
     return;
   }
+  // 19a (playtest E: "rearming ret:ammo" with a full magazine and 3 fuel at a base without fuel): the reason follows
+  // what it actually waits for — the one that triggers now (base choice / UI / logistics urgency use it).
+  const r0 = e.retreatReason;
+  if (r0 && r0 !== 'order' && rtsRules(ctx.world.rules) && !triggered(ctx, e, def, r0)) {
+    const t = REASONS.find((x) => triggered(ctx, e, def, x));
+    if (t) e.retreatReason = t;
+  }
   let got = handOver(ctx, e, def, b) > EPS;
   const rate = ctx.world.rules.retreat.baseRepairRate;
   const maxHp = entityStat(ctx, e, 'hp');
@@ -521,7 +569,7 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
     e.hp = Math.min(maxHp, e.hp + rate * maxHp * ctx.dt);
     got = true;
   }
-  if (resumeReady(ctx, e, def)) { finishRearm(ctx, e); return; }
+  if (resumeReady(ctx, e, def)) { finishRearm(ctx, e); parkIfOutOfReach(ctx, e, def, b); return; }
   e.rearmIdle = got || truckComing(ctx, e) ? 0 : (e.rearmIdle ?? 0) + ctx.dt;
   if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
   // Aircraft short of fuel never give up: taking off would only end in a crash. They stay grounded
@@ -547,10 +595,41 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   // Give up waiting.
   delete e.rearmIdle;
   clearNav(e);
-  if (e.retreatReason === 'order') { endResupply(e); return; } // back to its order with what it got
+  if (e.retreatReason === 'order') { endResupply(e); parkIfOutOfReach(ctx, e, def, b); return; } // back to its order with what it got
   // Has ammo: back to battle.
   e.state = 'moving';
   delete e.rearmAtId; // retreatReason stays: suppresses that trigger until it clears
+  parkIfOutOfReach(ctx, e, def, b);
+}
+
+/** 19a: aircraft park at airfields and relaunch only when full — RTS worlds with the fuel rule, units that burn fuel. */
+export function airParking(ctx: SimContext, def: UnitDef): boolean {
+  return def.movement === 'air' && def.fuel > 0 && def.fuelUse > 0 && fuelRuleOn(ctx.world.rules) && rtsRules(ctx.world.rules);
+}
+
+/**
+ * 19a: an aircraft leaving base b (rearmed / gave up waiting) whose order target (move not yet arrived, attack target,
+ * hold spot) it can't reach and still turn home from (fuel left after the trip ≥ max(retreatFuel × tank,
+ * AIR_HOME_FUEL_MARGIN × the trip)) drops that order and holds at the airfield — it parks there (orders.updateHold)
+ * instead of flying out, turning back and relaunching forever.
+ */
+function parkIfOutOfReach(ctx: SimContext, e: Entity, def: UnitDef, b: Entity): void {
+  if (!airParking(ctx, def) || e.fuel === undefined || ctx.state.entities[e.id] !== e) return;
+  const o = e.order;
+  let t: Vec2 | null = null;
+  if (o?.type === 'move' && !o.arrived) t = o;
+  else if (o?.type === 'hold') t = o;
+  else if (o?.type === 'attack') t = ctx.state.entities[o.targetId] ?? null;
+  if (!t) return;
+  const out = Math.hypot(t.x - b.x, t.y - b.y) * def.fuelUse;
+  if (e.fuel - out + EPS >= Math.max(def.retreatFuel * def.fuel, AIR_HOME_FUEL_MARGIN * out)) return;
+  holdHere(e, true);
+}
+
+/** 19a: an aircraft parked at airfield b (orders.parkAt) tops up from its storage like a rearming one. */
+export function refillParked(ctx: SimContext, e: Entity, b: Entity): void {
+  const def = ctx.defs.units.get(e.defId);
+  if (def) handOver(ctx, e, def, b);
 }
 
 /**

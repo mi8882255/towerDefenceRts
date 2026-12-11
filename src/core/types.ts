@@ -153,6 +153,9 @@ export interface Entity {
   strandedFuel?: number;
   /** 18a: crew member assigned by recruit (not by a construct order) — may be swapped for a closer free builder while walking */
   crewAuto?: boolean;
+  /** 19a: sites / plans — state.time since when no free builder was within rules.construction.crews.recruitRadius (empty crew);
+   *  after CREW_FAR_WAIT s the nearest free builder at any distance is recruited */
+  crewWaitSince?: number;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -165,13 +168,14 @@ export interface AmbushTrigger {
 export type UnitOrder =
   | { type: 'entrench'; x: number; y: number; dug: boolean; digLeft: number }
   /** phase 12: move (attack = attack-move) to (x, y), then hold there (arrived) */
-  | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean; /** phase 17: given by a building rally point (builders on it may still be recruited for construction) */ rally?: boolean }
+  | { type: 'move'; x: number; y: number; attack: boolean; arrived: boolean; /** phase 17: given by a building rally point (builders on it may still be recruited for construction) */ rally?: boolean;
+      /** 19a: given to a builder from the free pool / a crew (no order, system hold, rally move, crew member): once arrived it may be recruited again */ crew?: boolean }
   | { type: 'hold'; x: number; y: number; /** 18a: given by the game (spawn hold, released crew, stranded, attack target gone), not by
      *  the player — an explicit (player) hold suppresses every retreat trigger and keeps builders out of recruiting; a system one doesn't */ system?: boolean }
   /** phase 15: keep firing indirect weapons at (x, y) */
-  | { type: 'bombard'; x: number; y: number }
+  | { type: 'bombard'; x: number; y: number; /** 19a: where it stood when a retreat interrupted it — drives back there first */ at?: Vec2 }
   /** phase 15: hold; indirect weapons fire only at enemies detected inside the circle */
-  | { type: 'watch'; x: number; y: number; radius: number }
+  | { type: 'watch'; x: number; y: number; radius: number; /** 19a: as bombard.at */ at?: Vec2 }
   /** phase 13: attack this enemy entity (path to it, fire at it first, fight others only in self-defence); then hold where it died */
   | { type: 'attack'; targetId: EntityId }
   /** group = units ordered together spring together; sprung = fire freely (stays dug in) */

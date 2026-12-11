@@ -46,6 +46,14 @@ export function fuelRuleOn(rules: World['rules']): boolean {
   return rules.fuel.enabled && !rules.infiniteAmmo;
 }
 
+/**
+ * 19a: the world uses RTS features (timed production, construction crews or plans). Phase 19 behaviour changes that
+ * could alter a classic tower-defense game apply only here, so TD worlds stay byte-identical.
+ */
+export function rtsRules(rules: World['rules']): boolean {
+  return rules.production.enabled || rules.construction.crews.enabled || rules.construction.plans.enabled;
+}
+
 function appliesTo(up: UpgradeDef, e: Entity): boolean {
   const a = up.appliesTo;
   if (a.kind !== 'any' && a.kind !== e.kind) return false;

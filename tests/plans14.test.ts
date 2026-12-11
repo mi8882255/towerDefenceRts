@@ -161,7 +161,7 @@ describe('plans: a plan is only a mark', () => {
   it('maxPlans: further builds are refused (queued ones wait for a free slot)', () => {
     const sim = new Simulation(world({ maxPlans: 2 }));
     build(sim, 2, 8); build(sim, 4, 8); build(sim, 6, 8);
-    expect(rejected(sim.step())).toEqual(['too many plans']);
+    expect(rejected(sim.step())).toEqual(['too many plans (max 2)']);
     expect(sim.state.sides.player.money).toBe(800);
     sim.enqueue({ type: 'queue', side: 'player', cmd: { type: 'build', side: 'player', defId: 'bunker', x: 6, y: 8 } });
     sim.run(1);

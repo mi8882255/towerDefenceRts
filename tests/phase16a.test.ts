@@ -251,7 +251,7 @@ describe('16a.2 terrain works', () => {
     expect(rejected(sim.step())).toEqual([]);
     build(sim, 'roadworks', 3, 10);
     build(sim, 'nest', 9, 10);
-    expect(rejected(sim.step())).toEqual(['too many plans', 'too many plans']);
+    expect(rejected(sim.step())).toEqual(['too many plans (max 2)', 'too many plans (max 1)']);
     const ctx = ctxOf(sim);
     expect(planCount(ctx, 'player')).toBe(1);
     expect(planCount(ctx, 'player', true)).toBe(2);
@@ -533,7 +533,8 @@ describe('16a.6 building rally points', () => {
     sim.step();
     set(sim, byDef(sim, 'barracks').find((e) => e.id !== b.id)!.id, { x: 10, y: 3 });
     set(sim, b.id, { x: 10.5, y: 3.5 });
-    expect(rejected(sim.step())).toEqual(['structure is under construction']);
+    expect(rejected(sim.step())).toEqual([]); // 19a: a site takes a rally point too
+    expect(byDef(sim, 'barracks').find((e) => e.id !== b.id)!.rallyPoint).toEqual({ x: 10, y: 3 });
     expect(b.rallyPoint).toEqual({ x: 10.5, y: 3.5 });
     set(sim, b.id, null);
     sim.step();

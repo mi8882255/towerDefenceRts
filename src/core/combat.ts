@@ -9,7 +9,7 @@
 import type { Layer, Side } from './schema';
 import type { DefIndex, Entity, GameState, Projectile, SimContext, Vec2, WeaponState } from './types';
 import type { SpatialHash } from './spatial';
-import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, isTerrainWork, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
+import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, entityStat, isTerrainWork, rtsRules, weaponAmmoTypes, weaponStat, weaponTargets } from './stats';
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
@@ -131,6 +131,9 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
   if (t.side === e.side || !isAlive(ctx, t)) return false;
   // Phase 16: a terrain work site is never picked automatically (an attack order may still name it).
   if (t.kind === 'building' && isTerrainWork(ctx, t) && !ordered(e, t)) return false;
+  // 19a (RTS; playtest F: a site whose builder had not done any work yet was shot to pieces): a construction site without
+  // any progress yet is still only a marker for automatic fire.
+  if (t.buildRemaining > 0 && t.kind !== 'unit' && !ordered(e, t) && noProgress(ctx, t)) return false;
   if (!w.layers.includes(t.layer)) return false;
   const d = entityDist(e, t);
   if (d > w.range || d < w.minRange) return false;
@@ -141,6 +144,13 @@ function validTarget(ctx: SimContext, e: Entity, t: Entity, w: WeaponCtx): boole
   // an attack order's target always.
   if (!w.indirect || !(w.auto || ordered(e, t))) return false;
   return spotted(ctx, e.side, t);
+}
+
+/** 19a: an RTS construction site whose build time has not started counting down (no work done on it yet). */
+function noProgress(ctx: SimContext, t: Entity): boolean {
+  if (!rtsRules(ctx.world.rules)) return false;
+  const def = t.kind === 'tower' ? ctx.defs.towers.get(t.defId) : ctx.defs.buildings.get(t.defId);
+  return !!def && t.buildRemaining >= def.buildTime - 1e-9;
 }
 
 /**
@@ -212,9 +222,16 @@ export function spotted(ctx: SimContext, side: Side, t: Entity): boolean {
   const hit = m.seen.get(key);
   if (hit !== undefined) return hit;
   const stealth = effectiveStealth(ctx, t);
-  const seen = observers(ctx, m, side).some((o) => stealth <= o.detAcc && entityDist(o.e, t) <= o.detRange);
+  // 19a (RTS, rules.fog 'off'): everything not stealthy is visible — no spotter needed
+  const seen = (stealth <= 0 && fogOffRts(ctx)) ||
+    observers(ctx, m, side).some((o) => stealth <= o.detAcc && entityDist(o.e, t) <= o.detRange);
   m.seen.set(key, seen);
   return seen;
+}
+
+/** 19a: RTS world without fog — every point / non-stealthy entity counts as spotted for indirect fire. */
+function fogOffRts(ctx: SimContext): boolean {
+  return ctx.world.rules.fog === 'off' && rtsRules(ctx.world.rules);
 }
 
 /**
@@ -223,6 +240,7 @@ export function spotted(ctx: SimContext, side: Side, t: Entity): boolean {
  */
 export function pointSight(ctx: SimContext, e: Entity, x: number, y: number): 'own' | 'spotter' | 'blind' {
   if (e.buildRemaining <= 0 && distTo(x, y, e) <= entityStat(ctx, e, 'detectionRange')) return 'own';
+  if (fogOffRts(ctx)) return 'spotter'; // 19a: no fog — the point is seen (spotter scatter)
   return observers(ctx, spotMemo(ctx), e.side).some((o) => distTo(x, y, o.e) <= o.detRange) ? 'spotter' : 'blind';
 }
 
