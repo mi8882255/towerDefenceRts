@@ -24,6 +24,7 @@ const MAX_TOWER_SPOTS = 5;
 const MAX_BASE_SPOTS = 2;
 const MAX_BUILDING_SPOTS = 2;
 const MAX_STRUCTURES = 24;
+const MAX_STRUCTURES_RTS = 72; // phase 18c: RTS worlds (crews / timed production): 16 depots + factories + plans alone passed 24 and the newest vanished from the view
 const MAX_GROUPS = 6;
 const MAX_SQUADS = 3;
 const MAX_SQUAD_IDS = 6;
@@ -296,8 +297,10 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   }
   // when trimming keep buildings (HQ, factories, launch buildings: the AI acts on them), then attacked / damaged towers
   const isBuilding = (s: AiStructure) => Number(defs.buildings.has(s.def));
-  structures.sort((a, b) => isBuilding(b) - isBuilding(a) || Number(!!b.attacked) - Number(!!a.attacked) || (a.hp ?? 100) - (b.hp ?? 100) || a.id - b.id);
-  structures.length = Math.min(structures.length, MAX_STRUCTURES);
+  const rtsView = world.rules.construction.crews.enabled || world.rules.production.enabled;
+  // phase 18c: unfinished sites / plans stay in the view first
+  structures.sort((a, b) => (rtsView ? Number(!!(b.building || b.plan)) - Number(!!(a.building || a.plan)) : 0) || isBuilding(b) - isBuilding(a) || Number(!!b.attacked) - Number(!!a.attacked) || (a.hp ?? 100) - (b.hp ?? 100) || a.id - b.id);
+  structures.length = Math.min(structures.length, rtsView ? MAX_STRUCTURES_RTS : MAX_STRUCTURES);
   structures.sort((a, b) => a.id - b.id);
   for (const s of structures) if (s.hp === 100) delete s.hp; // undamaged: left out (keeps the view small)
 
@@ -586,6 +589,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   let field: { def: string; at: [number, number, number][] }[] | undefined;
   let nest: { def: string; at: [number, number, number][] }[] | undefined;
   let alts: { route: [number, number][]; field?: { def: string; at: [number, number, number][] }[] }[] | undefined;
+  let fwd: { def: string; at: [number, number, number][] }[] | undefined;
   if (hq && enemyHq && !world.map.buildZones.some((z) => z.side === side)) {
     // phase 17d: route points sampled every 8..14 tiles (long routes: 14), up to 40; the field depot / nest places of each
     const sample = (path: { x: number; y: number }[]): [number, number][] => {
@@ -622,6 +626,15 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       route = pts;
       const f = fieldOf(pts);
       if (f.length) field = f;
+      // phase 18c: places for a forward base on a long route (barracks, fuel factory, ammo factory): 2x2 footprints next to route points
+      if (world.rules.construction.crews.enabled && pts.length >= 8) {
+        const noRes = buildings.filter((b) => !b.res && !b.camo);
+        const fuelF = noRes.filter((b) => b.kind === 'factory' && fuelType && b.produces?.includes(fuelType)).sort((a, b) => (a.produces?.length ?? 0) - (b.produces?.length ?? 0) || a.cost - b.cost)[0];
+        const ammoF = noRes.filter((b) => b.kind === 'factory' && b.produces?.some((t) => t !== fuelType && t !== world.rules.construction.materialsAmmoType)).sort((a, b) => a.cost - b.cost)[0];
+        const bar = noRes.filter((b) => b.kind === 'barracks').sort((a, b) => a.cost - b.cost)[0];
+        const fw = [bar, fuelF, ammoF].filter((b): b is AiBuildingInfo => !!b).map((b) => ({ def: b.id, at: placesOf(pts, b.w, b.h, b.id) })).filter((q) => q.at.length);
+        if (fw.length) fwd = fw;
+      }
       const nestDef = [...towers].filter((t) => t.camo).sort((a, b) => a.cost - b.cost)[0];
       if (nestDef) {
         const at = placesOf(pts, 1, 1, nestDef.id);
@@ -654,7 +667,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       ...(bldgs.length ? { bldgs } : {}),
       ...(enemyHq && (!seen || seen.has(enemyHq.id)) ? { hqHp: r0((100 * enemyHq.hp) / Math.max(1, entityStat(ctx, enemyHq, 'hp'))) } : {}),
     },
-    spots: { tower: towerSpots, base: baseSpots, building, resource, ...(field ? { field } : {}), ...(nest ? { nest } : {}) },
+    spots: { tower: towerSpots, base: baseSpots, building, resource, ...(field ? { field } : {}), ...(nest ? { nest } : {}), ...(fwd ? { fwd } : {}) },
     ...(route ? { route } : {}),
     ...(alts ? { alts } : {}),
     ...(crewsOn || prodOn ? { rts: { ...(crewsOn ? { crews: true as const } : {}), ...(prodOn ? { prod: world.rules.production.maxQueue } : {}), ...(world.rules.construction.plans.enabled ? { plans: world.rules.construction.plans.maxPlans } : {}) } } : {}),

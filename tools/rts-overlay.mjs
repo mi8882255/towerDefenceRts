@@ -78,7 +78,7 @@ export function rtsExtraDefs(defs) {
 }
 
 /** Phase 17d: the field depot of RTS worlds — fast and fragile (trucks may be homed there), fortified by a local upgrade */
-export const FIELD_DEPOT_RTS = { hp: 120, storage: 100, buildTime: 25, crew: 2, materials: 60, truckUnit: 'supply_truck', truckCount: 0, maxExtraTrucks: 2, truckRebuildTime: 12 };
+export const FIELD_DEPOT_RTS = { hp: 120, storage: 200, buildTime: 25, crew: 2, materials: 60, truckUnit: 'supply_truck', truckCount: 0, maxExtraTrucks: 2, truckRebuildTime: 12 };
 export const FORTIFY_UPGRADE = {
   id: 'fortify_depot', name: 'Fortify', scope: 'local', cost: 80, researchTime: 0, upgradeTime: 60, materials: 200,
   appliesTo: { kind: 'building', ids: ['field_depot'] },
@@ -127,14 +127,14 @@ export function rtsDefs(defs, materialsAmmo, all) {
 export function rtsRules(rules) {
   rules.construction = {
     ...(rules.construction ?? {}), materials: true, materialsAmmoType: 'materials', repair: false,
-    crews: { enabled: true, recruit: true, guardAfter: true },
+    crews: { enabled: true, recruit: true, guardAfter: true, recruitRadius: 45 },
   };
   rules.construction.plans = { enabled: true, maxPlans: 4 };
   rules.construction.guardKeepBuilders = 2;
   // phase 16c: terrain camouflage, field construction, trucks for building materials, artillery friendly fire
   rules.construction.camoDenyRadius = 3;
   rules.construction.guardMaxNonCombat = 1;
-  rules.logistics = { ...(rules.logistics ?? {}), constructionTrucks: 1 };
+  rules.logistics = { ...(rules.logistics ?? {}), constructionTrucks: 1, maxConstructionShare: 0.5 };
   rules.artillery = { ...(rules.artillery ?? {}), spotterScatterMul: 1.2, friendlyDugInMul: 0.3, autoTargetClearance: 3, clearanceIgnoresDugIn: true };
   if (rules.retreat) rules.retreat.resumeFuelFraction = 0.7;
   rules.production = { enabled: true, maxQueue: 20 };

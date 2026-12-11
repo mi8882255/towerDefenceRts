@@ -42,7 +42,8 @@
       "dangerRadius": 3,
       "avoidVisibleThreats": true,
       "topUpStructures": true,
-      "constructionTrucks": 1
+      "constructionTrucks": 1,
+      "maxConstructionShare": 0.5
     },
     "fuel": {
       "enabled": true,
@@ -71,7 +72,8 @@
       "crews": {
         "enabled": true,
         "recruit": true,
-        "guardAfter": true
+        "guardAfter": true,
+        "recruitRadius": 45
       },
       "plans": {
         "enabled": true,
@@ -1571,7 +1573,7 @@
       "name": "Field Depot",
       "cost": 60,
       "hp": 120,
-      "storage": 100,
+      "storage": 200,
       "buildTime": 25,
       "crew": 2,
       "materials": 60,

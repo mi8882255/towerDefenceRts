@@ -225,6 +225,8 @@ export interface AiView {
     field?: { def: string; at: [number, number, number][] }[];
     /** phase 13: free 1x1 tiles off the road next to route points for camouflaged towers (ambush nests) [x, y, k] */
     nest?: { def: string; at: [number, number, number][] }[];
+    /** phase 18c: places next to route points for a forward base (barracks / fuel factory / ammo factory), same shape as `field`; long routes only */
+    fwd?: { def: string; at: [number, number, number][] }[];
   };
   /** phase 13: the direct route from my HQ to the opponent HQ, sampled every ~8 tiles (build anywhere only) */
   route?: [number, number][];

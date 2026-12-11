@@ -20,6 +20,15 @@ const { world, info } = generateWorldDetailed(base.world, {
   startMoney: 1500, income: 6, waves: 'mirrored', waveScale: Number(argOf('--waves') ?? 0),
 });
 console.error(`generated ${world.map.width}x${world.map.height} in ${Date.now() - t0} ms (attempts ${info.attempts}, lanes ${info.laneYs.join(',')})`);
+// phase 18c: faster early game — 8 starting builders (not 4), and each side starts a forward field depot ~25 tiles out
+// (in recruitRadius), so the first fuel hop and a place for trucks exist from t = 0. Fuel burn is not eased.
+const FWD_X = Number(argOf('--fwd-x') ?? 30), FWD_Y = Number(argOf('--fwd-y') ?? 146), EXTRA_BUILDERS = Number(argOf('--builders') ?? 8);
+for (const w of world.waves) {
+  if (w.at !== 0 || !w.builds?.length) continue;
+  const mirrored = w.side === 'enemy';
+  w.groups[0].count = EXTRA_BUILDERS;
+  w.builds.push({ defId: 'field_depot', x: mirrored ? world.map.width - 1 - FWD_X : FWD_X, y: FWD_Y });
+}
 world.meta = {
   name: 'Duel: Vast Lands',
   author: 'mapgen',

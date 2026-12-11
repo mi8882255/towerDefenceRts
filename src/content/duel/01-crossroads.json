@@ -46,7 +46,8 @@
       "crews": {
         "enabled": true,
         "recruit": true,
-        "guardAfter": true
+        "guardAfter": true,
+        "recruitRadius": 45
       },
       "camoRevealRange": 3,
       "plans": {
@@ -65,7 +66,8 @@
       "dangerRadius": 3,
       "topUpStructures": true,
       "constructionTrucks": 1,
-      "avoidVisibleThreats": true
+      "avoidVisibleThreats": true,
+      "maxConstructionShare": 0.5
     },
     "fuel": {
       "enabled": true,
@@ -1948,7 +1950,7 @@
       "materials": 60,
       "productionRate": 0,
       "produces": [],
-      "storage": 100,
+      "storage": 200,
       "truckUnit": "supply_truck",
       "truckCount": 0,
       "truckRebuildTime": 12,

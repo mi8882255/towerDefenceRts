@@ -1243,7 +1243,7 @@ describe('ScriptedAi phase 14c (logistics scaling, HQ defence, staging, plans)',
     v.mine.structures.push({ id: 99999, def: 'field_depot', x: Math.round(hx) + 40, y: Math.round(v.hq!.y), building: true, plan: ['builder'], crew: '0/2' });
     expect(ai.decide(v).commands.some((c) => c.type === 'sell')).toBe(false); // just seen
     const v2 = structuredClone(v);
-    v2.time = 300 + 200;
+    v2.time = 300 + 350;
     const sold = ai.decide(v2).commands.find((c) => c.type === 'sell');
     expect(sold).toMatchObject({ type: 'sell', entityId: 99999 });
     expect(priv(ai).stats.planCancels).toBe(1);
