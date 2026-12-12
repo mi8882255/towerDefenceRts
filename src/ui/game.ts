@@ -281,6 +281,8 @@ export class Game {
     }, {
       localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next,
       onDryClick: (kind) => this.cycleStranded(kind),
+      onAlertClick: (x, y) => { this.cam.centerOn(x, y); this.cam.clamp(this.sim.grid.width, this.sim.grid.height); },
+      onAttackPing: (x, y) => { this.pings.push({ x, y, at: performance.now() / 1000, attack: true }); },
       topExtra: () => fogControls(this.fog, { net: !!this.opts.net, spectator: this.localSide === null, onLevel: (f) => this.setFogLevel(f) }),
       moneySide: () => this.fog.viewer(),
       visibleAt: this.fog.visibleAt,
@@ -1296,6 +1298,7 @@ export class Game {
       const { state, defs, world } = this.sim;
       this.stranded = strandedUnits(state, defs, world.rules, this.localSide, world.rules.infiniteAmmo);
       const fuel = this.stranded.filter((u) => u.kind === 'fuel').length;
+      this.hud.refreshAttackBadge();
       this.hud.setAlerts(fuel, this.stranded.length - fuel, truckStats(state, defs, this.localSide));
     }
     return this.stranded;

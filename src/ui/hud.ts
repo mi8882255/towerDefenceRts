@@ -25,6 +25,8 @@ import { planQuota, productionEntries, truckUnits } from './site';
 import { entityStat } from '../core/stats';
 import type { TruckStats } from './ui18';
 import { isOwnTransport, nearestTransport, boardableIds, passengerCounts, seatInfo } from './ui20';
+import { ownAttackEvents, foldAlert, activeAlert, type AttackAlert, toggleStockType, selectedStockTypes, sortOptions, pendingOrder } from './ui22';
+import { stockableTypes } from '../core/logistics';
 import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
 export interface HudCallbacks {
@@ -75,6 +77,10 @@ export interface HudOptions {
   visibleAt?: (x: number, y: number) => boolean;
   /** phase 18b: click on the "out of fuel / ammo" badge — the game cycles the camera through such units */
   onDryClick?: (kind: 'fuel' | 'ammo') => void;
+  /** 22b: click on the "under attack" badge — jump the camera to (x, y) */
+  onAlertClick?: (x: number, y: number) => void;
+  /** 22b: an own structure was just attacked — brief ping on the map */
+  onAttackPing?: (x: number, y: number) => void;
 }
 
 /** Localised side name (Blue / Red). */
@@ -152,6 +158,9 @@ export class Hud {
   private fuelBadge!: HTMLElement;
   private ammoBadge!: HTMLElement;
   private truckEl!: HTMLElement;
+  /** 22b: "structure under attack" badge + the alert it shows */
+  private attackBadge!: HTMLElement;
+  private attackAlert: AttackAlert | null = null;
   /** 20b: transport whose disembarked units become the selection */
   private unloadFor: number | null = null;
   private alerts: { fuel: number; ammo: number; trucks: TruckStats } = { fuel: 0, ammo: 0, trucks: { total: 0, busy: 0, returning: 0, idle: 0, saturated: false } };
@@ -195,6 +204,8 @@ export class Hud {
     this.fuelBadge = h('button', { class: 'alert-badge hidden' });
     this.ammoBadge = h('button', { class: 'alert-badge ammo hidden' });
     this.truckEl = h('span', { class: 'truck-stat hidden' });
+    this.attackBadge = h('button', { class: 'alert-badge attack hidden', title: t('atk22.tip') });
+    this.attackBadge.addEventListener('click', () => { if (this.attackAlert) opts.onAlertClick?.(this.attackAlert.x, this.attackAlert.y); });
     this.fuelBadge.addEventListener('click', () => opts.onDryClick?.('fuel'));
     this.ammoBadge.addEventListener('click', () => opts.onDryClick?.('ammo'));
     this.timeEl = h('span', { class: 'time' });
@@ -245,7 +256,7 @@ export class Hud {
       this.side
         ? h('span', { class: `side-tag ${this.side}`, text: sideName(this.side), title: t('hud.youPlay', { side: sideName(this.side) }) })
         : h('span', { class: 'side-tag spectator', text: t('hud.spectator') }),
-      this.moneyEl, this.timeEl, speeds, this.netEl, this.fuelBadge, this.ammoBadge, this.truckEl, opts.topExtra?.(),
+      this.moneyEl, this.timeEl, speeds, this.netEl, this.attackBadge, this.fuelBadge, this.ammoBadge, this.truckEl, opts.topExtra?.(),
       h('div', { class: 'spacer' }),
       btn(t('hud.encyclopedia'), () => cb.openEncyclopedia(), { class: 'ghost', title: t('hud.encyclopediaTip') }),
       langSwitcher('lang-switch ghost'),
@@ -263,6 +274,16 @@ export class Hud {
     if (a.fuel === fuel && a.ammo === ammo && a.trucks.busy === trucks.busy && a.trucks.total === trucks.total && a.trucks.returning === trucks.returning && a.trucks.saturated === trucks.saturated) return;
     this.alerts = { fuel, ammo, trucks };
     this.renderAlerts();
+  }
+
+  /** 22b: hides the attack badge once the alert expires; call a few times a second. */
+  refreshAttackBadge(): void {
+    const a = activeAlert(this.attackAlert, this.sim.state.time);
+    if (!a) { this.attackAlert = null; this.attackBadge.classList.add('hidden'); return; }
+    const d = this.sim.defs.buildings.get(a.defId);
+    const name = d ? locName(d) : a.defId;
+    this.attackBadge.classList.remove('hidden');
+    this.attackBadge.textContent = a.hq ? t('atk22.badgeHq') : t('atk22.badge', { name }) + (a.count > 1 ? ` +${a.count - 1}` : '');
   }
 
   private renderAlerts(): void {
@@ -350,6 +371,21 @@ export class Hud {
     if (!me) return;
     const { state, defs } = this.sim;
     const ffImpacts: { x: number; y: number; r: number }[] = [];
+    // 22b: own structures under attack (core throttles per structure) -> toast + badge + ping
+    const atk = ownAttackEvents(events, me, (id) => defs.buildings.get(id)?.kind === 'hq');
+    if (atk.length) {
+      const r = foldAlert(this.attackAlert, atk, state.time);
+      this.attackAlert = r.alert;
+      for (const a of atk) this.opts.onAttackPing?.(a.x, a.y);
+      if (r.announce) {
+        const a = r.announce;
+        const d = defs.buildings.get(a.defId);
+        const name = d ? locName(d) : a.defId;
+        this.toast(a.hq ? t('atk22.hq') : a.count > 1 ? t('atk22.more', { name, n: a.count - 1 }) : t('atk22.other', { name }), a.hq ? 'warn' : 'info');
+        this.feedback('atk22', a.hq ? t('atk22.hq') : t('atk22.other', { name }), a.hq, 5);
+      }
+      this.refreshAttackBadge();
+    }
     for (const ev of events) {
       // 15c: own friendlyFire shells (matched shot -> impact by landing point); damage to own entities near their impact is flagged
       if (ev.type === 'shot') {
@@ -747,6 +783,24 @@ export class Hud {
     this.renderSingle(state.entities[live[0]]);
   }
 
+  /** 22b: toggles per stockable ammo type (fuel included), Auto, and the stored amounts. */
+  private stockTypesPanel(e: Entity): Node[] {
+    const { defs } = this.sim;
+    const ctx = statCtx(this.sim);
+    const name = (id: string) => { const d = defs.ammoTypes.get(id); return d ? locName(d) : id; };
+    const opts = sortOptions(stockableTypes(ctx, e), name);
+    if (!opts.length) return [h('h4', { text: t('stk22.title'), title: t('stk22.tip') }), h('div', { class: 'muted small-text', text: t('stk22.none') })];
+    const sel = selectedStockTypes(e, opts);
+    const set = (types: string[] | null) => this.cb.issue({ type: 'setStockTypes', side: e.side, entityId: e.id, types });
+    const row = h('div', { class: 'row wrap seg', title: t('stk22.tip') },
+      btn(t('stk22.auto'), () => set(null), { class: `small ghost${sel.length ? '' : ' active'}`, title: t('stk22.autoTip') }));
+    for (const id of opts) {
+      row.append(btn(`${name(id)} ${Math.floor(e.ammo[id] ?? 0)}`, () => set(toggleStockType(sel, id)), { class: `small${sel.includes(id) ? ' active' : ''}`, title: name(id) }));
+    }
+    return [h('h4', { text: t('stk22.title'), title: t('stk22.tip') }),
+      h('div', { class: 'muted small-text', text: sel.length ? t('stk22.cur', { list: sel.map(name).join(', ') }) : t('stk22.curAuto') }), row];
+  }
+
   private renderSingle(e: Entity): void {
     const { defs, state, world } = this.sim;
     const def = defOf(defs, e);
@@ -786,7 +840,13 @@ export class Hud {
       const base = e.rearmAtId != null ? state.entities[e.rearmAtId] : undefined;
       const where = base && (e.state === 'retreating' || e.state === 'rearming') ? ` → ${this.defName(base)} #${base.id}` : '';
       const cls = e.state === 'retreating' || e.state === 'rearming' ? 'tag warn' : e.state === 'holding' ? 'tag good' : 'tag';
-      children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.state') }), h('span', { class: cls, text: st + where })));
+      const po = pendingOrder(e);
+      let then = '';
+      if (po) {
+        const tg = po.targetId !== undefined ? state.entities[po.targetId] : undefined;
+        then = ' · ' + t('rearm22.then', { order: t(`rearm22.${po.kind}`, { at: po.at ?? '', name: tg ? `${this.defName(tg)} #${tg.id}` : `#${po.targetId}` }) });
+      }
+      children.push(h('div', { class: 'row' }, h('span', { class: 'lbl', text: t('hud.state') }), h('span', { class: cls, text: st + where + then })));
     }
     if (e.kind === 'unit') children.push(...unitOrderInfo(this.sim, e));
     else { children.push(...structureInfo(this.sim, e)); children.push(...productionList(this.ordersUi, e)); }
@@ -867,7 +927,7 @@ export class Hud {
     const costs = [...ups.map((u) => defs.upgrades.get(u)?.cost ?? 0), ...world.units.map((u) => u.cost)];
     const key = [
       e.upgrading ? `${e.upgrading.upgradeId}:${Math.ceil(e.upgrading.remaining)}:${e.upgrading.materialsNeeded}` : '', e.extraTrucks ?? 0, bDef?.maxExtraTrucks ? trucksOwned(state, e.id) : '',
-      e.stockTarget ?? '', bDef?.kind === 'depot' ? Math.floor(Object.values(e.ammo).reduce((a, b) => a + b, 0) / 10) : '',
+      e.stockTarget ?? '', e.stockTypes?.join('+') ?? '', bDef?.kind === 'depot' ? Math.floor(Object.values(e.ammo).reduce((a, b) => a + b, 0) / 10) : '',
       e.carrying ? e.carrying.length : '-', e.kind === 'unit' && own ? seatInfo(defs, state, e).walking : '',
       e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, !!e.planned, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
@@ -957,6 +1017,9 @@ export class Hud {
       children.push(h('h4', { text: t('stock17.title', { pct: stockPct(cur) }), title: t('stock17.tip') }),
         h('div', { class: 'muted small-text', text: `${t('stock17.cur', { have, cap })} · ${cap > 0 ? stockPct(have / cap) : 0}%` }), row);
     }
+
+    // 22b: stored ammo types of depots / airfields (also plans and sites)
+    if (own && sendsUnits && (bDef?.kind === 'depot' || bDef?.kind === 'airfield') && bDef.storage > 0) children.push(...this.stockTypesPanel(e));
 
     // local upgrades
     if (own && ups.length && e.kind !== 'unit' && !e.planned) {

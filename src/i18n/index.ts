@@ -19,6 +19,7 @@ import { UI16_DICT } from './dict-ui16';
 import { UI17_DICT } from './dict-ui17';
 import { UI18_DICT } from './dict-ui18';
 import { UI20_DICT } from './dict-ui20';
+import { UI22_DICT } from './dict-ui22';
 
 export type Lang = 'en' | 'ru' | 'uk';
 export const LANGS: readonly Lang[] = ['en', 'ru', 'uk'];
@@ -30,7 +31,7 @@ export type Dict = Record<string, string>;
 export type DictSet = Record<Lang, Dict>;
 
 const DICTS: DictSet = { en: {}, ru: {}, uk: {} };
-for (const set of [UI_DICT, EDITOR_DICT, ORDERS_DICT, FOG_DICT, SIMPLE_DICT, MAPGEN_DICT, UI12_DICT, UI13_DICT, UI14_DICT, UI15_DICT, UI16_DICT, UI17_DICT, UI18_DICT, UI20_DICT]) for (const l of LANGS) Object.assign(DICTS[l], set[l]);
+for (const set of [UI_DICT, EDITOR_DICT, ORDERS_DICT, FOG_DICT, SIMPLE_DICT, MAPGEN_DICT, UI12_DICT, UI13_DICT, UI14_DICT, UI15_DICT, UI16_DICT, UI17_DICT, UI18_DICT, UI20_DICT, UI22_DICT]) for (const l of LANGS) Object.assign(DICTS[l], set[l]);
 
 /** All dictionaries merged (tests check that ru / uk cover every en key). */
 export function dictionaries(): DictSet {
