@@ -133,6 +133,19 @@ function advance(g: Game, seconds: number, mine: Command[] = []): GameEvent[] {
     const queueBefore = [...(side.queue ?? [])];
     const prodBefore = (side.production ?? []).map((it) => ({ it, left: it.left }));
     const events = sim.step();
+    // sp-K playtest metrics: per-side deliveries / out-of-ammo / out-of-fuel (cumulative, meta.m23)
+    { const m = ((meta as unknown as { m23?: Record<string, Record<string, number>> }).m23 ??= {});
+      for (const ev of events) {
+        if (ev.type === 'delivered') {
+          const tr = sim.state.entities[ev.truckId]; const to = sim.state.entities[ev.toId];
+          if (!tr) continue; const ms = (m[tr.side] ??= {});
+          ms.deliv = (ms.deliv ?? 0) + 1; ms.rounds = (ms.rounds ?? 0) + ev.rounds;
+          const k = to ? (to.kind === 'unit' ? 'toUnit' : 'toBldg') : 'toGone'; ms[k] = (ms[k] ?? 0) + 1;
+        } else if (ev.type === 'outOfAmmo' || ev.type === 'outOfFuel' || ev.type === 'retreat') {
+          const u = sim.state.entities[ev.entityId]; if (!u) continue; const ms = (m[u.side] ??= {});
+          const k = ev.type === 'retreat' ? 'retreat_' + ev.reason : ev.type; ms[k] = (ms[k] ?? 0) + 1;
+        }
+      } }
     meta.stats.spent += spentDelta(g, pending, queueBefore, prodBefore, events, dt);
     out.push(...events);
   }
