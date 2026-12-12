@@ -352,7 +352,7 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
   // phase 20a: transports carrying / waiting for passengers
   const tr = ents.filter((e) => e.side === me && e.carrying !== undefined);
   if (tr.length) lines.push('ABOARD: ' + tr.map((t) => `${t.defId}#${t.id}@${r0(t.x)},${r0(t.y)} [${t.carrying!.map((id) => `${sim.state.embarked?.[id]?.defId ?? '?'}#${id}`).join(' ') || 'waiting'}]`).join('; '));
-  lines.push(`ENEMY UNITS(${eU.length}): ` + (clusters.slice(0, 8).map((c) => `@${r0(c.x / c.n)},${r0(c.y / c.n)} ${fmtCounts(c.t)} [${fmtCounts(c.st)}]`).join('; ') || '-'));
+  lines.push(`ENEMY UNITS(${eU.length}): ` + (clusters.slice(0, 16).map((c) => `@${r0(c.x / c.n)},${r0(c.y / c.n)} ${fmtCounts(c.t)} [${fmtCounts(c.st)}]`).join('; ') || '-'));
 
   // events
   const lost: Record<string, number> = {}, killed: Record<string, number> = {};
