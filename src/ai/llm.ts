@@ -146,14 +146,14 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
           const from = ok(asked) ? asked : Object.values(state.entities).filter((e) => e.side === side && ok(e)).sort((a, b) => a.id - b.id)[0];
           if (!from) { drop(`${unitId} needs a finished ${need}`); break; }
           if (!afford(u.cost)) { drop(`cannot afford ${unitId}`); break; }
-          commands.push({ type: 'spawnUnit', side, unitId, fromId: from.id, ...(o.hold === true ? { hold: true } : {}) });
+          commands.push({ type: 'spawnUnit', side, unitId, fromId: from.id, ...(o.hold === true ? { hold: true } : {}), ...(o.march === true ? { march: true } : {}) });
           break;
         }
         const sp = str(o.spawnId);
         const spawn = sp ? ownSpawns.find((s) => s.id === sp) : ownSpawns[0];
         if (!spawn) { drop(`unknown spawn '${String(o.spawnId)}'`); break; }
         if (!afford(u.cost)) { drop(`cannot afford ${unitId}`); break; }
-        commands.push({ type: 'spawnUnit', side, unitId, spawnId: spawn.id, ...(o.hold === true ? { hold: true } : {}) });
+        commands.push({ type: 'spawnUnit', side, unitId, spawnId: spawn.id, ...(o.hold === true ? { hold: true } : {}), ...(o.march === true ? { march: true } : {}) });
         break;
       }
       case 'research': {
@@ -322,7 +322,7 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  move x,y = go there and hold (attack:true = attack-move: stop and fight what it meets, false = only return fire); hold = stand and fight here;',
     '  resupply = go to a base, refill ammo / fuel / hp, then come back. Route a strike through the lanes waypoints "w" (cheaper "c" and fewer enemy towers "t" are better;',
     '  switch lane after a failed push), then resume; recall units with move attack:true when my HQ is hit (enemy.groups near=true). spawnUnit hold:true = the new unit waits',
-    '  where it appears (stage a group, then send it together). queue = a build / research / spawnUnit / upgradeEntity cmd that runs when affordable (see "queue" in the state, max 10); unqueue by index.',
+    '  where it appears (stage a group, then send it together; in an RTS world (state has "rts") a new unit without hold / guard / rally holds at its launch point anyway, march:true makes it go to fight at once). queue = a build / research / spawnUnit / upgradeEntity cmd that runs when affordable (see "queue" in the state, max 10); unqueue by index.',
     '- Phase 13 (state has "rts"): rts.crews = a building / tower is built only while builders (units with ab "build", e.g. infantry) work at the site (structure crew "n/crew"),',
     '  and needs materials from trucks; order them with construct siteId (an own unfinished structure). Build anywhere: spots.field = field depots (x,y,k = places along "route" from my HQ',
     '  towards the enemy; put one behind the advancing army so units can resupply), spots.nest = camouflaged towers (hidden until they fire) beside the enemy supply route.',
@@ -378,11 +378,11 @@ function replySchema(view: AiView, max: number): Record<string, unknown> {
   const fromSpawn = view.units.filter((u) => !u.needs).map((u) => u.id);
   const fromBuilding = view.units.filter((u) => u.needs && view.launch[u.needs]?.length);
   if (fromSpawn.length && view.spawns.length) {
-    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromSpawn), spawnId: e(view.spawns), hold: { type: 'boolean' } }, required: ['type', 'unitId', 'spawnId'] });
+    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromSpawn), spawnId: e(view.spawns), hold: { type: 'boolean' }, march: { type: 'boolean' } }, required: ['type', 'unitId', 'spawnId'] });
   }
   if (fromBuilding.length) {
     const ids = [...new Set(fromBuilding.flatMap((u) => view.launch[u.needs!]))];
-    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromBuilding.map((u) => u.id)), fromId: { type: 'integer', enum: ids }, hold: { type: 'boolean' } }, required: ['type', 'unitId', 'fromId'] });
+    variants.push({ type: 'object', properties: { type: { const: 'spawnUnit' }, unitId: e(fromBuilding.map((u) => u.id)), fromId: { type: 'integer', enum: ids }, hold: { type: 'boolean' }, march: { type: 'boolean' } }, required: ['type', 'unitId', 'fromId'] });
   }
   variants.push(
     { type: 'object', properties: { type: { const: 'setProduction' }, entityId: { type: 'integer' }, ammoTypeId: { type: ['string', 'null'] } }, required: ['type', 'entityId', 'ammoTypeId'] },

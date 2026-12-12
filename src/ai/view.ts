@@ -312,6 +312,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const eUnits: Record<string, number> = {};
   const byArmor: Record<string, number> = {};
   let air = 0;
+  const airIds: number[] = [];
   const raw: { x: number; y: number; air: boolean; def: string }[] = [];
   for (const e of theirs) {
     if (e.kind !== 'unit') continue;
@@ -321,7 +322,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (stealth > 0 && !observers.some((o) => o.acc >= stealth && Math.hypot(o.x - e.x, o.y - e.y) <= o.r)) continue;
     countInto(eUnits, e.defId);
     countInto(byArmor, u.armorClass);
-    if (e.layer === 'air') air++;
+    if (e.layer === 'air') { air++; airIds.push(e.id as number); }
     raw.push({ x: e.x, y: e.y, air: e.layer === 'air', def: e.defId });
   }
   const clusters: { sx: number; sy: number; n: number; air: boolean; types: Record<string, number> }[] = [];
@@ -680,7 +681,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     airArmor,
     mine: { structures, units: myUnits, squads, army, ...(myTrucks?.length ? { trucks: myTrucks } : {}), ...(aboard ? { aboard } : {}) },
     enemy: {
-      units: eUnits, byArmor, air, groups, towers: eTowers, antiAir, structs: eStructs,
+      units: eUnits, byArmor, air, ...(airIds.length ? { airIds } : {}), groups, towers: eTowers, antiAir, structs: eStructs,
       ...(trucks.length ? { trucks: trucks.slice(0, 6), truckDefs: [...truckDefs] } : {}),
       ...(tpos.length ? { tpos } : {}),
       ...(bldgs.length ? { bldgs } : {}),

@@ -76,8 +76,10 @@ const DEPOT_FOE_PAD = 12; // phase 19b: a depot keeps this far outside a (rememb
 const DEPOT_FOE_R = 30; // ... and this far from a standing opponent group
 const AA_FWD_R = 14; // phase 19b: a forward site has flak within this many tiles
 const AA_FWD_MAX = 4;
-const AA_PER_AIR = 2; // phase 20c: mobile AA units wanted per enemy aircraft seen
+const AA_PER_AIR = 1.5; // phase 21b: mobile AA units wanted (alive + queued) per DISTINCT enemy aircraft seen recently
 const AA_UNITS_MAX = 10;
+const AA_WINDOW = 300; // an aircraft not seen for this long no longer counts; no air seen for AA_WINDOW s = no mobile AA wanted
+const AA_BACK = 4; // the escort AA follows the wave's centroid this many tiles back
 /** phase 20c: builders ride a supply truck to a far plan (long routes only) */
 const FERRY_ROUTE = 150; // route length from which builders are ferried
 const FERRY_DIST = 60; // the plan is this far from the nearest free builder
@@ -178,6 +180,13 @@ const sum = (d: Dps, keys: Iterable<string>) => { let s = 0; for (const k of key
 
 export class ScriptedAi implements AiController {
   private seenAir = 0;
+  /** phase 21b: enemy aircraft by entity id -> last time seen; AA built (time) in the rolling window */
+  private airSeen = new Map<number, number>();
+  private aaBuiltAt: number[] = [];
+  private aaPost = new Map<number, number>();
+  private reserveDug = new Set<number>();
+  private heldSince = new Map<number, number>();
+  private aaAt = new Map<number, number>();
   private seenArmor: Record<string, number> = {};
   private lastSayAt = -Infinity;
   private spawnIdx = 0;
@@ -285,6 +294,7 @@ export class ScriptedAi implements AiController {
 
     // ---- memory of what the opponent fields (decays slowly)
     this.seenAir = Math.max(this.seenAir * 0.95, v.enemy.air);
+    this.trackAir(v);
     for (const k of Object.keys(this.seenArmor)) this.seenArmor[k] *= 0.95;
     for (const [ac, n] of Object.entries(v.enemy.byArmor)) this.seenArmor[ac] = Math.max(this.seenArmor[ac] ?? 0, n);
 
@@ -740,6 +750,14 @@ export class ScriptedAi implements AiController {
     const home = v.hq;
     const foe = v.enemyHq;
 
+    // phase 21b: anti-air units by kind. tracked (spaa) trails the armour in a wave; foot (manpads) never joins the assault: it garrisons my depots / forward bases
+    const aaKind = new Map<string, 'trk' | 'foot'>();
+    if (v.rts) for (const u of v.units) {
+      const a = sum(u.dps, v.airArmor), all = Object.values(u.dps).reduce((x, y) => x + y, 0);
+      if (a > 0 && a >= 0.5 * all) aaKind.set(u.id, u.foot ? 'foot' : 'trk');
+    }
+    this.aaGarrison(v, army.filter((a) => aaKind.get(a.def) === 'foot' && !a.away && !a.bld && !this.defending.has(a.id) && this.owned.has(a.id)), order, unitDef);
+
     const rts0 = !!v.rts;
     // ---- waves: forget the dead; a wiped wave marks its lane as failed
     for (const w of [...this.waves]) {
@@ -820,13 +838,18 @@ export class ScriptedAi implements AiController {
 
     // ---- the reserve: owned, not marching, not defending (bought with hold; anything without an order holds where it is)
     const mineArmy = army.filter((a) => this.owned.has(a.id));
-    const reserve = mineArmy.filter((a) => !a.away && !this.launched.has(a.id) && !this.defending.has(a.id) && !this.special.has(a.id));
+    const reserve = mineArmy.filter((a) => !a.away && !this.launched.has(a.id) && !this.defending.has(a.id) && !this.special.has(a.id) && aaKind.get(a.def) !== 'foot');
     this.raid(v, reserve, byId, unitDef, !!threat, order);
     for (let i = reserve.length - 1; i >= 0; i--) if (this.special.has(reserve[i].id)) reserve.splice(i, 1);
     const lost = reserve.filter((a) => !a.o && !ordered.has(a.id)).map((a) => a.id);
     // units without an order: dig in together where the reserve stands if they can (armour at home), else hold
     const canDig = (a: { def: string }) => !!unitDef.get(a.def)?.ab?.includes('entrench');
-    const digIds = reserve.filter((a) => lost.includes(a.id) && canDig(a)).map((a) => a.id);
+    // phase 21b: a new unit of an RTS world holds at its spawn (core 21a) rather than marching: the reserve digs in once, after its first hold
+    for (const id of this.reserveDug) if (!byId.has(id)) this.reserveDug.delete(id);
+    for (const a of reserve) if (!this.heldSince.has(a.id)) this.heldSince.set(a.id, v.time);
+    for (const id of this.heldSince.keys()) if (!byId.has(id)) this.heldSince.delete(id);
+    const digIds = reserve.filter((a) => canDig(a) && (lost.includes(a.id) || (rts0 && a.o === 'h' && !this.reserveDug.has(a.id) && !ordered.has(a.id) && v.time - (this.heldSince.get(a.id) ?? v.time) >= 20))).map((a) => a.id);
+    for (const id of digIds) this.reserveDug.add(id);
     if (digIds.length) {
       const cx = reserve.reduce((a, u) => a + u.x, 0) / reserve.length, cy = reserve.reduce((a, u) => a + u.y, 0) / reserve.length;
       order(digIds, { type: 'entrench', x: cx, y: cy });
@@ -953,7 +976,18 @@ export class ScriptedAi implements AiController {
     // ---- waves on the march: the next waypoint once most of the wave is there; stragglers are sent after it;
     //      past the last waypoint (or on the direct lane) the default assault takes over (they path to the HQ, entrench units dig in)
     for (const w of this.waves) {
-      const mem = [...w.ids].map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && !a.away && !this.defending.has(a.id));
+      const mem0 = [...w.ids].map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && !a.away && !this.defending.has(a.id));
+      // phase 21b: tracked AA does not lead: it follows the centroid of the rest of the wave AA_BACK tiles toward home (it neither steers nor gates the wave)
+      const mem = mem0.filter((a) => aaKind.get(a.def) !== 'trk');
+      const escorts = mem0.filter((a) => aaKind.get(a.def) === 'trk');
+      if (escorts.length) {
+        const ref = mem.length ? mem : escorts;
+        const cx = ref.reduce((t, a) => t + a.x, 0) / ref.length, cy = ref.reduce((t, a) => t + a.y, 0) / ref.length;
+        const hx = home?.x ?? cx, hy = home?.y ?? cy, d = Math.hypot(hx - cx, hy - cy) || 1;
+        const tx = Math.round(cx + ((hx - cx) / d) * Math.min(AA_BACK, d)), ty = Math.round(cy + ((hy - cy) / d) * Math.min(AA_BACK, d));
+        const go = escorts.filter((a) => Math.hypot(a.x - tx, a.y - ty) > 3 && v.time - (this.aaAt.get(a.id) ?? -Infinity) >= 4);
+        if (go.length && order(go.map((a) => a.id), { type: 'move', x: tx, y: ty, attack: false })) for (const a of go) this.aaAt.set(a.id, v.time);
+      }
       if (!mem.length) continue;
       if (w.sp) { this.stageWave(v, w, mem, unitDef, cmds, order); continue; }
       if (w.wp >= w.wps.length) {
@@ -987,10 +1021,12 @@ export class ScriptedAi implements AiController {
     // phase 20c: mobile anti-air only once enemy air was seen, sized to the aircraft count (AA_PER_AIR per aircraft, at most AA_UNITS_MAX),
     // split between a tracked escort for the armour columns (spaa) and a foot one for infantry / depots (manpads): the cheap one no longer floods the army
     const airOf = (u: AiUnitInfo) => airDps(u) / u.cost;
-    const aaCands = this.seenAir > 0.5 ? [...ground].filter((u) => airDps(u) > 0) : [];
+    const aaCands = this.airSeen.size > 0 ? [...ground].filter((u) => airDps(u) > 0) : [];
     const aaTrk = aaCands.filter((u) => !v.rts || !u.foot).sort((a, b) => airOf(b) - airOf(a))[0];
     const aaFoot = !v.rts ? undefined : aaCands.filter((u) => !!u.foot).sort((a, b) => airOf(b) - airOf(a))[0];
-    const aaWant = !v.rts ? Infinity : this.seenAir > 0.5 ? Math.min(AA_UNITS_MAX, Math.ceil(AA_PER_AIR * this.seenAir)) : 0;
+    this.aaBuiltAt = this.aaBuiltAt.filter((t) => v.time - t < 2 * AA_WINDOW);
+    // losses are replaced only within a rolling budget (the cap alone let ~37 AA units be built over a game as they died one by one)
+    const aaWant = !v.rts ? Infinity : this.aaBuiltAt.length >= 2 * AA_UNITS_MAX ? 0 : this.aaWanted();
     const aaIds = new Set([aaTrk?.id, aaFoot?.id].filter((x): x is string => !!x));
     let aaHave = army.filter((a) => aaIds.has(a.def)).length;
     for (const [d, c] of pi.byDef) if (aaIds.has(d)) aaHave += Math.round(c / (unitDef.get(d)?.cost ?? 1));
@@ -998,7 +1034,7 @@ export class ScriptedAi implements AiController {
     const unitCanDig = (u: AiUnitInfo) => !!u.ab?.includes('entrench');
     let spent = 0;
     let bought = false;
-    const aaShare = aaHave < aaWant ? (this.seenAir > 3 ? 0.25 : 0.15) : 0; // phase 19b: more anti-air units while many aircraft are seen
+    const aaShare = aaHave < aaWant ? (this.airSeen.size > 3 ? 0.25 : 0.15) : 0; // phase 19b: more anti-air units while many aircraft are seen
     const nAA = [aaTrk, aaFoot].filter((u) => !!u).length;
     const fracs: [AiUnitInfo | undefined, number][] = aaShare > 0 && nAA > 0
       ? [[strike, 0.7 - aaShare], [escort, 0.3], ...[aaTrk, aaFoot].filter((u) => !!u).map((u): [AiUnitInfo | undefined, number] => [u, aaShare / nAA])]
@@ -1014,11 +1050,11 @@ export class ScriptedAi implements AiController {
       if (!pick || budget - spent < pick.cost) break;
       const src = this.source(v, pick, pi.load);
       if (!src) { if (pick.needs && budget - spent >= pick.cost + 150) this.needSite = pick.needs; break; } // every launch site already has its queue: no overqueueing
-      cmds.push({ type: 'spawnUnit', side, unitId: pick.id, ...src.ref, ...(unitCanDig(pick) || ('fromId' in src.ref && v.time - (this.rallied.get(src.ref.fromId) ?? Infinity) >= 1) ? {} : { hold: true }) });
+      cmds.push({ type: 'spawnUnit', side, unitId: pick.id, ...src.ref, ...(!v.rts && unitCanDig(pick) || ('fromId' in src.ref && v.time - (this.rallied.get(src.ref.fromId) ?? Infinity) >= 1) ? {} : { hold: true }) });
       pi.load.set(src.site, (pi.load.get(src.site) ?? 0) + 1);
       spent += pick.cost;
       left -= pick.cost;
-      if (aaIds.has(pick.id)) { aaHave++; this.stats.aaBuilt++; }
+      if (aaIds.has(pick.id)) { aaHave++; this.stats.aaBuilt++; this.aaBuiltAt.push(v.time); }
       staged.set(pick.id, (staged.get(pick.id) ?? 0) + pick.cost);
       if (v.rts?.prod) {
         const c = this.pendingP.get(pick.id);
@@ -1056,6 +1092,49 @@ export class ScriptedAi implements AiController {
       }
     }
     for (const id of [...this.planSeen.keys()]) if (!now.has(id)) this.planSeen.delete(id);
+  }
+
+  /** Phase 21b: foot AA garrisons the (forward-most) finished depots, entrenched; the rest stay home. */
+  private aaGarrison(
+    v: AiView, units: AiArmyUnit[], order: (ids: number[], o: Extract<Command, { type: 'orderUnits' }>['order']) => boolean, unitDef: Map<string, AiUnitInfo>,
+  ): void {
+    for (const id of [...this.aaPost.keys()]) if (!units.some((u) => u.id === id)) this.aaPost.delete(id);
+    if (!units.length) return;
+    const kind = new Map(v.buildings.map((b) => [b.id, b.kind]));
+    const arcOf = (q: { x: number; y: number }) => (this.g ? this.project(q.x + 0.5, q.y + 0.5).arc : 0);
+    const posts = v.mine.structures.filter((q) => !q.building && !q.plan && kind.get(q.def) === 'depot')
+      .sort((a, b) => arcOf(b) - arcOf(a) || a.id - b.id).slice(0, 3);
+    const spot = (id: number): { x: number; y: number } | null => {
+      if (!posts.length) return v.hq ? { x: v.hq.x, y: v.hq.y } : null;
+      const q = posts[id % posts.length];
+      return { x: q.x + 1, y: q.y + 1 };
+    };
+    for (const u of units) {
+      const at = spot(u.id);
+      if (!at) continue;
+      const key = Math.round(at.x) * 1000 + Math.round(at.y);
+      if (this.aaPost.get(u.id) === key && (u.o === 'e' || u.o === 'm')) continue; // already on its way / dug in
+      if (v.time - (this.aaAt.get(u.id) ?? -Infinity) < 8) continue;
+      const dig = !!unitDef.get(u.def)?.ab?.includes('entrench');
+      if (order([u.id], dig ? { type: 'entrench', x: Math.round(at.x), y: Math.round(at.y) } : { type: 'move', x: Math.round(at.x), y: Math.round(at.y), attack: true })) {
+        this.aaPost.set(u.id, key); this.aaAt.set(u.id, v.time);
+      }
+    }
+  }
+
+  /** Phase 21b: distinct enemy aircraft seen within AA_WINDOW s (by id; repeat sightings of the same plane count once). */
+  private trackAir(v: AiView): number {
+    const ids = v.enemy.airIds;
+    if (ids) for (const id of ids) this.airSeen.set(id, v.time);
+    else if (v.enemy.air > 0) for (let i = 0; i < v.enemy.air; i++) this.airSeen.set(-1 - i, v.time); // no ids (old view): by count
+    let n = 0;
+    for (const [id, t] of this.airSeen) { if (v.time - t > AA_WINDOW) this.airSeen.delete(id); else n++; }
+    return n;
+  }
+
+  /** Mobile AA wanted (alive + queued): AA_PER_AIR per distinct aircraft seen recently, at most AA_UNITS_MAX; 0 when no air was seen for AA_WINDOW s. */
+  aaWanted(): number {
+    return this.airSeen.size ? Math.min(AA_UNITS_MAX, Math.ceil(AA_PER_AIR * this.airSeen.size)) : 0;
   }
 
   /** Diagnostics (phase 17d): route length, arc of my last supply point, the furthest staging arc of the waves, route index. */

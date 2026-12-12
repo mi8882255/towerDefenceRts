@@ -202,6 +202,8 @@ export interface AiView {
     byArmor: Record<string, number>;
     /** visible aircraft */
     air: number;
+    /** phase 21b: entity ids of the visible aircraft (the AI counts distinct aircraft, not repeat sightings) */
+    airIds?: number[];
     /** up to 6 biggest clusters */
     groups: AiEnemyGroup[];
     /** opponent towers by def id */
