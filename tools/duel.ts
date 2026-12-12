@@ -240,6 +240,16 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
       c.fraction ??= null;
       break;
+    case 'embark': { // phase 20a: foot units board an own transport (costOf 0)
+      if (!mineId(c.transportId)) return { err: `transport ${c.transportId} is not mine` };
+      if (!Array.isArray(c.unitIds) || !c.unitIds.length) return { err: 'unitIds must be a non-empty array' };
+      c.unitIds = (c.unitIds as unknown[]).filter((id) => mineId(id));
+      if (!(c.unitIds as unknown[]).length) return { err: 'no unitIds mine/alive' };
+      break;
+    }
+    case 'disembark':
+      if (!mineId(c.transportId)) return { err: `transport ${c.transportId} is not mine` };
+      break;
     default:
       return { err: `unknown command type ${c.type}` };
   }
@@ -339,6 +349,9 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
     c.x += e.x; c.y += e.y; c.n++; inc(c.t, e.defId); inc(c.st, (e.state ?? '?') + (e.guardOf ? '/guard' : ''));
   }
   clusters.sort((a, b) => b.n - a.n);
+  // phase 20a: transports carrying / waiting for passengers
+  const tr = ents.filter((e) => e.side === me && e.carrying !== undefined);
+  if (tr.length) lines.push('ABOARD: ' + tr.map((t) => `${t.defId}#${t.id}@${r0(t.x)},${r0(t.y)} [${t.carrying!.map((id) => `${sim.state.embarked?.[id]?.defId ?? '?'}#${id}`).join(' ') || 'waiting'}]`).join('; '));
   lines.push(`ENEMY UNITS(${eU.length}): ` + (clusters.slice(0, 8).map((c) => `@${r0(c.x / c.n)},${r0(c.y / c.n)} ${fmtCounts(c.t)} [${fmtCounts(c.st)}]`).join('; ') || '-'));
 
   // events
@@ -366,7 +379,7 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
   for (const ev of events) {
     switch (ev.type) {
       case 'destroyed':
-        if (ev.side === me) { inc(lost, ev.defId + (ev.cause === 'fuel' ? '(crash)' : '') + (process.env.DUEL_LOSSPOS ? `@${Math.round(ev.x)},${Math.round(ev.y)}` : '')); inc(meta.stats.losses, ev.defId); }
+        if (ev.side === me) { inc(lost, ev.defId + (ev.cause === 'fuel' ? '(crash)' : ev.cause === 'transport' ? '(aboard)' : '') + (process.env.DUEL_LOSSPOS ? `@${Math.round(ev.x)},${Math.round(ev.y)}` : '')); inc(meta.stats.losses, ev.defId); }
         else { inc(killed, ev.defId); inc(meta.stats.kills, ev.defId); }
         break;
       case 'commandRejected':

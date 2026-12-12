@@ -52,7 +52,7 @@
       "camoRevealRange": 3,
       "plans": {
         "enabled": true,
-        "maxPlans": 4
+        "maxPlans": 8
       },
       "guardKeepBuilders": 2,
       "guardMaxNonCombat": 1,
@@ -466,9 +466,9 @@
       "name": "Flak Gun",
       "range": 6,
       "minRange": 0,
-      "reloadTime": 0.4,
+      "reloadTime": 0.6,
       "projectileSpeed": 30,
-      "accuracy": 0.8,
+      "accuracy": 0.65,
       "ammoPerShot": 1,
       "ammoTypes": [
         "aa_flak"
@@ -695,6 +695,64 @@
           "name": "Батарейні гармати"
         }
       }
+    },
+    {
+      "id": "spaa_gun",
+      "name": "SPAA Gun",
+      "range": 5,
+      "minRange": 0,
+      "reloadTime": 0.8,
+      "projectileSpeed": 30,
+      "accuracy": 0.75,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "aa_flak"
+      ],
+      "targets": [
+        "air"
+      ],
+      "damageMul": 1,
+      "fireArc": 360,
+      "indirect": false,
+      "scatter": 0,
+      "friendlyFire": false,
+      "loc": {
+        "ru": {
+          "name": "Зенитная установка"
+        },
+        "uk": {
+          "name": "Зенітна установка"
+        }
+      }
+    },
+    {
+      "id": "manpads_launcher",
+      "name": "MANPADS",
+      "range": 4,
+      "minRange": 0,
+      "reloadTime": 2,
+      "projectileSpeed": 12,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "missiles"
+      ],
+      "targets": [
+        "air"
+      ],
+      "damageMul": 1,
+      "fireArc": 360,
+      "indirect": false,
+      "scatter": 0,
+      "friendlyFire": false,
+      "loc": {
+        "ru": {
+          "name": "ПЗРК"
+        },
+        "uk": {
+          "name": "ПЗРК"
+        }
+      }
     }
   ],
   "towers": [
@@ -786,7 +844,7 @@
       "weapons": [
         "flak_gun"
       ],
-      "ammoCapacity": 300,
+      "ammoCapacity": 120,
       "infiniteAmmo": false,
       "color": "#4682b4",
       "description": "Anti-aircraft gun: fast flak bursts against planes, drones and helicopters. Cannot hit ground targets, so cover it with other towers; radar is needed to see stealth drones.",
@@ -998,7 +1056,9 @@
         "build"
       ],
       "requiresBuilding": "barracks",
-      "produceTime": 2.5
+      "produceTime": 2.5,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "apc",
@@ -1048,7 +1108,9 @@
         "entrench"
       ],
       "requiresBuilding": "barracks",
-      "produceTime": 15
+      "produceTime": 15,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "tank",
@@ -1098,7 +1160,9 @@
         "entrench"
       ],
       "requiresBuilding": "barracks",
-      "produceTime": 28
+      "produceTime": 28,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "buggy",
@@ -1146,7 +1210,9 @@
       "fuelPerShot": 0,
       "abilities": [],
       "requiresBuilding": "barracks",
-      "produceTime": 12
+      "produceTime": 12,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "attack_plane",
@@ -1193,7 +1259,9 @@
       "fuelPerShot": 0,
       "abilities": [],
       "requiresBuilding": "airfield",
-      "produceTime": 45
+      "produceTime": 45,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "bomber",
@@ -1240,7 +1308,9 @@
       "fuelPerShot": 0,
       "abilities": [],
       "requiresBuilding": "airfield",
-      "produceTime": 45
+      "produceTime": 45,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "stealth_drone",
@@ -1287,13 +1357,15 @@
       "fuelPerShot": 0,
       "abilities": [],
       "requiresBuilding": "airfield",
-      "produceTime": 45
+      "produceTime": 45,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "supply_truck",
       "name": "Supply Truck",
       "cost": 100,
-      "hp": 150,
+      "hp": 90,
       "armorClass": "light",
       "turnRate": 120,
       "detectionRange": 3,
@@ -1332,7 +1404,9 @@
       "retreatHp": null,
       "fuelPerShot": 0,
       "abilities": [],
-      "produceTime": 10
+      "produceTime": 10,
+      "passengers": 4,
+      "roadSpeedMul": 1.5
     },
     {
       "id": "supply_heli",
@@ -1377,7 +1451,9 @@
       "fuelPerShot": 0,
       "abilities": [],
       "requiresBuilding": "airfield",
-      "produceTime": 30
+      "produceTime": 30,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "howitzer",
@@ -1425,7 +1501,9 @@
       "fuelPerShot": 0,
       "abilities": [],
       "requiresBuilding": "barracks",
-      "produceTime": 40
+      "produceTime": 40,
+      "passengers": 0,
+      "roadSpeedMul": 1
     },
     {
       "id": "observer",
@@ -1474,7 +1552,114 @@
         "camouflage"
       ],
       "requiresBuilding": "barracks",
-      "produceTime": 8
+      "produceTime": 8,
+      "passengers": 0,
+      "roadSpeedMul": 1
+    },
+    {
+      "id": "spaa",
+      "name": "SPAA",
+      "cost": 220,
+      "hp": 300,
+      "armorClass": "light",
+      "turnRate": 90,
+      "detectionRange": 6,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "spaa_gun"
+      ],
+      "ammoCapacity": 20,
+      "infiniteAmmo": false,
+      "color": "#5f7f9f",
+      "description": "Self-propelled anti-aircraft gun: escorts columns against planes and drones. Weaker than a flak tower (shorter range, slower fire) and useless against ground targets. Needs flak shells and fuel from trucks.",
+      "loc": {
+        "ru": {
+          "name": "Зенитная самоходка",
+          "description": "Самоходная зенитная установка: прикрывает колонны от самолётов и дронов. Слабее зенитной башни (меньше дальность, реже стреляет), по наземным целям не стреляет. Нужны зенитные снаряды и топливо от грузовиков."
+        },
+        "uk": {
+          "name": "Зенітна самохідка",
+          "description": "Самохідна зенітна установка: прикриває колони від літаків і дронів. Слабша за зенітну вежу (менша дальність, рідше стріляє), по наземних цілях не стріляє. Потрібні зенітні снаряди й пальне від вантажівок."
+        }
+      },
+      "movement": "road",
+      "mobility": "tracked",
+      "speed": 1,
+      "evasion": 0,
+      "stealth": 0,
+      "behavior": "assault",
+      "bounty": 40,
+      "cargo": 0,
+      "radius": 0.45,
+      "entrenchedDamageTaken": 0.6,
+      "entrenchReleaseTime": 6,
+      "locked": false,
+      "fuel": 120,
+      "fuelUse": 1,
+      "retreatAmmo": 0.1,
+      "retreatFuel": 0.2,
+      "retreatHp": null,
+      "fuelPerShot": 0,
+      "abilities": [
+        "entrench"
+      ],
+      "requiresBuilding": "barracks",
+      "produceTime": 25,
+      "passengers": 0,
+      "roadSpeedMul": 1
+    },
+    {
+      "id": "manpads",
+      "name": "MANPADS Infantry",
+      "cost": 80,
+      "hp": 90,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "manpads_launcher"
+      ],
+      "ammoCapacity": 6,
+      "infiniteAmmo": false,
+      "color": "#b8c48c",
+      "description": "Infantry with shoulder-fired anti-aircraft missiles: a few shots, then it needs a truck with missiles. Digs in and hides, so it can ambush aircraft from a forest. Cannot hit ground targets.",
+      "loc": {
+        "ru": {
+          "name": "Пехота с ПЗРК",
+          "description": "Пехота с переносными зенитными ракетами: несколько выстрелов, потом нужен грузовик с ракетами. Окапывается и маскируется — может устроить засаду авиации из леса. По наземным целям не стреляет."
+        },
+        "uk": {
+          "name": "Піхота з ПЗРК",
+          "description": "Піхота з переносними зенітними ракетами: кілька пострілів, потім потрібна вантажівка з ракетами. Окопується й маскується — може влаштувати засідку авіації з лісу. По наземних цілях не стріляє."
+        }
+      },
+      "movement": "road",
+      "mobility": "foot",
+      "speed": 0.5,
+      "evasion": 0,
+      "stealth": 0,
+      "behavior": "assault",
+      "bounty": 15,
+      "cargo": 0,
+      "radius": 0.25,
+      "entrenchedDamageTaken": 0.6,
+      "entrenchReleaseTime": 6,
+      "locked": false,
+      "fuel": 0,
+      "fuelUse": 1,
+      "retreatAmmo": 0,
+      "retreatFuel": 0.25,
+      "retreatHp": null,
+      "fuelPerShot": 0,
+      "abilities": [
+        "entrench",
+        "camouflage"
+      ],
+      "requiresBuilding": "barracks",
+      "produceTime": 6,
+      "passengers": 0,
+      "roadSpeedMul": 1
     }
   ],
   "buildings": [

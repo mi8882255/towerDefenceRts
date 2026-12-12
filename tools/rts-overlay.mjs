@@ -62,6 +62,37 @@ export const OBSERVER_UNIT = {
     uk: { name: 'Спостерігач', description: 'Беззбройний розвідник із гострим зором: бачить замаскованих здалеку та коригує артилерію. Окопується й ховається; тримайте його поза боєм.' } },
 };
 
+/** Phase 20a: mobile anti-air of RTS worlds — both weaker than the flak tower (shorter range, less dps); tuned by tests/phase20a-aa.test.ts
+ *  (2 of a kind vs 1 attack plane ≈ 50 % kills, ~half the pair's ammo spent; 1 alone mostly loses) */
+export const SPAA_GUN = {
+  id: 'spaa_gun', name: 'SPAA Gun', range: 5, reloadTime: 0.8, projectileSpeed: 30, accuracy: 0.75, ammoPerShot: 1, ammoTypes: ['aa_flak'],
+  targets: ['air'], fireArc: 360, loc: { ru: { name: 'Зенитная установка' }, uk: { name: 'Зенітна установка' } },
+};
+export const MANPADS_LAUNCHER = {
+  id: 'manpads_launcher', name: 'MANPADS', range: 4, reloadTime: 2, projectileSpeed: 12, accuracy: 0.85, ammoPerShot: 1, ammoTypes: ['missiles'],
+  targets: ['air'], fireArc: 360, loc: { ru: { name: 'ПЗРК' }, uk: { name: 'ПЗРК' } },
+};
+export const SPAA_UNIT = {
+  id: 'spaa', name: 'SPAA', cost: 220, hp: 300, armorClass: 'light', turnRate: 90, detectionRange: 6, detectionAccuracy: 0.6,
+  weapons: ['spaa_gun'], ammoCapacity: 20, movement: 'road', mobility: 'tracked', speed: 1, behavior: 'assault', bounty: 40, radius: 0.45,
+  color: '#5f7f9f', requiresBuilding: 'barracks', produceTime: 25, fuel: 120, fuelUse: 1, retreatAmmo: 0.1, retreatFuel: 0.2, abilities: ['entrench'],
+  description: 'Self-propelled anti-aircraft gun: escorts columns against planes and drones. Weaker than a flak tower (shorter range, slower fire) and useless against ground targets. Needs flak shells and fuel from trucks.',
+  loc: { ru: { name: 'Зенитная самоходка', description: 'Самоходная зенитная установка: прикрывает колонны от самолётов и дронов. Слабее зенитной башни (меньше дальность, реже стреляет), по наземным целям не стреляет. Нужны зенитные снаряды и топливо от грузовиков.' },
+    uk: { name: 'Зенітна самохідка', description: 'Самохідна зенітна установка: прикриває колони від літаків і дронів. Слабша за зенітну вежу (менша дальність, рідше стріляє), по наземних цілях не стріляє. Потрібні зенітні снаряди й пальне від вантажівок.' } },
+};
+export const MANPADS_UNIT = {
+  id: 'manpads', name: 'MANPADS Infantry', cost: 80, hp: 90, armorClass: 'infantry', turnRate: 180, detectionRange: 5, detectionAccuracy: 0.6,
+  weapons: ['manpads_launcher'], ammoCapacity: 6, movement: 'road', mobility: 'foot', speed: 0.5, behavior: 'assault', bounty: 15, radius: 0.25,
+  color: '#b8c48c', requiresBuilding: 'barracks', produceTime: 6, retreatAmmo: 0, abilities: ['entrench', 'camouflage'],
+  description: 'Infantry with shoulder-fired anti-aircraft missiles: a few shots, then it needs a truck with missiles. Digs in and hides, so it can ambush aircraft from a forest. Cannot hit ground targets.',
+  loc: { ru: { name: 'Пехота с ПЗРК', description: 'Пехота с переносными зенитными ракетами: несколько выстрелов, потом нужен грузовик с ракетами. Окапывается и маскируется — может устроить засаду авиации из леса. По наземным целям не стреляет.' },
+    uk: { name: 'Піхота з ПЗРК', description: 'Піхота з переносними зенітними ракетами: кілька пострілів, потім потрібна вантажівка з ракетами. Окопується й маскується — може влаштувати засідку авіації з лісу. По наземних цілях не стріляє.' } },
+};
+/** Phase 20a: flak tower of RTS worlds keeps its range 6 but has less ammo, fires slower and less accurately */
+export const RTS_FLAK = { ammoCapacity: 120, reloadTime: 0.6, accuracy: 0.65 };
+/** Phase 20a: the supply truck carries 4 foot units, is faster on roads and more fragile */
+export const RTS_TRUCK = { passengers: 4, roadSpeedMul: 1.5, hp: 90 };
+
 /** Adds the RTS terrain palette changes (camo multipliers, sand) to a terrainTypes list; returns a new list. Idempotent. */
 export function rtsTerrainTypes(types) {
   const out = structuredClone(types);
@@ -74,6 +105,15 @@ export function rtsTerrainTypes(types) {
 export function rtsExtraDefs(defs) {
   for (const w of TERRAIN_WORKS) if (!defs.buildings.some((b) => b.id === w.id)) defs.buildings.push(structuredClone(w));
   if (defs.buildings.some((b) => b.kind === 'barracks') && !defs.units.some((u) => u.id === 'observer')) defs.units.push(structuredClone(OBSERVER_UNIT));
+  // phase 20a: mobile AA (barracks + its ammo made by a factory of the world); weapons travel with them
+  if (defs.weapons && defs.buildings.some((b) => b.kind === 'barracks')) {
+    const made = (a) => defs.ammoTypes.some((t) => t.id === a) && defs.buildings.some((b) => (b.produces ?? []).includes(a));
+    for (const [u, w] of [[SPAA_UNIT, SPAA_GUN], [MANPADS_UNIT, MANPADS_LAUNCHER]]) {
+      if (!made(w.ammoTypes[0])) continue;
+      if (!defs.weapons.some((x) => x.id === w.id)) defs.weapons.push(structuredClone(w));
+      if (!defs.units.some((x) => x.id === u.id)) defs.units.push(structuredClone(u));
+    }
+  }
   return defs;
 }
 
@@ -104,9 +144,13 @@ export function rtsDefs(defs, materialsAmmo, all) {
     for (const id of RTS_FAST_RESEARCH) if (!defs.upgrades.some((u) => u.id === id)) defs.upgrades.push(structuredClone(all.find((u) => u.id === id)));
   }
   for (const u of defs.units) {
+    if (u.id === 'supply_truck') Object.assign(u, RTS_TRUCK); // phase 20a
     if (RTS_PRODUCE[u.id] !== undefined) u.produceTime = RTS_PRODUCE[u.id];
     if (u.id === 'infantry' && !(u.abilities ?? []).includes('build')) u.abilities = [...(u.abilities ?? []), 'build'];
   }
+  // phase 20a: flak tower — less ammo, slower and less accurate fire (range 6 stays); flak_gun is only the tower's weapon
+  for (const t of defs.towers) if (t.id === 'flak_tower') t.ammoCapacity = RTS_FLAK.ammoCapacity;
+  for (const w of defs.weapons ?? []) if (w.id === 'flak_gun') { w.reloadTime = RTS_FLAK.reloadTime; w.accuracy = RTS_FLAK.accuracy; }
   // phase 15b: artillery shells are made only at the shell works (no other factory type lists them)
   if (defs.ammoTypes.some((a) => a.id === 'artillery_shells')) {
     for (const b of defs.buildings) if (b.id === 'munitions_plant' && !b.produces.includes('artillery_shells')) b.produces.push('artillery_shells');
@@ -129,7 +173,7 @@ export function rtsRules(rules) {
     ...(rules.construction ?? {}), materials: true, materialsAmmoType: 'materials', repair: false,
     crews: { enabled: true, recruit: true, guardAfter: true, recruitRadius: 45 },
   };
-  rules.construction.plans = { enabled: true, maxPlans: 4 };
+  rules.construction.plans = { enabled: true, maxPlans: 8 }; // phase 20a: 4 → 8
   rules.construction.guardKeepBuilders = 2;
   // phase 16c: terrain camouflage, field construction, trucks for building materials, artillery friendly fire
   rules.construction.camoDenyRadius = 3;

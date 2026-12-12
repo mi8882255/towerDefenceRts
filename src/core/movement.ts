@@ -19,6 +19,7 @@ import { camoHidden, entityStat, isTerrainWork } from './stats';
 import { acquireTarget, canShoot, engageableTarget, resetSpotting, weaponHasAmmo } from './combat';
 import { updateGuard, updateOrderedUnit, updateSpeedGroups } from './orders';
 import { updateBuilder } from './construction';
+import { boardTransport, updateBoarding } from './transport';
 
 const REPATH_RETRY = 1;
 const AIR_OVERSHOOT = 3;
@@ -62,10 +63,17 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
   let budget = speed * ctx.dt;
   // rules.fuel: fuelUse per tile actually travelled (× terrain cost); an empty tank stops the unit.
   const burn = e.fuel !== undefined ? (ctx.defs.units.get(e.defId)?.fuelUse ?? 0) : 0;
-  if (burn > 0) budget = Math.min(budget, e.fuel! / burn);
-  const start = budget;
   const mode = unitPathMode(ctx, e);
   const scaled = scalesWithTerrain(mode);
+  // 20a: def.roadSpeedMul — on road tiles the time cost is c / roadMul, the fuel cost stays c (fuel per tile unchanged).
+  // roadMul 1 runs exactly the old arithmetic (fuelLeft stays Infinity, the budget is capped by fuel as before).
+  const roadMul = scaled ? unitRoadMul(ctx, e) : 1;
+  let fuelLeft = Infinity;
+  if (burn > 0) {
+    if (roadMul === 1) budget = Math.min(budget, e.fuel! / burn);
+    else fuelLeft = e.fuel! / burn;
+  }
+  const start = budget, fuel0 = fuelLeft;
   while (i < path.length) {
     const p = path[i];
     const dx = p.x - e.x, dy = p.y - e.y;
@@ -89,30 +97,33 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
     // Walk to p tile by tile: the part inside the current tile costs its terrain cost.
     const ux = dx / d, uy = dy / d;
     let left = d;
-    while (left > ARRIVE_EPS && budget > ARRIVE_EPS) {
+    while (left > ARRIVE_EPS && budget > ARRIVE_EPS && fuelLeft > ARRIVE_EPS) {
       // Current tile = the one the unit is about to move through (a point on a border takes the side it heads to).
       const tx = Math.floor(e.x + ux * 1e-7), ty = Math.floor(e.y + uy * 1e-7);
       const ex = ux > 0 ? (tx + 1 - e.x) / ux : ux < 0 ? (tx - e.x) / ux : Infinity;
       const ey = uy > 0 ? (ty + 1 - e.y) / uy : uy < 0 ? (ty - e.y) / uy : Infinity;
       const seg = Math.min(left, Math.max(Math.min(ex, ey), 1e-7));
       const c = moveCostAt(ctx.grid, ctx.defs, mode, tx + 0.5, ty + 0.5);
-      if (seg * c <= budget) {
-        budget -= seg * c;
+      const ce = roadMul !== 1 && roadTile(ctx, tx, ty) ? c / roadMul : c;
+      if (seg * ce <= budget && seg * c <= fuelLeft) {
+        budget -= seg * ce;
+        fuelLeft -= seg * c;
         left -= seg;
         if (left <= ARRIVE_EPS) { e.x = p.x; e.y = p.y; } else { e.x += ux * seg; e.y += uy * seg; }
       } else {
-        const k = budget / c;
+        const k = Math.min(budget / ce, fuelLeft / c);
         e.x += ux * k; e.y += uy * k;
         left -= k;
+        fuelLeft -= k * c;
         budget = 0;
       }
     }
     if (left <= ARRIVE_EPS) { e.x = p.x; e.y = p.y; i++; }
-    if (budget <= ARRIVE_EPS) break;
+    if (budget <= ARRIVE_EPS || fuelLeft <= ARRIVE_EPS) break;
   }
   e.pathIndex = i;
   if (burn > 0 && e.fuel! > 0) {
-    e.fuel = Math.max(0, e.fuel! - (start - budget) * burn);
+    e.fuel = Math.max(0, e.fuel! - (roadMul === 1 ? start - budget : fuel0 - fuelLeft) * burn);
     if (e.fuel <= FUEL_EPS) {
       e.fuel = 0;
       // Ground units stop and report once per emptying; air units crash (sustain.ts).
@@ -123,6 +134,18 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
 }
 
 const FUEL_EPS = 1e-9;
+
+/** 20a: speed multiplier of a land unit on road tiles (def.roadSpeedMul, default 1); air units 1. */
+export function unitRoadMul(ctx: SimContext, e: Entity): number {
+  if (e.layer === 'air') return 1;
+  return ctx.defs.units.get(e.defId)?.roadSpeedMul ?? 1;
+}
+
+function roadTile(ctx: SimContext, tx: number, ty: number): boolean {
+  const g = ctx.grid;
+  if (tx < 0 || ty < 0 || tx >= g.width || ty >= g.height) return false;
+  return !!ctx.defs.terrainTypes[g.terrain[ty * g.width + tx]]?.isRoad;
+}
 
 function normAngle(a: number): number {
   const r = a % 360;
@@ -148,7 +171,8 @@ function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
 
 export function computePath(ctx: SimContext, e: Entity, to: Vec2): Vec2[] | null {
   const mode = unitPathMode(ctx, e);
-  const path = findPath(ctx.grid, ctx.defs, mode, { x: e.x, y: e.y }, to);
+  // 20a: a unit faster on roads paths with road tiles cheaper (time-weighted A*)
+  const path = findPath(ctx.grid, ctx.defs, mode, { x: e.x, y: e.y }, to, scalesWithTerrain(mode) ? unitRoadMul(ctx, e) : 1);
   if (path && mode === 'road' && path.length > 0) {
     // Legacy road movers (rules.offRoad = false) stay on the road: drop the exact off-road goal point.
     const last = path[path.length - 1];
@@ -229,23 +253,37 @@ export function updateUnits(ctx: SimContext, spatial: SpatialHash): void {
   const moved: [Entity, number, number][] = [];
   updateSpeedGroups(ctx); // phase 13d: matchSpeed released when the group's slow units are gone
   resetSpotting(ctx); // phase 15: spotters as of the start of the pass (positions apply after it)
+  const boarders: Entity[] = [];
   for (const e of Object.values(ctx.state.entities)) {
     if (e.kind !== 'unit') continue;
     const x = e.x, y = e.y;
-    updateUnit(ctx, spatial, e);
+    if (updateUnit(ctx, spatial, e)) boarders.push(e);
     if (e.x !== x || e.y !== y) { moved.push([e, e.x, e.y]); e.x = x; e.y = y; }
   }
   for (const [e, x, y] of moved) { e.x = x; e.y = y; }
+  // 20a: units that reached their transport board it after the simultaneous move (id order; a seat taken → dropped)
+  for (const e of boarders) boardTransport(ctx, e);
 }
 
-function updateUnit(ctx: SimContext, spatial: SpatialHash, e: Entity): void {
+/** One unit's movement / behaviour this tick; true = it reached the transport it boards (boarded after the pass). */
+function updateUnit(ctx: SimContext, spatial: SpatialHash, e: Entity): boolean {
+  return updateUnitBehavior(ctx, spatial, e) === true;
+}
+
+function updateUnitBehavior(ctx: SimContext, spatial: SpatialHash, e: Entity): boolean | void {
   const st = ctx.state;
   const def = ctx.defs.units.get(e.defId);
   if (!def) return;
   // Supply units are driven by logistics.ts, engineers by construction.ts (via moveAlongPath).
-  if (def.behavior === 'supply' || def.behavior === 'engineer') return;
+  // 20a: a reserved / loaded transport (carrying set) is out of logistics: it follows its move / hold order, else waits.
+  if (def.behavior === 'supply' || def.behavior === 'engineer') {
+    if (e.carrying !== undefined) { if (e.order) updateOrderedUnit(ctx, e, spatial); else e.state = 'idle'; }
+    return;
+  }
   // Retreating / rearming units are driven by sustain.ts.
   if (e.state === 'retreating' || e.state === 'rearming') return;
+  // 20a: walking to a transport to board it (transport.ts)
+  if (e.boarding !== undefined) return updateBoarding(ctx, e);
   // Phase 9: standing orders (entrench / ambush) are driven by orders.ts.
   if (e.order) { updateOrderedUnit(ctx, e, spatial); return; }
   if (e.guardOf !== undefined && updateGuard(ctx, spatial, e)) return;

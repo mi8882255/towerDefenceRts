@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands (sides in coinSide order) → queues (same order) → production (same order) → economy → construction → upkeep (income, repair) → waves → logistics → sustain → units → combat → projectiles → outcome.
+ * commands (sides in coinSide order) → queues (same order) → production (same order) → economy → construction → upkeep (income, repair) → waves → transports → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -14,6 +14,7 @@ import { updateConstruction } from './construction';
 import { updateUpkeep } from './upkeep';
 import { updateWaves, wavesExhausted } from './waves';
 import { updateLogistics } from './logistics';
+import { updateTransports } from './transport';
 import { updateUnits } from './movement';
 import { outOfBattle, updateSustain } from './sustain';
 import { updateCombat, updateProjectiles } from './combat';
@@ -166,6 +167,7 @@ export class Simulation {
     updateConstruction(ctx);
     updateUpkeep(ctx);
     updateWaves(ctx);
+    updateTransports(ctx); // phase 20a: reserved / emptied transports, riders follow
     updateLogistics(ctx);
     updateSustain(ctx);
     this.rebuildSpatial();

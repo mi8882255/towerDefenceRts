@@ -490,7 +490,7 @@ function builderCrews(ctx: SimContext): Crews {
  * Phase 17 (playtest #5): a move to a building rally point (order.rally) counts as free too.
  */
 function recruitable(ctx: SimContext, e: Entity): boolean {
-  if (e.buildingAt !== undefined || e.guardOf !== undefined || rearming(e) || e.state === 'holding') return false;
+  if (e.buildingAt !== undefined || e.guardOf !== undefined || e.boarding !== undefined || rearming(e) || e.state === 'holding') return false;
   // 18a: only a system hold (spawn hold, released crew, site gone...) — an explicit player hold keeps the builder where it is.
   // 19a: a pool builder's plain move (order.crew) once it has arrived, too.
   if (e.order && !(e.order.type === 'hold' && e.order.system) && !(e.order.type === 'move' && (e.order.rally || (e.order.crew && e.order.arrived)))) return false;
@@ -501,6 +501,7 @@ function recruitable(ctx: SimContext, e: Entity): boolean {
 export function joinCrew(e: Entity, siteId: EntityId): void {
   delete e.order;
   delete e.guardOf;
+  delete e.boarding; // 20a
   delete e.revealed;
   delete e.entrenchIdle;
   e.buildingAt = siteId;

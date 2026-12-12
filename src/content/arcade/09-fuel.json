@@ -76,7 +76,7 @@
       },
       "plans": {
         "enabled": true,
-        "maxPlans": 4
+        "maxPlans": 8
       },
       "guardKeepBuilders": 2,
       "camoDenyRadius": 3,
@@ -394,9 +394,9 @@
       "id": "flak_gun",
       "name": "Flak Gun",
       "range": 6,
-      "reloadTime": 0.4,
+      "reloadTime": 0.6,
       "projectileSpeed": 30,
-      "accuracy": 0.8,
+      "accuracy": 0.65,
       "ammoPerShot": 1,
       "ammoTypes": [
         "aa_flak"
@@ -487,6 +487,54 @@
           "name": "Блок НАР"
         }
       }
+    },
+    {
+      "id": "spaa_gun",
+      "name": "SPAA Gun",
+      "range": 5,
+      "reloadTime": 0.8,
+      "projectileSpeed": 30,
+      "accuracy": 0.75,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "aa_flak"
+      ],
+      "targets": [
+        "air"
+      ],
+      "fireArc": 360,
+      "loc": {
+        "ru": {
+          "name": "Зенитная установка"
+        },
+        "uk": {
+          "name": "Зенітна установка"
+        }
+      }
+    },
+    {
+      "id": "manpads_launcher",
+      "name": "MANPADS",
+      "range": 4,
+      "reloadTime": 2,
+      "projectileSpeed": 12,
+      "accuracy": 0.85,
+      "ammoPerShot": 1,
+      "ammoTypes": [
+        "missiles"
+      ],
+      "targets": [
+        "air"
+      ],
+      "fireArc": 360,
+      "loc": {
+        "ru": {
+          "name": "ПЗРК"
+        },
+        "uk": {
+          "name": "ПЗРК"
+        }
+      }
     }
   ],
   "towers": [
@@ -568,7 +616,7 @@
       "weapons": [
         "flak_gun"
       ],
-      "ammoCapacity": 300,
+      "ammoCapacity": 120,
       "buildTime": 40,
       "upgrades": [
         "up_turret_motor",
@@ -801,7 +849,7 @@
       "id": "supply_truck",
       "name": "Supply Truck",
       "cost": 100,
-      "hp": 150,
+      "hp": 90,
       "armorClass": "light",
       "turnRate": 120,
       "detectionRange": 3,
@@ -825,6 +873,8 @@
         }
       },
       "mobility": "wheeled",
+      "passengers": 4,
+      "roadSpeedMul": 1.5,
       "produceTime": 10
     },
     {
@@ -859,6 +909,86 @@
         "uk": {
           "name": "Спостерігач",
           "description": "Беззбройний розвідник із гострим зором: бачить замаскованих здалеку та коригує артилерію. Окопується й ховається; тримайте його поза боєм."
+        }
+      }
+    },
+    {
+      "id": "spaa",
+      "name": "SPAA",
+      "cost": 220,
+      "hp": 300,
+      "armorClass": "light",
+      "turnRate": 90,
+      "detectionRange": 6,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "spaa_gun"
+      ],
+      "ammoCapacity": 20,
+      "movement": "road",
+      "mobility": "tracked",
+      "speed": 1,
+      "behavior": "assault",
+      "bounty": 40,
+      "radius": 0.45,
+      "color": "#5f7f9f",
+      "requiresBuilding": "barracks",
+      "produceTime": 25,
+      "fuel": 120,
+      "fuelUse": 1,
+      "retreatAmmo": 0.1,
+      "retreatFuel": 0.2,
+      "abilities": [
+        "entrench"
+      ],
+      "description": "Self-propelled anti-aircraft gun: escorts columns against planes and drones. Weaker than a flak tower (shorter range, slower fire) and useless against ground targets. Needs flak shells and fuel from trucks.",
+      "loc": {
+        "ru": {
+          "name": "Зенитная самоходка",
+          "description": "Самоходная зенитная установка: прикрывает колонны от самолётов и дронов. Слабее зенитной башни (меньше дальность, реже стреляет), по наземным целям не стреляет. Нужны зенитные снаряды и топливо от грузовиков."
+        },
+        "uk": {
+          "name": "Зенітна самохідка",
+          "description": "Самохідна зенітна установка: прикриває колони від літаків і дронів. Слабша за зенітну вежу (менша дальність, рідше стріляє), по наземних цілях не стріляє. Потрібні зенітні снаряди й пальне від вантажівок."
+        }
+      }
+    },
+    {
+      "id": "manpads",
+      "name": "MANPADS Infantry",
+      "cost": 80,
+      "hp": 90,
+      "armorClass": "infantry",
+      "turnRate": 180,
+      "detectionRange": 5,
+      "detectionAccuracy": 0.6,
+      "weapons": [
+        "manpads_launcher"
+      ],
+      "ammoCapacity": 6,
+      "movement": "road",
+      "mobility": "foot",
+      "speed": 0.5,
+      "behavior": "assault",
+      "bounty": 15,
+      "radius": 0.25,
+      "color": "#b8c48c",
+      "requiresBuilding": "barracks",
+      "produceTime": 6,
+      "retreatAmmo": 0,
+      "abilities": [
+        "entrench",
+        "camouflage"
+      ],
+      "description": "Infantry with shoulder-fired anti-aircraft missiles: a few shots, then it needs a truck with missiles. Digs in and hides, so it can ambush aircraft from a forest. Cannot hit ground targets.",
+      "loc": {
+        "ru": {
+          "name": "Пехота с ПЗРК",
+          "description": "Пехота с переносными зенитными ракетами: несколько выстрелов, потом нужен грузовик с ракетами. Окапывается и маскируется — может устроить засаду авиации из леса. По наземным целям не стреляет."
+        },
+        "uk": {
+          "name": "Піхота з ПЗРК",
+          "description": "Піхота з переносними зенітними ракетами: кілька пострілів, потім потрібна вантажівка з ракетами. Окопується й маскується — може влаштувати засідку авіації з лісу. По наземних цілях не стріляє."
         }
       }
     }

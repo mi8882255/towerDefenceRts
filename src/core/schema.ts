@@ -195,6 +195,9 @@ export const UnitSchema = z.object({
   abilities: z.array(UnitAbilitySchema).default([]).describe('Orders it can take without research: entrench = dig in on order (ambush); camouflage = hide while dug in, fire on a trigger; repair = as a guard, repairs its structure; build = construction crew member (rules.construction.crews); blindFire = may bombard a point it cannot see (rules.artillery). Global upgrades can grant them (grantAbility)'),
   requiresBuilding: Ref('buildings').optional().describe('Units sent by a side (not waves) must be launched from a completed own building of this def, e.g. an airfield, and appear next to it'),
   produceTime: z.number().nonnegative().default(0).describe('Phase 13: seconds to produce one at its launch site when rules.production.enabled (paid up front; one at a time per site); 0 = instant'),
+  // ---- phase 20: transport, road speed
+  passengers: z.number().int().nonnegative().default(0).describe('Phase 20: foot units (mobility foot / infantry) it can carry (embark / disembark commands); passengers die with it. 0 = no transport'),
+  roadSpeedMul: z.number().positive().default(1).describe('Phase 20: speed multiplier while on a road tile (land units)'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
 

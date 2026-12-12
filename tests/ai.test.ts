@@ -83,7 +83,7 @@ describe('buildAiView', () => {
     for (let i = 0; i < 6; i++) sim.enqueue({ type: 'spawnUnit', side: 'player', unitId: 'infantry', spawnId: 'p_main' });
     sim.run(40);
     const v = buildAiView(sim, 'enemy');
-    expect(JSON.stringify(v).length).toBeLessThan(6600); // phase 17d: +buildings xt / sl; phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
+    expect(JSON.stringify(v).length).toBeLessThan(7000); // phase 20a: +2 AA unit defs (spaa, manpads); phase 17d: +buildings xt / sl; phase 11c: both sides own the same larger base; 12d: a bigger map (longer coordinates)
     expect(v.enemy.units.infantry).toBeGreaterThan(0);
     expect(v.enemy.groups.reduce((a, g) => a + g.n, 0)).toBe(Object.values(v.enemy.units).reduce((a, b) => a + b, 0));
   });

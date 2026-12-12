@@ -82,6 +82,11 @@ const STATIC: Record<string, Tr> = {
   'point is out of range': { en: 'the point is out of range', ru: 'точка вне досягаемости', uk: 'точка поза досяжністю' },
   'invalid watch radius': { en: 'invalid watch zone radius', ru: 'недопустимый радиус зоны наблюдения', uk: 'неприпустимий радіус зони спостереження' },
   'blind fire not available': { en: 'nobody sees this point — blind fire needs research', ru: 'эту точку никто не видит — стрельба вслепую требует исследования', uk: 'цю точку ніхто не бачить — стрільба наосліп потребує дослідження' },
+  // phase 20a: transport (transport.ts)
+  'not a transport': { en: 'this unit cannot carry passengers', ru: 'этот юнит не перевозит пассажиров', uk: 'цей юніт не перевозить пасажирів' },
+  'transport full': { en: 'the transport is full', ru: 'транспорт заполнен', uk: 'транспорт заповнений' },
+  'only foot units can board': { en: 'only foot units can board', ru: 'садиться могут только пешие юниты', uk: 'сідати можуть лише піші юніти' },
+  'nobody aboard': { en: 'nobody aboard', ru: 'на борту никого нет', uk: 'на борту нікого немає' },
   // ui/mock-sim.ts (offline UI mock)
   'unknown def': { en: 'unknown object', ru: 'неизвестный объект', uk: 'невідомий об’єкт' },
   'cannot sell': { en: 'cannot be sold', ru: 'нельзя продать', uk: 'не можна продати' },

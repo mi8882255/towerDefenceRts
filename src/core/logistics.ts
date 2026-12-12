@@ -57,7 +57,7 @@ import type { Side } from './schema';
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
 import { findPath, nearestRoadTile } from './pathfinding';
 import { distTo } from './combat';
-import { moveAlongPath } from './movement';
+import { moveAlongPath, unitRoadMul } from './movement';
 import { spawnUnit } from './economy';
 import { entityStat, entityWeapons, fuelRuleOn, hasInfiniteAmmo, rtsRules, weaponAmmoTypes } from './stats';
 import { isEngineer, materialsNeed, materialsType } from './construction';
@@ -261,7 +261,7 @@ function routeTo(ctx: SimContext, truck: Entity, target: Entity): Vec2[] | null 
       Math.floor(truck.x) === Math.floor(p.x) && Math.floor(truck.y) === Math.floor(p.y)) {
     return [{ x: p.x, y: p.y }];
   }
-  return findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p);
+  return findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p, unitRoadMul(ctx, truck));
 }
 
 function near(truck: Entity, target: Entity): boolean {
@@ -285,7 +285,7 @@ function routeHome(ctx: SimContext, truck: Entity, home: Entity): Vec2[] | null 
   if (r) return r;
   const mv = movementOf(ctx, truck);
   const p = nearestRoadTile(ctx.grid, ctx.defs, { x: home.x, y: home.y });
-  return p ? findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p) : null;
+  return p ? findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p, unitRoadMul(ctx, truck)) : null;
 }
 
 function setPath(ctx: SimContext, truck: Entity, path: Vec2[]): void {
@@ -754,7 +754,8 @@ export function updateLogistics(ctx: SimContext): void {
   // idled next to it): idle trucks with cargo on board pick their jobs first, then everyone in id order.
   const rts = rtsRules(ctx.world.rules);
   const loaded = (t: Entity) => rts && t.state === 'idle' && total(t.ammo) > 0;
-  const trucks = Object.values(ctx.state.entities).filter((t) => isSupply(ctx, t) && t.hp > 0);
+  // 20a: a transport truck with passengers / boarders on their way (carrying set) is out of logistics (manual orders only)
+  const trucks = Object.values(ctx.state.entities).filter((t) => isSupply(ctx, t) && t.hp > 0 && t.carrying === undefined);
   const first = trucks.filter(loaded);
   for (const t of first) updateTruck(ctx, t, claimed, dv, reserve);
   const done = new Set(first);

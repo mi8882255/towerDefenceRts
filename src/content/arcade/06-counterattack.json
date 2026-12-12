@@ -75,7 +75,7 @@
       },
       "plans": {
         "enabled": true,
-        "maxPlans": 4
+        "maxPlans": 8
       },
       "guardKeepBuilders": 2,
       "camoDenyRadius": 3,
@@ -576,7 +576,7 @@
       "id": "supply_truck",
       "name": "Supply Truck",
       "cost": 100,
-      "hp": 150,
+      "hp": 90,
       "armorClass": "light",
       "turnRate": 120,
       "detectionRange": 3,
@@ -600,6 +600,8 @@
         }
       },
       "mobility": "wheeled",
+      "passengers": 4,
+      "roadSpeedMul": 1.5,
       "produceTime": 10
     },
     {

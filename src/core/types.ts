@@ -142,6 +142,13 @@ export interface Entity {
   fireWatchRadius?: number;
   /** phase 16: barracks / airfield — units it launches (production or spawnUnit, not guards / hold) get a move order to this point; missing = old behaviour (march off / side rally) */
   rallyPoint?: Vec2;
+  /** phase 20: ids of the foot units this transport carries (in boarding order) */
+  carrying?: EntityId[];
+  /** phase 20: this unit rides inside that transport (off the map: not targetable, not simulated; follows it) */
+  embarkedIn?: EntityId;
+  /** 20a: foot unit walking to this own transport to board it (embark command); any other order / guard / crew drops it.
+   *  A transport with `carrying` set (also `[]` = reserved: boarders on their way) is out of logistics and takes move / hold orders */
+  boarding?: EntityId;
   /** 13d: units speed-limited by one matchSpeed command (id from state.nextId, tick it was given); released when no slow member is left */
   speedGroup?: { id: number; tick: number };
   /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
@@ -257,6 +264,9 @@ export interface GameState {
   danger?: Record<Side, DangerMark[]>;
   /** phase 16: finished terrain works — tile index (y * width + x) -> terrain type id; applied over World.map by the grid (load / restart too); missing = none */
   terrainEdits?: Record<number, string>;
+  /** 20a: units riding in a transport (Entity.embarkedIn), kept out of `entities` so no system sees them (not targetable,
+   *  no vision, not simulated); back into `entities` on disembark, removed (destroyed) with the transport; missing = none */
+  embarked?: Record<EntityId, Entity>;
 }
 
 // ---------------------------------------------------------------- commands (UI -> sim)
@@ -269,6 +279,10 @@ export type Command =
   | { type: 'addTruck'; side: Side; entityId: EntityId }
   /** phase 17: set how full an own depot is kept (fraction 0..1 of storage; null = default) */
   | { type: 'setStockTarget'; side: Side; entityId: EntityId; fraction: number | null }
+  /** phase 20: foot units walk to the transport and board it (up to def.passengers) */
+  | { type: 'embark'; side: Side; unitIds: EntityId[]; transportId: EntityId }
+  /** phase 20: everyone aboard gets off around the transport (it must be stopped on a passable tile) */
+  | { type: 'disembark'; side: Side; transportId: EntityId }
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
   /** hold: the new unit gets a hold order where it appears instead of marching off (phase 12) */
@@ -318,7 +332,7 @@ export type GameEvent =
   | { type: 'shot'; sourceId: EntityId; weaponId: string; ammoTypeId?: string; x: number; y: number; tx: number; ty: number; hit: boolean }
   | { type: 'impact'; x: number; y: number; radius: number; ammoTypeId: string }
   | { type: 'damage'; entityId: EntityId; amount: number }
-  | { type: 'destroyed'; entityId: EntityId; defId: string; kind: EntityKind; side: Side; x: number; y: number; cause?: 'fuel' }
+  | { type: 'destroyed'; entityId: EntityId; defId: string; kind: EntityKind; side: Side; x: number; y: number; /** 20a: 'transport' = a passenger killed with its transport */ cause?: 'fuel' | 'transport' }
   | { type: 'spawned'; entityId: EntityId }
   | { type: 'built'; entityId: EntityId }
   | { type: 'researched'; side: Side; upgradeId: string }
@@ -336,7 +350,11 @@ export type GameEvent =
   | { type: 'departed'; entityId: EntityId; defId: string; side: Side }
   | { type: 'outOfFuel'; entityId: EntityId }
   | { type: 'ambushSprung'; side: Side; group: number; x: number; y: number }
-  | { type: 'outcome'; outcome: Outcome };
+  | { type: 'outcome'; outcome: Outcome }
+  /** 20a: a unit boarded a transport (it left `entities` for `state.embarked`) */
+  | { type: 'embarked'; entityId: EntityId; transportId: EntityId }
+  /** 20a: these passengers got off the transport (back in `entities`, holding where they stand) */
+  | { type: 'disembarked'; transportId: EntityId; unitIds: EntityId[] };
 
 // ---------------------------------------------------------------- module interfaces
 

@@ -17,6 +17,7 @@ import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isTerra
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
 import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
+import { disembarkCommand, embarkCommand, killPassengers } from './transport';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -295,6 +296,16 @@ export function removeEntity(ctx: SimContext, id: EntityId): void {
     if (e.homeId === id) delete e.homeId;
   }
   for (const p of st.projectiles) if (p.targetId === id) p.targetId = null;
+  // 20a: passengers die with their transport (riders hold no references but owner lists: engineers)
+  if (gone.carrying?.length) {
+    const dead = killPassengers(ctx, gone);
+    if (dead.length) {
+      for (const e of Object.values(st.entities)) {
+        if (e.engineers && e.engineers.some((t) => dead.includes(t))) e.engineers = e.engineers.filter((t) => !dead.includes(t));
+        if (e.trucks && e.trucks.some((t) => dead.includes(t))) e.trucks = e.trucks.filter((t) => !dead.includes(t));
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------- commands
@@ -374,7 +385,7 @@ function withHpDelta(ctx: SimContext, ents: Entity[], fn: () => void): void {
 export function roleAllows(cmd: Command, role: Role): boolean {
   if (role === 'structures') {
     return cmd.type !== 'spawnUnit' && cmd.type !== 'orderUnits' && cmd.type !== 'setRally' && cmd.type !== 'releaseSquad' &&
-      cmd.type !== 'setBuildingRally';
+      cmd.type !== 'setBuildingRally' && cmd.type !== 'embark' && cmd.type !== 'disembark';
   }
   if (role === 'units') return cmd.type !== 'build';
   return true;
@@ -542,6 +553,8 @@ function check(ctx: SimContext, cmd: Command): string | null {
       return null;
     }
     case 'orderUnits': return applyOrderCommand(ctx, cmd);
+    case 'embark': return embarkCommand(ctx, cmd); // phase 20a (transport.ts)
+    case 'disembark': return disembarkCommand(ctx, cmd);
     case 'queue': {
       const inner = cmd.cmd;
       if (!inner || typeof inner !== 'object' || !QUEUEABLE.has(inner.type)) return 'cannot queue this command';

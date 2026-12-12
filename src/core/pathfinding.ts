@@ -86,21 +86,26 @@ const DIRS: readonly [number, number][] = [
 
 /** Per-mode terrain costs of a grid (terrain never changes during a game): -1 = impassable. */
 interface TerrainCosts { terrain: Uint8Array; costs: Float64Array; minCost: number }
-const terrainCaches = new WeakMap<Grid, Map<PathMode, TerrainCosts>>();
+const terrainCaches = new WeakMap<Grid, Map<string, TerrainCosts>>();
 
-function terrainCosts(grid: Grid, defs: DefIndex, mode: PathMode): TerrainCosts {
+/** 20a: roadMul ≠ 1 (UnitDef.roadSpeedMul) divides the cost of road terrain by it (a separate cache entry). */
+function terrainCosts(grid: Grid, defs: DefIndex, mode: PathMode, roadMul = 1): TerrainCosts {
   let m = terrainCaches.get(grid);
   if (!m) { m = new Map(); terrainCaches.set(grid, m); }
-  let tc = m.get(mode);
+  const ck = roadMul === 1 ? mode : `${mode}@${roadMul}`;
+  let tc = m.get(ck);
   if (tc && tc.terrain === grid.terrain && tc.costs.length === grid.terrain.length) return tc;
-  const byType = defs.terrainTypes.map((_, t) => terrainCost(defs, mode, t));
+  const byType = defs.terrainTypes.map((tt, t) => {
+    const c = terrainCost(defs, mode, t);
+    return c !== null && roadMul !== 1 && tt.isRoad ? c / roadMul : c;
+  });
   let minCost = Infinity;
   for (const c of byType) if (c !== null && c < minCost) minCost = c;
   if (!Number.isFinite(minCost)) minCost = 1;
   const costs = new Float64Array(grid.terrain.length);
   for (let i = 0; i < costs.length; i++) costs[i] = byType[grid.terrain[i]] ?? -1;
   tc = { terrain: grid.terrain, costs, minCost };
-  m.set(mode, tc);
+  m.set(ck, tc);
   return tc;
 }
 
@@ -263,12 +268,14 @@ function copyPath(p: Vec2[]): Vec2[] {
 
 // ---------------------------------------------------------------- findPath
 
-export function findPath(grid: Grid, defs: DefIndex, mode: PathMode, from: Vec2, to: Vec2): Vec2[] | null {
+/** 20a: roadMul (UnitDef.roadSpeedMul of the mover, land mobility modes) — road tiles cost 1 / roadMul as much; 1 = as before. */
+export function findPath(grid: Grid, defs: DefIndex, mode: PathMode, from: Vec2, to: Vec2, roadMul = 1): Vec2[] | null {
   if (mode === 'air') return [{ x: to.x, y: to.y }];
+  if (mode === 'road' || mode === 'ground' || !(roadMul > 0)) roadMul = 1;
 
   const ft = clampTile(grid, from, to);
   const tt = clampTile(grid, to, from);
-  const key = `${mode}|${ft.x},${ft.y}|${tt.x},${tt.y}`;
+  const key = `${mode}|${ft.x},${ft.y}|${tt.x},${tt.y}${roadMul === 1 ? '' : `|r${roadMul}`}`;
   const cache = cacheFor(grid);
   let centres: Vec2[] | null;
   if (cache.map.has(key)) {
@@ -277,7 +284,7 @@ export function findPath(grid: Grid, defs: DefIndex, mode: PathMode, from: Vec2,
     cache.map.delete(key);
     cache.map.set(key, centres);
   } else {
-    centres = mode === 'road' ? roadTiles(grid, defs, ft, tt) : landTiles(grid, defs, mode, ft, tt);
+    centres = mode === 'road' ? roadTiles(grid, defs, ft, tt) : landTiles(grid, defs, mode, ft, tt, roadMul);
     cache.map.set(key, centres);
     if (cache.map.size > CACHE_LIMIT) cache.map.delete(cache.map.keys().next().value!);
   }
@@ -315,10 +322,10 @@ function roadTiles(grid: Grid, defs: DefIndex, ft: Vec2, tt: Vec2): Vec2[] | nul
   return tiles && toCentres(grid, tiles, ft.y * w + ft.x);
 }
 
-function landTiles(grid: Grid, defs: DefIndex, mode: PathMode, ft: Vec2, tt: Vec2): Vec2[] | null {
+function landTiles(grid: Grid, defs: DefIndex, mode: PathMode, ft: Vec2, tt: Vec2, roadMul: number): Vec2[] | null {
   const w = grid.width;
   const si = ft.y * w + ft.x;
   const gi = tt.y * w + tt.x;
-  const tiles = astar(grid, terrainCosts(grid, defs, mode), si, gi, true);
+  const tiles = astar(grid, terrainCosts(grid, defs, mode, roadMul), si, gi, true);
   return tiles && toCentres(grid, tiles, si);
 }

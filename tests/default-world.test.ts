@@ -189,7 +189,7 @@ describe('default world', () => {
     const r2 = w.upgrades.find((u) => u.id === 'research_fast_production_2')!;
     expect(r2.requires).toEqual([r1.id]);
     expect(w.upgrades.some((u) => u.id === 'research_fast_factory')).toBe(false);
-    expect(w.rules.construction.plans).toEqual({ enabled: true, maxPlans: 4 });
+    expect(w.rules.construction.plans).toEqual({ enabled: true, maxPlans: 8 }); // phase 20a: 4 → 8
     expect(w.rules.construction.guardKeepBuilders).toBe(2);
     expect(w.rules.retreat.resumeFuelFraction).toBe(0.7);
   });

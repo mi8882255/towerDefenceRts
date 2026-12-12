@@ -78,6 +78,9 @@ const AIR_ORBIT = 3;
 
 type OrderCommand = Extract<Command, { type: 'orderUnits' }>;
 
+/** 20a: orders a transport truck takes while out of logistics (carrying set). */
+const TRANSPORT_ORDERS = new Set<string | undefined>(['move', 'hold', 'speed', 'matchSpeed', 'resume']);
+
 function clearNav(e: Entity): void {
   delete e.path;
   e.pathIndex = 0;
@@ -97,7 +100,9 @@ function orderable(ctx: SimContext, cmd: OrderCommand): Entity[] {
     const e = ctx.state.entities[id];
     if (!e || e.kind !== 'unit' || e.side !== cmd.side || e.hp <= 0) continue;
     const b = ctx.defs.units.get(e.defId)?.behavior;
-    if (!b || b === 'supply' || b === 'engineer') continue;
+    if (!b || b === 'engineer') continue;
+    // 20a: a reserved / loaded transport truck (carrying set) takes move / hold / speed / resume orders
+    if (b === 'supply' && !(e.carrying !== undefined && TRANSPORT_ORDERS.has(cmd.order?.type))) continue;
     out.push(e);
   }
   return out.sort((a, b) => a.id - b.id);
@@ -178,7 +183,7 @@ const NOT_MOVABLE = 'out of fuel';
  * 13d: a move / attack / hold order calls off a retreat / rearm. The retreat reason stays (as after a
  * give-up, sustain.ts) and suppresses that trigger until its condition clears — no bouncing back.
  */
-function endRetreat(e: Entity): void {
+export function endRetreat(e: Entity): void {
   delete e.strandedFuel;
   if (e.retreatReason === 'order') { endResupply(e); return; }
   if (e.state !== 'retreating' && e.state !== 'rearming') return;
@@ -193,7 +198,7 @@ function endRetreat(e: Entity): void {
  * — no order, a system hold, a rally / pool move, or a crew member (not a guard). A move given to it is marked `crew`.
  */
 function poolBuilder(ctx: SimContext, e: Entity): boolean {
-  if (!rtsRules(ctx.world.rules) || !ctx.world.rules.construction.crews.enabled || !isBuilder(ctx, e) || e.guardOf !== undefined) return false;
+  if (!rtsRules(ctx.world.rules) || !ctx.world.rules.construction.crews.enabled || !isBuilder(ctx, e) || e.guardOf !== undefined || e.boarding !== undefined) return false;
   if (e.buildingAt !== undefined) return true;
   const o = e.order;
   return !o || (o.type === 'hold' && !!o.system) || (o.type === 'move' && (!!o.rally || !!o.crew));
@@ -217,6 +222,7 @@ function setStandingOrder(e: Entity, order: UnitOrder): void {
   delete e.guardOf;
   delete e.buildingAt;
   delete e.crewAuto;
+  delete e.boarding;
   delete e.revealed;
   delete e.entrenchIdle;
   e.state = order.type === 'hold' ? 'idle' : 'moving';
@@ -246,6 +252,7 @@ export function sendToRally(e: Entity, p: Vec2): void {
 function orderResupply(ctx: SimContext, e: Entity): boolean {
   if (e.state === 'retreating' || e.state === 'rearming') return false;
   if (!beginResupply(ctx, e)) return false;
+  delete e.boarding; // 20a
   const o = e.order;
   if (!o && e.guardOf === undefined && e.buildingAt === undefined) e.order = { type: 'move', x: e.x, y: e.y, attack: true, arrived: false };
   else if (o?.type === 'move') o.arrived = false;
@@ -317,6 +324,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
         delete e.guardOf;
         delete e.buildingAt;
         delete e.crewAuto;
+        delete e.boarding;
         delete e.revealed;
         delete e.entrenchIdle;
         e.state = 'moving';
@@ -364,11 +372,12 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
     }
     case 'resume': {
       for (const e of units) {
-        if (!e.order && e.guardOf === undefined && e.buildingAt === undefined) continue;
+        if (!e.order && e.guardOf === undefined && e.buildingAt === undefined && e.boarding === undefined) continue;
         delete e.order;
         delete e.guardOf;
         delete e.buildingAt;
         delete e.crewAuto;
+        delete e.boarding;
         delete e.revealed;
         delete e.entrenchIdle;
         // Phase 17: back to its behaviour — a retreat reason left by an order / give-up no longer suppresses its trigger.
@@ -901,6 +910,7 @@ export function assignGuard(e: Entity, id: EntityId): void {
   e.guardOf = id;
   delete e.buildingAt;
   delete e.crewAuto;
+  delete e.boarding;
   delete e.order;
   delete e.revealed;
   delete e.entrenchIdle;
