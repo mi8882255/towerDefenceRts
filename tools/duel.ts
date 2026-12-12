@@ -390,6 +390,10 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
         if (ev.command.side === me) {
           const { side: _s, ...c } = ev.command as Command & Record<string, unknown>;
           rej.push(`${JSON.stringify(c)} → ${ev.reason}`); meta.stats.rejected++;
+        } else if (meta.selfplay) {
+          // self-play: the opponent's commands are mine too — show their sim rejections
+          const { side: s, ...c } = ev.command as Command & Record<string, unknown>;
+          rej.push(`[${s}] ${JSON.stringify(c)} → ${ev.reason}`);
         }
         break;
       case 'retreat': case 'rearmed': case 'outOfFuel': case 'outOfAmmo': case 'departed': {
