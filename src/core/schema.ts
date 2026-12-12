@@ -198,6 +198,8 @@ export const UnitSchema = z.object({
   // ---- phase 20: transport, road speed
   passengers: z.number().int().nonnegative().default(0).describe('Phase 20: foot units (mobility foot / infantry) it can carry (embark / disembark commands); passengers die with it. 0 = no transport'),
   roadSpeedMul: z.number().positive().default(1).describe('Phase 20: speed multiplier while on a road tile (land units)'),
+  roadOnly: z.boolean().default(false).describe('Phase 23: land unit that can only drive on road tiles (e.g. heavy truck)'),
+  bulkOnly: z.boolean().default(false).describe('Phase 23: supply unit that only hauls between storages (factory → depot, depot → depot), never delivers to units or sites'),
 });
 export type UnitDef = z.infer<typeof UnitSchema>;
 
@@ -426,6 +428,10 @@ export const LogisticsRulesSchema = z.object({
   constructionTrucks: z.number().int().nonnegative().default(0).describe('Phase 16: per side, at least this many trucks (if the side has them) serve construction materials requests first whenever any exist, so a site is not starved by resupply; 0 = no reservation'),
   avoidVisibleThreats: z.boolean().default(true).describe('Trucks also avoid routes within weapon range of enemy towers / entrenched units currently seen by any own entity'),
   maxConstructionShare: Prob.default(1).describe('Phase 18: 0..1, at most this fraction (rounded up) of a side\'s trucks may be on construction / repair materials jobs at once, so fuel and ammo are not starved by open sites (trucks reserved by constructionTrucks are not limited); 1 = no limit'),
+  // ---- phase 23: player supply tools (each switchable for A/B)
+  attachments: z.boolean().default(false).describe('Phase 23: trucks can be attached to a group of units (attachTrucks): they follow it and serve it first'),
+  supplyLinks: z.boolean().default(false).describe('Phase 23: a storage can be set to feed another storage (setSupplyLink): trucks shuttle along the link'),
+  priorities: z.boolean().default(false).describe('Phase 23: storages / units can get a supply priority (setSupplyPriority)'),
 });
 export type LogisticsRules = z.infer<typeof LogisticsRulesSchema>;
 

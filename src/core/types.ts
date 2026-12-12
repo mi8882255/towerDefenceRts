@@ -55,6 +55,12 @@ export interface Entity {
   stockTarget?: number;
   /** phase 22: ammo types (fuel type included) this storage keeps; missing/null = every used type (demand-weighted) */
   stockTypes?: string[];
+  /** phase 23: a truck attached to these own units (attachTrucks): follows them, serves them first */
+  attachedTo?: EntityId[];
+  /** phase 23: this storage feeds that storage (setSupplyLink) */
+  supplyLink?: EntityId;
+  /** phase 23: supply priority of a storage or unit (missing = normal) */
+  supplyPriority?: 'high' | 'low';
   /** phase 17: extra trucks bought for this building (addTruck), on top of def.truckCount */
   extraTrucks?: number;
   /** local upgrades bought for this entity */
@@ -303,6 +309,12 @@ export type Command =
   | { type: 'setStockTarget'; side: Side; entityId: EntityId; fraction: number | null }
   /** phase 22: choose which ammo types a depot / airfield keeps (null = automatic) */
   | { type: 'setStockTypes'; side: Side; entityId: EntityId; types: string[] | null }
+  /** phase 23 (rules.logistics.attachments): attach trucks to a group of own units (null / [] = detach) */
+  | { type: 'attachTrucks'; side: Side; truckIds: EntityId[]; unitIds: EntityId[] | null }
+  /** phase 23 (rules.logistics.supplyLinks): storage fromId feeds storage toId (null = unlink) */
+  | { type: 'setSupplyLink'; side: Side; fromId: EntityId; toId: EntityId | null }
+  /** phase 23 (rules.logistics.priorities): supply priority for storages / units */
+  | { type: 'setSupplyPriority'; side: Side; entityIds: EntityId[]; priority: 'high' | 'normal' | 'low' }
   /** phase 20: foot units walk to the transport and board it (up to def.passengers) */
   | { type: 'embark'; side: Side; unitIds: EntityId[]; transportId: EntityId }
   /** phase 20: everyone aboard gets off around the transport (it must be stopped on a passable tile) */
