@@ -237,6 +237,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
         countInto(myUnits, e.defId);
         if (e.layer === 'ground' && army.length < MAX_ARMY) {
           const a: AiArmyUnit = { id: e.id, def: e.defId, x: r0(e.x), y: r0(e.y) };
+          if (attacked.has(e.id)) a.hit = true;
           if (e.state === 'retreating' || e.state === 'rearming') a.away = true;
           else if (e.state === 'holding' || e.state === 'entrenched' || e.order?.type === 'entrench') a.held = true;
           const o = e.order;
@@ -416,6 +417,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       if (ab.length) info.ab = [...ab];
       if (fuelType && u.fuel > 0) { info.fuel = u.fuel; info.fu = u.fuelUse; }
       if (u.requiresBuilding) info.needs = u.requiresBuilding;
+      if (prodOn) { const am = [...new Set(entityWeapons(ctx, p).map((w) => weaponAmmoTypes(ctx, p, w)[0]).filter((a): a is string => !!a))]; if (am.length) info.am = am; }
+      if (prodOn && unitMobility(u) === 'foot') info.inf = true;
       if (prodOn && u.produceTime > 0) info.pt = u.produceTime;
       const ind = indirectInfo(ctx, p);
       if (ind) info.ind = ind;

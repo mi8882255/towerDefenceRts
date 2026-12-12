@@ -172,6 +172,20 @@ export function validateAiCommands(raw: unknown[], sim: AiSimRef, side: Side, ma
         commands.push({ type: 'setProduction', side, entityId: e.id, ammoTypeId: a });
         break;
       }
+      case 'setStockTypes': {
+        const e = own(int(o.entityId));
+        if (!e || !(defs.buildings.get(e.defId)?.kind === 'depot' || defs.buildings.get(e.defId)?.kind === 'airfield')) { drop(`entity ${String(o.entityId)} is not my depot / airfield`); break; }
+        const types = Array.isArray(o.types) ? (o.types as unknown[]).filter((t): t is string => typeof t === 'string' && defs.ammoTypes.has(t)) : null;
+        commands.push({ type: 'setStockTypes', side, entityId: e.id, types: types && types.length ? types : null });
+        break;
+      }
+      case 'setBuildingRally': {
+        const e = own(int(o.entityId));
+        if (!e || defs.buildings.get(e.defId)?.kind === undefined) { drop(`entity ${String(o.entityId)} is not my building`); break; }
+        const x = num(o.x), y = num(o.y);
+        commands.push({ type: 'setBuildingRally', side, entityId: e.id, point: x === null || y === null ? null : { x, y } });
+        break;
+      }
       case 'upgradeEntity': {
         const e = own(int(o.entityId));
         const id = str(o.upgradeId);
@@ -340,6 +354,8 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '  {"type":"spawnUnit","unitId":"<unit id>","fromId":<id from launch[needs]>}   units with "needs"',
     '  {"type":"research","upgradeId":"<research id>"}',
     '  {"type":"setProduction","entityId":<factory id>,"ammoTypeId":"<ammo id from produces>" (pin) or null (automatic)}',
+    '  {"type":"setStockTypes","entityId":<depot / airfield id>,"types":["<ammo id>",...] or null (automatic)}   a store keeps only these types (a forward depot: fuel + the shells of my tanks)',
+    '  {"type":"setBuildingRally","entityId":<barracks / airfield id>,"x":<n>,"y":<n>} (or no x,y = clear)   units it makes walk to that point',
     '  {"type":"upgradeEntity","entityId":<structure id>,"upgradeId":"<local upgrade id>"}',
     '  {"type":"sell","entityId":<structure id>}',
     '  {"type":"queue","cmd":{<build | research | spawnUnit | upgradeEntity as above>}}  {"type":"unqueue","index":<n>}   ("hold":true may be added to spawnUnit)',
@@ -348,6 +364,9 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
     '      | {"type":"attack","targetId":<enemy entity id>} | {"type":"construct","siteId":<own unfinished structure id>}}   {"type":"cancelProduction","index":<n in production>}',
     `At most ${maxCommands} commands per turn; their total cost must fit your money. Keep ~40 money for ammo production. An empty list is fine when saving up.`,
     '',
+    'UNITS YOU BUY STAY WHERE THEY APPEAR (in an RTS world they hold at the building) and do nothing until you give them orders: every few turns send orderUnits for the ids in mine.squads',
+    '(group them, matchSpeed, then move attack:true / entrench toward the enemy) or set a setBuildingRally point. Units that ran low on ammo / fuel retreat to rearm and, after rearming, attack-move back to where they left; a held unit helps friends under fire within ~8 tiles.',
+    'Airfields stock fuel and their planes\' ammo by themselves. Build ONLY at tiles listed in spots.* (a build that is not on a listed spot is rejected as occupied / out of zone); extractors only on spots.resource and only once per deposit: never repeat a build that was rejected.',
     'GOOD PLAY: extractors on free deposits early; build anti-air near the HQ when the enemy has aircraft; build towers strong against the armor you see on spots with high "s" when enemy groups are near;',
     'leave factories on automatic (pin a type only for a big shortfall in ammoNeed, then unpin); attack in groups (several units in one turn) rather than one by one; research when rich.',
     '',
@@ -386,6 +405,8 @@ function replySchema(view: AiView, max: number): Record<string, unknown> {
   }
   variants.push(
     { type: 'object', properties: { type: { const: 'setProduction' }, entityId: { type: 'integer' }, ammoTypeId: { type: ['string', 'null'] } }, required: ['type', 'entityId', 'ammoTypeId'] },
+    { type: 'object', properties: { type: { const: 'setStockTypes' }, entityId: { type: 'integer' }, types: { type: ['array', 'null'], items: { type: 'string' } } }, required: ['type', 'entityId', 'types'] },
+    { type: 'object', properties: { type: { const: 'setBuildingRally' }, entityId: { type: 'integer' }, x: { type: ['number', 'null'] }, y: { type: ['number', 'null'] } }, required: ['type', 'entityId'] },
     { type: 'object', properties: { type: { const: 'upgradeEntity' }, entityId: { type: 'integer' }, upgradeId: e(view.localUpgrades.map((u) => u.id)) }, required: ['type', 'entityId', 'upgradeId'] },
     { type: 'object', properties: { type: { const: 'sell' }, entityId: { type: 'integer' } }, required: ['type', 'entityId'] },
     { type: 'object', properties: { type: { const: 'queue' }, cmd: { type: 'object', properties: { type: { type: 'string', enum: ['build', 'research', 'spawnUnit', 'upgradeEntity'] } }, required: ['type'] } }, required: ['type', 'cmd'] },

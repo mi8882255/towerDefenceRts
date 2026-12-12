@@ -108,6 +108,8 @@ export interface AiArmyUnit {
   lw?: true;
   /** phase 14c (rules.fuel): fuel left, in fuel units */
   f?: number;
+  /** phase 22c: an opponent weapon is aimed at it right now (even from out of sight: artillery) */
+  hit?: true;
 }
 
 /**
@@ -135,6 +137,8 @@ export interface AiUnitInfo {
   pt?: number;
   /** phase 15: indirect-fire (artillery) weapon: [range, minRange, scatter] (fires at spotted targets / orderUnits bombard) */
   ind?: [number, number, number];
+  /** phase 22c: preferred (first) ammo type of each of its weapons; inf = moves on foot */
+  am?: string[]; inf?: true;
   /** phase 20c (RTS): a foot unit (infantry; rides trucks, digs in) */
   foot?: true;
 }
