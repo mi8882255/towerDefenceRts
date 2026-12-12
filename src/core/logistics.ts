@@ -782,7 +782,7 @@ function spareFor(ctx: SimContext, s: Entity, t: string, n?: Need): number {
 
 /** How much source s can give to need n (stock requests: capped per type, see spareFor). */
 function availFor(ctx: SimContext, s: Entity, n: Need): number {
-  if (!n.caps) return compatible(s.ammo, n.lists);
+  if (!n.caps) return compatible(stockView(ctx, s, n.tier >= URGENT_TIER), n.lists); // 23d: link reserve
   let k = 0;
   for (const [t] of n.lists) k += Math.min(n.caps[t], spareFor(ctx, s, t, n));
   return k;
@@ -790,7 +790,7 @@ function availFor(ctx: SimContext, s: Entity, n: Need): number {
 
 /** What a truck with `room` free cargo loads from s for need n. */
 function loadFor(ctx: SimContext, s: Entity, n: Need, room: number): Record<string, number> {
-  if (!n.caps) return allocate(s.ammo, n.lists, room);
+  if (!n.caps) return allocate(stockView(ctx, s, n.tier >= URGENT_TIER), n.lists, room); // 23d: link reserve
   const out: Record<string, number> = {};
   let left = Math.floor(room);
   for (const [t] of n.lists) {
@@ -1051,9 +1051,14 @@ function preferredSources(ctx: SimContext, c: Entity, n: Need, srcs: Entity[]): 
   return out.length ? out : null;
 }
 
-/** Phase 23 (rules.logistics.priorities): dispatch rank of a consumer — high 1, normal 0, low −1 (rule off: 0). */
-function prioRank(ctx: SimContext, e: Entity): number {
+/**
+ * Phase 23 (rules.logistics.priorities): dispatch rank of a consumer — high 1, normal 0, low −1 (rule off: 0).
+ * 23d: a high-priority store in danger (storeInDanger) ranks −1 — danger avoidance beats its priority; its feeders (which stock
+ * for it) are served instead.
+ */
+function prioRank(ctx: SimContext, e: Entity, dv?: DangerViews): number {
   if (!e.supplyPriority || !rule23(ctx, 'priorities')) return 0;
+  if (e.supplyPriority === 'high' && dv && e.kind === 'building' && storeInDanger(ctx, e, dv)) return -1;
   return e.supplyPriority === 'high' ? 1 : e.supplyPriority === 'low' ? -1 : 0;
 }
 
@@ -1071,7 +1076,7 @@ export function groupOf(ctx: SimContext, truck: Entity): Entity[] | null {
 /** Pure per-tick memo: unit id → its attached living trucks. */
 const attachMemo = new WeakMap<object, { tick: number; by: Map<EntityId, EntityId[]> }>();
 
-/** Phase 23: the unit has a living attached truck (its requests go to that truck first). */
+/** Phase 23: the unit has a living attached truck (its requests go to that truck first). 23d: not one away ≥ ATTACH_AWAY_MAX s. */
 function hasAttached(ctx: SimContext, u: Entity): boolean {
   if (!rule23(ctx, 'attachments')) return false;
   let m = attachMemo.get(ctx.state);
@@ -1079,7 +1084,7 @@ function hasAttached(ctx: SimContext, u: Entity): boolean {
     m = { tick: ctx.state.tick, by: new Map() };
     attachMemo.set(ctx.state, m);
     for (const t of Object.values(ctx.state.entities)) {
-      if (!t.attachedTo?.length || t.hp <= 0 || !isSupply(ctx, t)) continue;
+      if (!t.attachedTo?.length || t.hp <= 0 || !isSupply(ctx, t) || !attachedAvailable(ctx, t)) continue; // 23d
       for (const id of t.attachedTo) {
         let l = m.by.get(id);
         if (!l) { l = []; m.by.set(id, l); }
@@ -1120,54 +1125,163 @@ function outOfPool23(ctx: SimContext, t: Entity): boolean {
 
 function detach(ctx: SimContext, t: Entity): void {
   delete t.attachedTo;
+  delete t.attachAwaySince;
   if (t.state === 'idle') { delete t.path; t.pathIndex = 0; }
   t.repathAt = ctx.state.time;
 }
 
 /** Phase 23: an attached truck below this cargo fraction goes to refill for its group when it has nothing to deliver. */
 export const ATTACH_REFILL = 0.5;
-/** Phase 23: an idle attached truck waits this far (tiles) behind its group's centre — tried in this order. */
-export const FOLLOW_DIST = [5, 4, 6, 8];
+/** Phase 23: an idle attached truck waits this far (tiles) behind its group's centre — tried in this order (23d: was 5, 4, 6, 8). */
+export const FOLLOW_DIST = [8, 6, 10, 12];
+/** 23d: ...while a member fights or a visible threat is near the group. */
+export const FOLLOW_DIST_COMBAT = [14, 12, 16, 18];
+/** 23d: a waiting spot must lie this many tiles beyond a visible threat's range. */
+const FOLLOW_THREAT_CLEAR = 3;
+/** 23d: an attached truck away from its group (loading / far / busy elsewhere) this long (s) lets pool trucks serve the group. */
+export const ATTACH_AWAY_MAX = 30;
+/** 23d: an idle attached truck within this distance of its group's centre is with it (tiles). */
+const ATTACH_NEAR = 20;
+/** 23d: a depot feeding another keeps this fraction of its target chain's part of its shares from units / trucks passing by. */
+export const LINK_RESERVE = 0.5;
+/** 23d: a store damaged within this many seconds, or with a visible threat / danger mark within reach + STORE_DANGER_MARGIN, is in danger. */
+export const STORE_DANGER_TIME = 30;
+const STORE_DANGER_MARGIN = 4;
+/** 23d: an idle pool truck drops leftovers at a store at most this far away (tiles, straight line). */
+export const LEFTOVER_RADIUS = 80;
+/** 23d: ...and drives there only with at least this fraction of its cargo on board (less is dropped only on the spot). */
+export const LEFTOVER_TRIP_MIN = 0.1;
 /** Phase 23: ...and doesn't move while within this distance of that spot (tiles). */
 export const FOLLOW_SLACK = 1.5;
 /** Phase 23: a visible threat within its range + this many tiles of the group's centre pushes the waiting spot away from it. */
 const FOLLOW_THREAT_MARGIN = 8;
 
-/** Phase 23: per type, how much of a load for the group goes to it (weapon lists: first type src has; fuel: tank sizes). */
-function groupLoad(ctx: SimContext, grp: Entity[], src: Entity, room: number): Record<string, number> {
-  const w = new Map<string, number>();
+/** 23d: what one need list of the group lacks now (lack) and holds when full (cap) — fuel is one list [fuel]. */
+interface GroupNeed { list: string[]; lack: number; cap: number }
+
+/** 23d: the group's needs per type list (weapon lists without construction materials; fuel), sorted by list key. */
+function groupNeeds(ctx: SimContext, grp: Entity[]): GroupNeed[] {
+  const by = new Map<string, GroupNeed>();
+  const put = (list: string[], lack: number, cap: number) => {
+    const k = list.join(',');
+    const g = by.get(k);
+    if (g) { g.lack += lack; g.cap += cap; } else by.set(k, { list, lack, cap });
+  };
   const ft = fuelType(ctx);
   const mat = materialsType(ctx);
   for (const u of grp) {
     if (holdsAmmo(ctx, u)) {
-      const lists = needLists(ctx, u);
+      const lists = needLists(ctx, u).map((l) => l.filter((x) => x !== mat)).filter((l) => l.length);
       const cap = capacityOf(ctx, u);
-      for (const l of lists) {
-        const t = l.find((x) => x !== mat && (src.ammo[x] ?? 0) >= 1);
-        if (t) w.set(t, (w.get(t) ?? 0) + cap / lists.length);
-      }
+      const lack = Math.max(0, cap - total(u.ammo));
+      for (const l of lists) put(l, lack / lists.length, cap / lists.length);
     }
     const fc = ft ? fuelCapacity(ctx, u) : 0;
-    if (fc > 0 && (src.ammo[ft!] ?? 0) >= 1) w.set(ft!, (w.get(ft!) ?? 0) + fc);
+    if (fc > 0) put([ft!], Math.max(0, fc - u.fuel!), fc);
   }
-  const types = [...w.keys()].sort();
+  return [...by.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, g]) => g);
+}
+
+/** 23d: weight of a group need in a reserve load — what it lacks; a group short of nothing (< 1 in all): its capacity. */
+function needWeights(gn: GroupNeed[]): number[] {
+  let lack = 0;
+  for (const g of gn) lack += g.lack;
+  return gn.map((g) => (lack >= 1 - EPS ? g.lack : g.cap));
+}
+
+/**
+ * Phase 23: per type, how much of a load of `room` for the group goes to it. 23d (playtest J: attached trucks loaded the
+ * shells the nearest source had while their tanks ran dry): split by what the group lacks (fuel first when that is what it
+ * is short of; full group — by capacity as before), each list's part from its types in preference order that `stock` has;
+ * the rest only to lists with weight (no filling up with types nobody lacks).
+ */
+export function groupLoad(ctx: SimContext, grp: Entity[], stock: Record<string, number>, room: number): Record<string, number> {
+  const gn = groupNeeds(ctx, grp);
+  const w = needWeights(gn);
   let sum = 0;
-  for (const t of types) sum += w.get(t)!;
+  for (const x of w) sum += x;
   const out: Record<string, number> = {};
-  if (sum <= EPS || room <= 0) return out;
-  let left = Math.floor(room);
-  for (const t of types) {
-    const k = Math.min(left, Math.floor((room * w.get(t)!) / sum + EPS), Math.floor((src.ammo[t] ?? 0) + EPS));
-    if (k > 0) { out[t] = k; left -= k; }
+  if (sum <= EPS || room < 1) return out;
+  let left = Math.floor(room + EPS);
+  const avail = (t: string) => Math.floor((stock[t] ?? 0) - (out[t] ?? 0) + EPS);
+  const takeFrom = (list: string[], want: number) => {
+    for (const t of list) {
+      if (want <= 0 || left <= 0) return;
+      const k = Math.min(want, left, avail(t));
+      if (k > 0) { out[t] = (out[t] ?? 0) + k; want -= k; left -= k; }
+    }
+  };
+  gn.forEach((g, i) => { if (w[i] > EPS) takeFrom(g.list, Math.floor((room * w[i]) / sum + EPS)); });
+  const order = gn.map((g, i) => ({ g, w: w[i] })).filter((x) => x.w > EPS).sort((a, b) => b.w - a.w);
+  for (const { g } of order) takeFrom(g.list, left);
+  return out;
+}
+
+/** 23d: cargo of the truck the group can use for what it lacks now (each list up to its lack, preferred types first). */
+function cargoFit(ctx: SimContext, gn: GroupNeed[], cargo: Record<string, number>): number {
+  const left: Record<string, number> = { ...cargo };
+  let fit = 0;
+  for (const g of [...gn].sort((a, b) => b.lack - a.lack)) {
+    let want = g.lack;
+    for (const t of g.list) {
+      if (want <= EPS) break;
+      const k = Math.min(want, left[t] ?? 0);
+      if (k > EPS) { left[t] -= k; want -= k; fit += k; }
+    }
   }
-  // rounding / a type short at the source: fill the rest by weight order
-  const byW = [...types].sort((a, b) => w.get(b)! - w.get(a)! || (a < b ? -1 : 1));
-  for (const t of byW) {
+  return fit;
+}
+
+/** 23d: cargo of types no group list with weight (needWeights) uses — dropped at a source when the truck swaps its load. */
+function groupJunk(ctx: SimContext, gn: GroupNeed[], cargo: Record<string, number>): Record<string, number> {
+  const w = needWeights(gn);
+  const used = new Set<string>();
+  gn.forEach((g, i) => { if (w[i] > EPS) for (const t of g.list) used.add(t); });
+  const out: Record<string, number> = {};
+  for (const t of Object.keys(cargo).sort()) if (!used.has(t) && cargo[t] >= 1 - EPS) out[t] = Math.floor(cargo[t] + EPS);
+  return out;
+}
+
+/**
+ * 23d: what store s takes of `cargo` as leftovers: a factory up to its free storage (types it doesn't make are recycled,
+ * 19a); a depot up to its free room within its delivery limits (limitShares × stockTarget, storeTypes). Others: nothing.
+ */
+function dropAmounts(ctx: SimContext, s: Entity, cargo: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  const k = buildingKind(ctx, s);
+  if (s.hp <= 0 || s.buildRemaining > 0 || s.planned || (k !== 'factory' && !liveDepot(ctx, s))) return out;
+  let left = k === 'factory' ? freeSpace(ctx, s) : storeRoom(ctx, s);
+  const shares = k === 'factory' ? null : storeLimits(ctx, s);
+  const ok = k === 'factory' ? null : storeTypes(ctx, s);
+  const tgt = s.stockTarget ?? 1;
+  for (const t of Object.keys(cargo).sort()) {
     if (left <= 0) break;
-    const k = Math.min(left, Math.floor((src.ammo[t] ?? 0) + EPS) - (out[t] ?? 0));
-    if (k > 0) { out[t] = (out[t] ?? 0) + k; left -= k; }
+    if (ok && !ok.has(t)) continue;
+    let lim = Infinity;
+    if (shares && Object.keys(shares).length) {
+      if (shares[t] === undefined) continue;
+      lim = Math.max(0, Math.floor(shares[t] * tgt - (s.ammo[t] ?? 0) + EPS));
+    }
+    const n = Math.min(left, Math.floor(cargo[t] + EPS), lim);
+    if (n > 0) { out[t] = n; left -= n; }
   }
   return out;
+}
+
+/** 23d: an attached truck at source src drops its junk there (what src takes); returns its free room then (null: not attached). */
+function dropJunkAt(ctx: SimContext, truck: Entity, src: Entity): number | null {
+  const grp = groupOf(ctx, truck);
+  if (!grp) return null;
+  transfer(truck.ammo, src.ammo, dropAmounts(ctx, src, groupJunk(ctx, groupNeeds(ctx, grp), truck.ammo)));
+  return Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
+}
+
+/** Phase 23 / 23d: an attached truck's reserve plan at source s: junk it drops there and what it loads (groupLoad). */
+function groupSwap(ctx: SimContext, truck: Entity, grp: Entity[], s: Entity): { drop: Record<string, number>; load: Record<string, number> } {
+  const gn = groupNeeds(ctx, grp);
+  const drop = dropAmounts(ctx, s, groupJunk(ctx, gn, truck.ammo));
+  const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + total(drop) + EPS);
+  return { drop, load: groupLoad(ctx, grp, stockView(ctx, s, false), room) };
 }
 
 function centreOf(grp: Entity[]): Vec2 {
@@ -1179,27 +1293,42 @@ function centreOf(grp: Entity[]): Vec2 {
 }
 
 /**
- * Phase 23: an idle attached truck short of cargo (< ATTACH_REFILL) drives to load a reserve for its group: the source with
- * the least truck → source → group-centre trip that has at least MIN_LOAD_FRACTION of the cargo in the group's types
- * (groupLoad). Encoded as 'loading' with deliverToId = the truck itself (handled in loadForGroup). True = sent.
+ * Phase 23: an idle attached truck short of cargo (< ATTACH_REFILL) drives to load a reserve for its group. Encoded as
+ * 'loading' with deliverToId = the truck itself (handled in loadForGroup). True = sent.
+ * 23d: also when its cargo doesn't fit what the group lacks (unmet ≥ MIN_LOAD_FRACTION of the cargo) and it carries junk
+ * (types nobody in the group lacks) it can swap at a source. Source: like tryNeed — trip (truck → source → group) +
+ * SHORTFALL_TILES × the unfilled part of the wanted load, from any own factory / depot that gives at least
+ * min(MIN_LOAD_FRACTION of the cargo, the wanted load) (so the near front depot of the chain beats the far factory);
+ * a depot feeding another keeps its link reserve (stockView).
  */
 function refillAttached(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerViews): boolean {
   const cap = entityStat(ctx, truck, 'cargo');
-  if (total(truck.ammo) >= ATTACH_REFILL * cap - EPS) return false;
-  const room = Math.floor(cap - total(truck.ammo) + EPS);
+  const gn = groupNeeds(ctx, grp);
+  let lack = 0;
+  for (const g of gn) lack += g.lack;
+  const free = Math.floor(cap - total(truck.ammo) + EPS);
+  const unmet = lack - cargoFit(ctx, gn, truck.ammo);
+  const junk = total(groupJunk(ctx, gn, truck.ammo));
+  const low = total(truck.ammo) < ATTACH_REFILL * cap - EPS;
+  const swap = junk >= 1 && unmet >= MIN_LOAD_FRACTION * cap - EPS && free + junk >= MIN_LOAD_FRACTION * cap - EPS;
+  if (!low && !swap) return false;
   const c = centreOf(grp);
   const cands: { s: Entity; d: number }[] = [];
   for (const s of sources(ctx, truck)) {
-    let n = 0;
-    for (const k of Object.values(groupLoad(ctx, grp, s, room))) n += k;
-    if (n < MIN_LOAD_FRACTION * cap - EPS) continue;
-    const d = (atHome(ctx, truck, s) ? 0 : Math.hypot(s.x - truck.x, s.y - truck.y)) + Math.hypot(c.x - s.x, c.y - s.y);
-    cands.push({ s, d });
+    const { drop, load } = groupSwap(ctx, truck, grp, s);
+    const room = free + total(drop);
+    const n = total(load);
+    const want = Math.max(1, Math.min(room, lack >= 1 ? unmet : room));
+    if (n < 1 || n < Math.min(MIN_LOAD_FRACTION * cap, want) - EPS) continue;
+    const trip = (atHome(ctx, truck, s) ? 0 : Math.hypot(s.x - truck.x, s.y - truck.y)) + Math.hypot(c.x - s.x, c.y - s.y);
+    cands.push({ s, d: trip + SHORTFALL_TILES * (1 - Math.min(n, want) / want) });
   }
   cands.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
   for (const { s } of cands) {
     if (atHome(ctx, truck, s)) {
-      transfer(s.ammo, truck.ammo, groupLoad(ctx, grp, s, room));
+      const { drop, load } = groupSwap(ctx, truck, grp, s);
+      transfer(truck.ammo, s.ammo, drop);
+      transfer(s.ammo, truck.ammo, load);
       return false; // loaded on the spot: keep following
     }
     const route = routeHome(ctx, truck, s);
@@ -1235,15 +1364,23 @@ function loadForGroup(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv
     const done = truck.path ? moveAlongPath(ctx, truck, entityStat(ctx, truck, 'speed')) : true;
     if (!atHome(ctx, truck, src)) { if (done) back(); return; }
   }
-  const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
-  transfer(src.ammo, truck.ammo, groupLoad(ctx, grp, src, room));
+  const { drop, load } = groupSwap(ctx, truck, grp, src); // 23d: junk off, what the group lacks on
+  transfer(truck.ammo, src.ammo, drop);
+  transfer(src.ammo, truck.ammo, load);
   back();
+}
+
+/** 23d: a unit fighting now — engaging, or a weapon with a target. */
+function inCombat(e: Entity): boolean {
+  return e.state === 'engaging' || e.weapons.some((w) => w.targetId != null);
 }
 
 /**
  * Phase 23: where an idle attached truck waits — FOLLOW_DIST tiles from the group's centre towards the nearest own factory /
  * depot (else its home), bent away from visible threats near the group; the first such spot (in FOLLOW_DIST order) that is
  * passable and out of danger. It re-paths when the spot moved; it stays put when none is safe.
+ * 23d (playtest J: 5 of 6 attached trucks died at the front): farther back (FOLLOW_DIST 8+; FOLLOW_DIST_COMBAT 12+ while a
+ * member fights or a threat is near) and never within a visible threat's range + FOLLOW_THREAT_CLEAR.
  */
 function followGroup(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerViews): void {
   const c = centreOf(grp);
@@ -1260,8 +1397,10 @@ function followGroup(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerVi
   let len = Math.hypot(dx, dy);
   if (len > EPS) { dx /= len; dy /= len; } else { dx = 0; dy = 0; }
   const view = dv(truck.side);
+  let near = false;
   for (const t of view.threats) {
     const d = Math.hypot(c.x - t.x, c.y - t.y);
+    if (d <= t.r + FOLLOW_THREAT_MARGIN) near = true;
     if (d > EPS && d <= t.r + FOLLOW_THREAT_MARGIN) { dx += (c.x - t.x) / d; dy += (c.y - t.y) / d; }
   }
   len = Math.hypot(dx, dy);
@@ -1269,11 +1408,13 @@ function followGroup(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerVi
   dx /= len; dy /= len;
   const mv = movementOf(ctx, truck);
   const g = ctx.grid;
+  const clear = (q: Vec2) => !view.threats.some((t) => t.layers.includes(truck.layer) && Math.hypot(q.x - t.x, q.y - t.y) <= t.r + FOLLOW_THREAT_CLEAR);
+  const dists = near || grp.some(inCombat) ? FOLLOW_DIST_COMBAT : FOLLOW_DIST;
   let spot: Vec2 | null = null;
-  for (const dist of FOLLOW_DIST) {
+  for (const dist of dists) {
     const p = { x: Math.min(g.width - 0.5, Math.max(0.5, c.x + dx * dist)), y: Math.min(g.height - 0.5, Math.max(0.5, c.y + dy * dist)) };
     const q = mv === 'air' ? p : mv === 'road' ? nearestRoadTile(g, ctx.defs, p) : nearestPassableTile(g, ctx.defs, mv, p);
-    if (!q || Math.hypot(q.x - p.x, q.y - p.y) > 3 || isDangerous(view, truck.layer, q.x, q.y)) continue;
+    if (!q || Math.hypot(q.x - p.x, q.y - p.y) > 3 || isDangerous(view, truck.layer, q.x, q.y) || !clear(q)) continue;
     spot = q;
     break;
   }
@@ -1284,6 +1425,205 @@ function followGroup(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerVi
   const route = findPath(g, ctx.defs, mv, { x: truck.x, y: truck.y }, spot, unitRoadMul(ctx, truck));
   if (route && !routeDangerous(view, truck.layer, truck, route)) setPath(ctx, truck, route);
   else delete truck.path;
+}
+
+/**
+ * 23d: per tick, an attached truck that is neither idle near its group (ATTACH_NEAR) nor delivering to a member is away
+ * (attachAwaySince); away ≥ ATTACH_AWAY_MAX — the pool may serve the group's normal needs (hasAttached ignores it).
+ */
+function trackAttached(ctx: SimContext): void {
+  for (const t of Object.values(ctx.state.entities)) {
+    if (!t.attachedTo) continue;
+    const grp = groupOf(ctx, t);
+    if (!grp || t.hp <= 0) { delete t.attachAwaySince; continue; }
+    const c = centreOf(grp);
+    const here = (t.state === 'idle' || !t.state) ? Math.hypot(t.x - c.x, t.y - c.y) <= ATTACH_NEAR
+      : (t.state === 'delivering' || t.state === 'unloading') && t.deliverToId != null && t.attachedTo.includes(t.deliverToId);
+    if (here) delete t.attachAwaySince;
+    else t.attachAwaySince ??= ctx.state.time;
+  }
+}
+
+/** 23d: attached truck t still counts for its group (not away for ATTACH_AWAY_MAX s or more). */
+function attachedAvailable(ctx: SimContext, t: Entity): boolean {
+  return t.attachAwaySince === undefined || ctx.state.time - t.attachAwaySince < ATTACH_AWAY_MAX - EPS;
+}
+
+/**
+ * 23d (supplyLinks; playtest J: middle depots of a chain drained to 0 by units / trucks passing by): per type, the part of a
+ * depot's stock it keeps for its link target — LINK_RESERVE × its shares' part that is the target chain's demand. Null = none.
+ */
+export function linkReserve(ctx: SimContext, s: Entity): Record<string, number> | null {
+  if (!rule23(ctx, 'supplyLinks') || buildingKind(ctx, s) !== 'depot' || !linkTarget(ctx, s)) return null;
+  const all = depotDemand(ctx, s, true);
+  const own = depotDemand(ctx, s, false);
+  const sh = requestShares(ctx, s, true);
+  const tgt = s.stockTarget ?? 1;
+  const out: Record<string, number> = {};
+  for (const t of Object.keys(sh).sort()) {
+    const w = all.w.get(t) ?? 0;
+    if (w <= EPS) continue;
+    const part = Math.max(0, w - (own.w.get(t) ?? 0)) / w;
+    const r = Math.floor(LINK_RESERVE * sh[t] * tgt * part + EPS);
+    if (r > 0) out[t] = r;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** 23d: stock of source s a non-stock load may take — a linked depot keeps its link reserve unless the need is urgent. */
+function stockView(ctx: SimContext, s: Entity, urgentNeed: boolean): Record<string, number> {
+  if (urgentNeed) return s.ammo;
+  const r = linkReserve(ctx, s);
+  if (!r) return s.ammo;
+  const out: Record<string, number> = {};
+  for (const [t, k] of Object.entries(s.ammo)) {
+    const v = k - (r[t] ?? 0);
+    if (v > EPS) out[t] = v;
+  }
+  return out;
+}
+
+/**
+ * 23d (priorities; sp-K: 'high' on the front depot pulled trucks to the most exposed depot, both lost): a store in danger —
+ * damaged within STORE_DANGER_TIME s, or a visible threat / a danger mark within its range (radius) + STORE_DANGER_MARGIN.
+ */
+function storeInDanger(ctx: SimContext, e: Entity, dv: DangerViews): boolean {
+  if (e.lastDamagedAt !== undefined && ctx.state.time - e.lastDamagedAt < STORE_DANGER_TIME - EPS) return true;
+  const v = dv(e.side);
+  if (v.threats.some((t) => distTo(t.x, t.y, e) <= t.r + STORE_DANGER_MARGIN)) return true;
+  return v.marks.some((m) => distTo(m.x, m.y, e) <= v.radius + STORE_DANGER_MARGIN);
+}
+
+/** 23d: distance of (x, y) from the side's nearest own completed factory (where a supply chain starts; none → 0). */
+function rearDist(ctx: SimContext, side: Side, x: number, y: number): number {
+  let best = Infinity;
+  for (const f of Object.values(ctx.state.entities)) {
+    if (f.side !== side || f.hp <= 0 || f.buildRemaining > 0 || buildingKind(ctx, f) !== 'factory') continue;
+    best = Math.min(best, Math.hypot(f.x - x, f.y - y));
+  }
+  return Number.isFinite(best) ? best : 0;
+}
+
+/** 23d: a heavy truck's leftovers never go back down the chain — only to stores at least this close to the rear minus this. */
+const FORWARD_SLACK = 5;
+
+/**
+ * 23d (heavy truck batching; pt-J: #91 took 85 fuel back to #56): leftovers after a store delivery go forward — along
+ * `from`'s supply links first, then to the nearest other store farther from the rear (rearDist) that takes some of them
+ * (dropAmounts); never backwards. True = sent (delivering).
+ */
+function forwardDrop(ctx: SimContext, truck: Entity, from: Entity | null, claimed: Set<EntityId>, dv: DangerViews): boolean {
+  if (total(truck.ammo) < 1) return false;
+  const base = from ? rearDist(ctx, truck.side, from.x, from.y) : rearDist(ctx, truck.side, truck.x, truck.y);
+  const cands: Entity[] = [];
+  let x = from ? linkTarget(ctx, from) : null;
+  for (let i = 0; x && i < LINK_DEPTH_MAX; i++) { if (liveDepot(ctx, x)) cands.push(x); x = linkTarget(ctx, x); }
+  const rest: { e: Entity; d: number }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || e === from || cands.includes(e) || !liveDepot(ctx, e)) continue;
+    if (rearDist(ctx, truck.side, e.x, e.y) + FORWARD_SLACK < base - EPS) continue;
+    rest.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
+  }
+  rest.sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+  for (const r of rest) cands.push(r.e);
+  for (const s of cands) {
+    if (total(dropAmounts(ctx, s, truck.ammo)) < 1) continue;
+    const route = routeTo(ctx, truck, s);
+    if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) continue;
+    truck.deliverToId = s.id;
+    claimed.add(s.id);
+    truck.state = 'delivering';
+    truck.goalId = s.id;
+    truck.repathAt = ctx.state.time + CHASE_REPATH;
+    setPath(ctx, truck, route);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 23d (RTS; pt-J: a truck sat on 40 materials for 600 s, another on 100 fuel near HQ): an idle pool truck no job wants its
+ * cargo for drops it at the nearest own factory / depot within LEFTOVER_RADIUS that takes some (dropAmounts; on the spot,
+ * or drives there 'returning' — unloaded on arrival). A heavy truck only forward (forwardDrop). True = acted.
+ */
+function dropLeftovers(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): boolean {
+  if (total(truck.ammo) < 1) return false;
+  if (bulkOnly(ctx, truck)) return forwardDrop(ctx, truck, null, claimed, dv);
+  const cands: { e: Entity; d: number }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || e.kind !== 'building') continue;
+    const d = Math.hypot(e.x - truck.x, e.y - truck.y);
+    if (d > LEFTOVER_RADIUS + EPS || total(dropAmounts(ctx, e, truck.ammo)) < 1) continue;
+    cands.push({ e, d });
+  }
+  cands.sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+  const worthTrip = total(truck.ammo) >= LEFTOVER_TRIP_MIN * entityStat(ctx, truck, 'cargo') - EPS;
+  for (const { e } of cands) {
+    if (atHome(ctx, truck, e)) { transfer(truck.ammo, e.ammo, dropAmounts(ctx, e, truck.ammo)); return true; }
+    if (!worthTrip) continue; // a few rounds left: not worth a trip (they go with the next job)
+    const route = routeHome(ctx, truck, e);
+    if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) continue;
+    truck.state = 'returning';
+    truck.deliverToId = null;
+    truck.goalId = e.id;
+    truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
+    setPath(ctx, truck, route);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 23d (heavy truck, supplyLinks; pt-J / sp-K: heavies idled 600 s while front depots starved): with no request to serve, a
+ * heavy truck restocks a supply chain — the farthest link target (a store with feeders) whose stock is short of its shares
+ * (non-dispatch depotNeed, minus what other trucks bring) by at least MIN_LOAD_FRACTION of its cargo, loaded at the
+ * target's feeders first (tryNeed / preferredSources).
+ */
+function dispatchChain(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): boolean {
+  if (!rule23(ctx, 'supplyLinks')) return false;
+  const cap = entityStat(ctx, truck, 'cargo');
+  const room = Math.floor(cap - total(truck.ammo) + EPS);
+  if (room < MIN_LOAD_FRACTION * cap - EPS) return false;
+  const cands: { e: Entity; n: Need; d: number }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || e.kind !== 'building' || !feedersOf(ctx, e).length) continue;
+    let n = depotNeed(ctx, e, false);
+    if (n && rtsRules(ctx.world.rules)) n = stockOpen(ctx, e, truck, n);
+    if (!n || n.room < MIN_LOAD_FRACTION * cap - EPS) continue;
+    cands.push({ e, n, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
+  }
+  cands.sort((a, b) => b.d - a.d || a.e.id - b.e.id);
+  if (!cands.length) return false;
+  const srcs = sources(ctx, truck);
+  const pending = pendingLoads(ctx, truck);
+  for (const { e, n } of cands) {
+    if (tryNeed(ctx, truck, e, n, srcs, pending, room, true, claimed, dv) === 'sent') return true;
+  }
+  return false;
+}
+
+/**
+ * 23d: a heavy truck loading for store `to` also takes what the stores further down `to`'s supply chain lack (non-dispatch
+ * depotNeed): one trip restocks several depots, leftovers go forward (forwardDrop).
+ */
+function chainNeed(ctx: SimContext, to: Entity, n: Need): Need {
+  if (!n.caps) return n;
+  const caps = { ...n.caps };
+  const lists = n.lists.map((l) => [...l]);
+  let room = n.room;
+  let x = linkTarget(ctx, to);
+  for (let i = 0; x && i < LINK_DEPTH_MAX; i++) {
+    const d = depotNeed(ctx, x, false);
+    if (d?.caps) {
+      for (const [t] of d.lists) {
+        if (caps[t] === undefined) { caps[t] = 0; lists.push([t]); }
+        caps[t] += d.caps[t];
+        room += d.caps[t];
+      }
+    }
+    x = linkTarget(ctx, x);
+  }
+  return { ...n, caps, lists, room };
 }
 
 // ---------------------------------------------------------------- phase 23: commands (economy.ts check)
@@ -1317,6 +1657,7 @@ export function attachTrucksCommand(ctx: SimContext, cmd: Extract<Command, { typ
   if (!ids.length) return 'no units to attach to';
   for (const t of trucks) {
     t.attachedTo = [...ids];
+    delete t.attachAwaySince;
     // a truck heading back to park (or waiting) joins its group now; a trip in progress is finished first
     if (t.state === 'returning' || t.state === 'idle' || !t.state) goIdle(t);
     t.repathAt = ctx.state.time;
@@ -1376,6 +1717,7 @@ type DangerViews = (side: Side) => DangerView;
 export function updateLogistics(ctx: SimContext): void {
   pruneDanger(ctx);
   prune23(ctx); // phase 23: attachments / links to the dead
+  if (rule23(ctx, 'attachments')) trackAttached(ctx); // 23d
   const views = new Map<Side, DangerView>();
   const dv: DangerViews = (side) => {
     let v = views.get(side);
@@ -1810,7 +2152,8 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (truck.deliverToId === truck.id) { loadForGroup(ctx, truck, claimed, dv); return; } // phase 23: attached refill
       const target = alive(ctx, truck.deliverToId);
       const src = alive(ctx, truck.goalId);
-      if (!target || !src || !isConsumer(ctx, target)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
+      const wanted = target !== null && (isConsumer(ctx, target) || (bulkOnly(ctx, truck) && depotNeed(ctx, target, false) !== null)); // 23d
+      if (!target || !src || !wanted) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
       if (!atHome(ctx, truck, src)) {
         if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, starving(ctx, target))) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
         if (preempt(ctx, truck, target, claimed, dv)) return; // 18a: an urgent unit goes first
@@ -1820,9 +2163,12 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
           return;
         }
       }
+      dropJunkAt(ctx, truck, src); // 23d: an attached truck drops what its group doesn't lack
       const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
       const bulk = bulkOnly(ctx, truck); // phase 23: a heavy truck loads only for a stock request
-      const need = needs(ctx, target, true).find((n) => (!bulk || n.into === 'stock') && availFor(ctx, src, n) > 0);
+      let need = needs(ctx, target, true).find((n) => (!bulk || n.into === 'stock') && availFor(ctx, src, n) > 0);
+      if (bulk && !need) { const st = depotNeed(ctx, target, false); if (st && availFor(ctx, src, st) > 0) need = st; } // 23d: chain restock
+      if (need && bulk) need = chainNeed(ctx, target, need); // 23d: and what the chain beyond it lacks
       if (need) transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, room));
       const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
       if (!route || unsafe(ctx, dv, truck, route, 0, starving(ctx, target))) {
@@ -1929,6 +2275,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (n > 0) ctx.events.push({ type: 'delivered', truckId: truck.id, toId: target.id, rounds: n });
       release(ctx, truck, claimed);
       truck.deliverToId = null;
+      if (bulkOnly(ctx, truck) && isStore(ctx, target) && forwardDrop(ctx, truck, target, claimed, dv)) return; // 23d: batching
       if (total(truck.ammo) > 0 && dispatchConsumer(ctx, truck, claimed, false, dv)) return;
       startReturn(ctx, truck);
       return;
@@ -1949,7 +2296,8 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         if (truck.path && !moveAlongPath(ctx, truck, speed)) return;
         if (!atHome(ctx, truck, home)) { goIdle(truck); return; }
       }
-      // Home: leftover cargo back into storage.
+      // Home: leftover cargo back into storage. 23d: a heavy truck keeps it for its next forward trip (never back down the chain).
+      if (bulkOnly(ctx, truck)) { goIdle(truck); truck.repathAt = ctx.state.time; return; }
       const room = Math.max(0, storeLimit(ctx, home) - total(home.ammo)); // phase 17: a depot home's stock target
       let left = Math.floor(room);
       const back: Record<string, number> = {};
@@ -1988,6 +2336,8 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (dispatchConsumer(ctx, truck, claimed, true, dv)) return;
       if (dispatchDepot(ctx, truck, claimed, dv)) return;
       if (ctx.world.rules.logistics.topUpStructures && !bulkOnly(ctx, truck) && dispatchTopUp(ctx, truck, claimed, dv)) return;
+      if (bulkOnly(ctx, truck) && dispatchChain(ctx, truck, claimed, dv)) return; // 23d: restock the chain
+      if (rtsRules(ctx.world.rules) && dropLeftovers(ctx, truck, claimed, dv)) return; // 23d: leftovers nobody asks for
       const park = parkSpot(ctx, truck);
       if (park && !atHome(ctx, truck, park)) startReturn(ctx, truck);
     }
@@ -2084,7 +2434,7 @@ function sources(ctx: SimContext, truck: Entity): Entity[] {
 }
 
 /** 18a: a truck already driving to source `src` to load up to `room` of these types (its target's need, see pendingLoads). */
-interface PendingLoad { src: EntityId; types: Set<string>; room: number }
+interface PendingLoad { src: EntityId; types: Set<string>; room: number; /** 23d (RTS): per type */ amounts?: Record<string, number> }
 
 /**
  * 18a: the side's trucks driving to a source to load ('loading'), each with the types of the need it will load for (as the
@@ -2099,7 +2449,11 @@ function pendingLoads(ctx: SimContext, truck: Entity): PendingLoad[] {
     const n = needs(ctx, target, true).find((x) => availFor(ctx, src, x) > 0);
     if (!n) continue;
     const room = Math.min(n.room, entityStat(ctx, t, 'cargo') - total(t.ammo)); // it loads only what its target takes
-    out.push({ src: src.id, types: new Set(n.lists.flat()), room: Math.max(0, Math.floor(room + EPS)) });
+    const p: PendingLoad = { src: src.id, types: new Set(n.lists.flat()), room: Math.max(0, Math.floor(room + EPS)) };
+    // 23d (RTS; sp-K: a heavy idled by a refinery with 200 fuel — 4 trucks loading there counted their whole room against
+    // every type of their need): what it will load per type
+    if (rtsRules(ctx.world.rules)) p.amounts = loadFor(ctx, src, n, p.room);
+    out.push(p);
   }
   return out;
 }
@@ -2107,7 +2461,11 @@ function pendingLoads(ctx: SimContext, truck: Entity): PendingLoad[] {
 /** 18a: cargo room of other trucks heading to source s for types of need n. */
 function pendingFor(pending: PendingLoad[], s: Entity, n: Need): number {
   let k = 0;
-  for (const p of pending) if (p.src === s.id && n.lists.some((l) => l.some((t) => p.types.has(t)))) k += p.room;
+  for (const p of pending) {
+    if (p.src !== s.id) continue;
+    if (p.amounts) { const ts = new Set(n.lists.flat()); for (const t in p.amounts) if (ts.has(t)) k += p.amounts[t]; continue; }
+    if (n.lists.some((l) => l.some((t) => p.types.has(t)))) k += p.room;
+  }
   return k;
 }
 
@@ -2211,8 +2569,12 @@ function dispatchConsumer(
     if (bulk) ns = ns.filter((n) => n.into === 'stock');
     // phase 23: a unit with an attached truck is the pool's job only when urgent (its own trucks go first, see updateLogistics)
     if (!grpIds && e.kind === 'unit' && hasAttached(ctx, e)) ns = ns.filter((n) => n.tier >= URGENT_TIER);
+    // 23d: an attached truck doesn't drive into a fight for a normal need (playtest J: 5 of 6 died at the front)
+    if (grpIds && inCombat(e)) ns = ns.filter((n) => n.tier >= URGENT_TIER);
+    // 23d: away from its group ≥ ATTACH_AWAY_MAX s, it leaves the normal needs to the pool until it is back
+    if (grpIds && !attachedAvailable(ctx, truck)) ns = ns.filter((n) => n.tier >= URGENT_TIER);
     if (!ns.length) continue;
-    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier, pr: prioRank(ctx, e) });
+    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier, pr: prioRank(ctx, e, dv) });
   }
   if (!cands.length) return false;
   // 18a: tier, then distance. Phase 23: urgent > supply priority (high / normal / low) > tier; a heavy truck takes the
@@ -2221,7 +2583,9 @@ function dispatchConsumer(
   cands.sort((a, b) => urg(b.tier) - urg(a.tier) || b.pr - a.pr || b.tier - a.tier || (bulk ? b.d - a.d : a.d - b.d) || a.e.id - b.e.id);
   const srcs = allowLoad ? sources(ctx, truck) : [];
   const pending = allowLoad ? pendingLoads(ctx, truck) : [];
-  const cargoRoom = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
+  // 23d: an attached truck counts junk (types its group doesn't lack) as room — it drops it where it loads
+  const junk = grp && allowLoad ? total(groupJunk(ctx, groupNeeds(ctx, grp), truck.ammo)) : 0;
+  const cargoRoom = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + junk + EPS);
 
   for (const { e: c, ns } of cands) {
     for (const need of ns) {
@@ -2253,9 +2617,9 @@ function tryNeed(
   // 14a.2: depot stock is only loaded fresh from a source (no leftovers carried from depot to depot).
   if (stock && !allowLoad) return 'skip';
   const onBoard = compatible(truck.ammo, lists);
-  // phase 23: a heavy truck never hauls a small load (its whole point is bulk)
-  const minLoad = bulkOnly(ctx, truck) ? MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo')
-    : Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), need.room);
+  // phase 23: a heavy truck never hauled less than MIN_LOAD_FRACTION of its cargo; 23d (playtest J: that exceeded what a field
+  // depot asks for, heavies idled 600 s) — like any truck, the whole request if smaller (loading adds the chain's needs, chainNeed)
+  const minLoad = Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), need.room);
   let src: Entity | null = null, srcAvail = 0;
   // phase 23 (supplyLinks): the chain's sources first (preferredSources), the rest only if none of them can fill a load
   const pref = cargoRoom > 0 && allowLoad ? preferredSources(ctx, c, need, srcs) : null;
@@ -2285,7 +2649,8 @@ function tryNeed(
   if (need.into !== 'materials') claimed.add(c.id);
   const atSrc = src !== null && atHome(ctx, truck, src);
   if (src && atSrc) {
-    transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, cargoRoom));
+    const room = dropJunkAt(ctx, truck, src) ?? cargoRoom; // 23d: an attached truck swaps junk first
+    transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, room));
   } else if (src && onBoard <= 0) {
     const toSrc = routeHome(ctx, truck, src);
     if (toSrc && !unsafe(ctx, dv, truck, toSrc, 0, forced)) {
@@ -2322,7 +2687,7 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
     depots.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
   }
   // phase 23: supply priority first (a low store gets the leftovers)
-  depots.sort((a, b) => prioRank(ctx, b.e) - prioRank(ctx, a.e) || a.d - b.d || a.e.id - b.e.id);
+  depots.sort((a, b) => prioRank(ctx, b.e, dv) - prioRank(ctx, a.e, dv) || a.d - b.d || a.e.id - b.e.id);
   for (const { e: depot } of depots) {
     const route = routeTo(ctx, truck, depot);
     if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) continue;

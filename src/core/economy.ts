@@ -16,6 +16,8 @@ import { canPlace, occupy, release, setTerrain } from './grid';
 import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isTerrainWork, isUnlocked, rtsRules, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
+import { GOAL_SNAP_MAX, blockedTerrain, unitPathMode } from './movement';
+import { nearestPassableTile } from './terrain';
 import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
 import { disembarkCommand, embarkCommand, killPassengers } from './transport';
 import { attachTrucksCommand, stockableTypes, supplyLinkCommand, supplyPriorityCommand } from './logistics';
@@ -295,6 +297,11 @@ export function removeEntity(ctx: SimContext, id: EntityId): void {
     if (e.engineers && e.engineers.includes(id)) e.engineers = e.engineers.filter((t) => t !== id);
     if (e.deliverToId === id) e.deliverToId = null;
     if (e.homeId === id) delete e.homeId;
+    // 23d (supplyLinks): a storage feeding the gone one now feeds what that one fed — the chain repairs itself
+    if (e.supplyLink === id && gone.supplyLink !== undefined && gone.supplyLink !== e.id && ctx.world.rules.logistics.supplyLinks) {
+      const next = st.entities[gone.supplyLink];
+      if (next && next.side === e.side && next.kind === 'building' && (next.hp > 0 || next.planned)) e.supplyLink = next.id;
+    }
   }
   for (const p of st.projectiles) if (p.targetId === id) p.targetId = null;
   // 20a: passengers die with their transport (riders hold no references but owner lists: engineers)
@@ -654,7 +661,7 @@ function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId:
   if (guardId !== undefined) { assignGuard(u, guardId); return u; } // phase 9b: guard request (orders.ts)
   // Phase 12: hold where it appears (a guard request wins). 18a: a system hold (recruitable builders, normal retreats).
   if (hold && combat) { holdHere(u, true); return u; }
-  if (combat && from?.rallyPoint) { sendToRally(u, from.rallyPoint); return u; }
+  if (combat && from?.rallyPoint) { sendToRally(u, rallySpot(ctx, u, from.rallyPoint)); return u; }
   // rules.squads: gather at the rally point (up to maxHolding units wait there).
   const sq = ctx.world.rules.squads;
   if (sq.enabled && side.rally && combat && holdingCount(ctx, s) < sq.maxHolding) {
@@ -665,6 +672,18 @@ function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId:
   // hold where it appears (builders stay recruitable, aircraft park); spawnUnit.march keeps the old behaviour.
   if (combat && !march && rtsRules(ctx.world.rules)) holdHere(u, true);
   return u;
+}
+
+/**
+ * 23d (RTS; playtest J: a barracks rally point on a river tile — tanks ended there and couldn't path out): a ground unit's
+ * rally point on terrain it can't enter moves to the nearest tile it can (within GOAL_SNAP_MAX).
+ */
+function rallySpot(ctx: SimContext, u: Entity, p: Vec2): Vec2 {
+  if (u.layer === 'air' || !rtsRules(ctx.world.rules)) return p;
+  const mode = unitPathMode(ctx, u);
+  if (mode === 'road' || !blockedTerrain(ctx, mode, p.x, p.y)) return p;
+  const q = nearestPassableTile(ctx.grid, ctx.defs, mode, p);
+  return q && Math.hypot(q.x - p.x, q.y - p.y) <= GOAL_SNAP_MAX ? q : p;
 }
 
 /** Phase 14a.5: a truck launched from a factory takes it as its home. */

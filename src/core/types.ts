@@ -57,6 +57,8 @@ export interface Entity {
   stockTypes?: string[];
   /** phase 23: a truck attached to these own units (attachTrucks): follows them, serves them first */
   attachedTo?: EntityId[];
+  /** 23d: since when an attached truck is away from its group (loading / far); pool trucks serve the group after ATTACH_AWAY_MAX s */
+  attachAwaySince?: number;
   /** phase 23: this storage feeds that storage (setSupplyLink) */
   supplyLink?: EntityId;
   /** phase 23: supply priority of a storage or unit (missing = normal) */

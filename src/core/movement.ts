@@ -14,8 +14,8 @@ import type { Entity, GameState, SimContext, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
 import { findPath } from './pathfinding';
 import { isRoad } from './grid';
-import { type PathMode, moveCostAt, pathMode, scalesWithTerrain } from './terrain';
-import { camoHidden, entityStat, isTerrainWork } from './stats';
+import { type PathMode, moveCostAt, nearestPassableTile, pathMode, scalesWithTerrain, terrainCost } from './terrain';
+import { camoHidden, entityStat, isTerrainWork, rtsRules } from './stats';
 import { acquireTarget, canShoot, engageableTarget, resetSpotting, weaponHasAmmo } from './combat';
 import { updateGuard, updateOrderedUnit, updateSpeedGroups } from './orders';
 import { updateBuilder } from './construction';
@@ -173,14 +173,42 @@ function findGoal(ctx: SimContext, e: Entity, raider: boolean): Entity | null {
 
 export function computePath(ctx: SimContext, e: Entity, to: Vec2): Vec2[] | null {
   const mode = unitPathMode(ctx, e);
+  const mul = scalesWithTerrain(mode) ? unitRoadMul(ctx, e) : 1;
+  // 23d (RTS; playtest J: tanks sent to a rally point on a river tile ended there and could never path out): a unit standing
+  // on terrain it can't enter first steps to the nearest tile it can (ESCAPE_MAX); a goal on such terrain moves to the
+  // nearest passable tile (GOAL_SNAP_MAX).
+  if (mode !== 'air' && mode !== 'road' && rtsRules(ctx.world.rules)) {
+    const pre = blockedTerrain(ctx, mode, e.x, e.y) ? nearestPassableTile(ctx.grid, ctx.defs, mode, e) : null;
+    const step = pre && Math.hypot(pre.x - e.x, pre.y - e.y) <= ESCAPE_MAX ? pre : null;
+    const snap = blockedTerrain(ctx, mode, to.x, to.y) ? nearestPassableTile(ctx.grid, ctx.defs, mode, to) : null;
+    const goal = snap && Math.hypot(snap.x - to.x, snap.y - to.y) <= GOAL_SNAP_MAX ? snap : to;
+    if (step || goal !== to) {
+      const path = findPath(ctx.grid, ctx.defs, mode, step ?? { x: e.x, y: e.y }, goal, mul);
+      if (path && step) path.unshift(step);
+      return path;
+    }
+  }
   // 20a: a unit faster on roads paths with road tiles cheaper (time-weighted A*)
-  const path = findPath(ctx.grid, ctx.defs, mode, { x: e.x, y: e.y }, to, scalesWithTerrain(mode) ? unitRoadMul(ctx, e) : 1);
+  const path = findPath(ctx.grid, ctx.defs, mode, { x: e.x, y: e.y }, to, mul);
   if (path && mode === 'road' && path.length > 0) {
     // Legacy road movers (rules.offRoad = false) stay on the road: drop the exact off-road goal point.
     const last = path[path.length - 1];
     if (!isRoad(ctx.grid, ctx.defs, last.x, last.y)) path.pop();
   }
   return path;
+}
+
+/** 23d: a unit on impassable terrain steps at most this far (tiles) to the nearest passable tile before pathing. */
+export const ESCAPE_MAX = 4;
+/** 23d: a path goal on impassable terrain moves at most this far (tiles) to the nearest passable tile. */
+export const GOAL_SNAP_MAX = 6;
+
+/** 23d: the terrain under (x, y) can't be entered in this path mode (buildings / occupancy not counted). */
+export function blockedTerrain(ctx: SimContext, mode: PathMode, x: number, y: number): boolean {
+  const g = ctx.grid;
+  const tx = Math.floor(x), ty = Math.floor(y);
+  if (tx < 0 || ty < 0 || tx >= g.width || ty >= g.height) return false;
+  return terrainCost(ctx.defs, mode, g.terrain[ty * g.width + tx]) === null;
 }
 
 /**

@@ -49,7 +49,7 @@ import { distTo, weaponHasAmmo } from './combat';
 import { computePath, moveAlongPath, takePathRequest, unitPathMode } from './movement';
 import { removeEntity } from './economy';
 import { entityStat, fuelRuleOn, hasInfiniteAmmo, rtsRules } from './stats';
-import { SUPPLY_RADIUS, isStore, needLists } from './logistics';
+import { SUPPLY_RADIUS, isStore, linkReserve, needLists } from './logistics';
 import { routeCost } from './terrain';
 import { endResupply, holdHere } from './orders';
 
@@ -872,6 +872,9 @@ function parkIfOutOfReach(ctx: SimContext, e: Entity, def: UnitDef, b: Entity): 
   holdHere(e, true);
 }
 
+/** 23d: a unit with at most this fraction of its tank (or stranded) may take a linked depot's reserve. */
+export const LINK_DRY_FUEL = 0.1;
+
 /** 19a: an aircraft parked at airfield b (orders.parkAt) tops up from its storage like a rearming one. */
 export function refillParked(ctx: SimContext, e: Entity, b: Entity): void {
   const def = ctx.defs.units.get(e.defId);
@@ -891,6 +894,11 @@ function handOver(ctx: SimContext, e: Entity, def: UnitDef, base: Entity): numbe
   const cap = ammoCap(ctx, e, def);
   const ft = fuelRuleOn(ctx.world.rules) ? ctx.world.rules.fuel.ammoType : undefined;
   const fuelCap = e.fuel !== undefined && ft ? def.fuel : 0;
+  // 23d (supplyLinks): a depot feeding another keeps its link reserve from units passing by — unless they are (nearly) dry
+  const reserve = linkReserve(ctx, base);
+  const ammoDry = total(e.ammo) <= EPS;
+  const fuelDry = fuelCap > 0 && (e.fuel! <= LINK_DRY_FUEL * fuelCap + EPS || e.strandedFuel !== undefined);
+  const stockOf = (t: string, dry: boolean): number => Math.max(0, (base.ammo[t] ?? 0) - (reserve && !dry ? reserve[t] ?? 0 : 0));
   const steps: (() => number)[] = [];
   const ammoStep = () => {
     if (cap <= 0) return 0;
@@ -902,7 +910,7 @@ function handOver(ctx: SimContext, e: Entity, def: UnitDef, base: Entity): numbe
       let want = give / lists.length;
       for (const t of list) {
         if (want <= EPS) break;
-        const k = Math.min(want, base.ammo[t] ?? 0);
+        const k = Math.min(want, stockOf(t, ammoDry));
         if (k <= EPS) continue;
         move(base.ammo, e.ammo, t, k);
         want -= k;
@@ -913,7 +921,7 @@ function handOver(ctx: SimContext, e: Entity, def: UnitDef, base: Entity): numbe
   };
   const fuelStep = () => {
     if (fuelCap <= 0) return 0;
-    const k = Math.min(budget, fuelCap - e.fuel!, base.ammo[ft!] ?? 0);
+    const k = Math.min(budget, fuelCap - e.fuel!, stockOf(ft!, fuelDry));
     if (k <= EPS) return 0;
     const sink: Record<string, number> = {};
     move(base.ammo, sink, ft!, k);
