@@ -13,7 +13,7 @@ import type { Role, Side } from './schema';
 import type { Command, Entity, EntityId, ProductionItem, SimContext, Vec2, WeaponState } from './types';
 import { footprint } from './defs';
 import { canPlace, occupy, release, setTerrain } from './grid';
-import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isTerrainWork, isUnlocked, weaponAmmoTypes } from './stats';
+import { entityStat, entityWeapons, fuelRuleOn, getDef, hasInfiniteAmmo, isTerrainWork, isUnlocked, rtsRules, weaponAmmoTypes } from './stats';
 import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
 import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
@@ -471,7 +471,9 @@ function check(ctx: SimContext, cmd: Command): string | null {
       // Phase 17: an own depot fills its stock only up to fraction × storage (logistics.depotNeed); null = default.
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side || (e.hp <= 0 && !e.planned)) return 'not your entity';
-      if (e.kind !== 'building' || ctx.defs.buildings.get(e.defId)?.kind !== 'depot' || entityStat(ctx, e, 'storage') <= 0) return 'not a depot';
+      // 21a: an airfield with storage too (RTS) — it then asks for stock like a depot (fuel + its aircraft's ammo, logistics)
+      const sk = e.kind === 'building' ? ctx.defs.buildings.get(e.defId)?.kind : undefined;
+      if (!(sk === 'depot' || (sk === 'airfield' && rtsRules(ctx.world.rules))) || entityStat(ctx, e, 'storage') <= 0) return 'not a depot';
       // 19a: allowed on a plan / site too — kept on the entity, it applies once the depot is completed
       if (cmd.fraction === null) { delete e.stockTarget; return null; }
       if (typeof cmd.fraction !== 'number' || !Number.isFinite(cmd.fraction)) return 'invalid stock target';
@@ -537,10 +539,11 @@ function check(ctx: SimContext, cmd: Command): string | null {
         }
         if (cmd.guardId !== undefined) item.guardId = cmd.guardId;
         if (cmd.hold === true) item.hold = true;
+        if (cmd.march === true) item.march = true;
         (side.production ??= []).push(item);
         return null;
       }
-      const u = launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true, from);
+      const u = launchUnit(ctx, cmd.side, cmd.unitId, at, cmd.guardId, cmd.hold === true, from, cmd.march === true);
       truckHome(ctx, u, from);
       return null;
     }
@@ -621,7 +624,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
  * Phase 16: launched by a building (`from`) with a rallyPoint, a combat unit with no guard request / hold attack-moves
  * there (instead of the side's squad rally point).
  */
-function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean, from: Entity | null): Entity {
+function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean, from: Entity | null, march = false): Entity {
   const def = ctx.defs.units.get(unitId)!;
   const side = ctx.state.sides[s];
   const u = spawnUnit(ctx, s, unitId, at);
@@ -634,7 +637,11 @@ function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId:
   const sq = ctx.world.rules.squads;
   if (sq.enabled && side.rally && combat && holdingCount(ctx, s) < sq.maxHolding) {
     u.state = 'holding';
+    return u;
   }
+  // 21a (RTS, playtest G: units bought with no rally point marched alone at the enemy HQ): no hold / guard / rally → a system
+  // hold where it appears (builders stay recruitable, aircraft park); spawnUnit.march keeps the old behaviour.
+  if (combat && !march && rtsRules(ctx.world.rules)) holdHere(u, true);
   return u;
 }
 
@@ -710,7 +717,7 @@ export function updateProduction(ctx: SimContext, s: Side): void {
     }
     let guardId = it.guardId, hold = it.hold === true;
     if (guardId !== undefined && guardRequestError(ctx, s, guardId, def)) { guardId = undefined; hold = true; }
-    truckHome(ctx, launchUnit(ctx, s, it.unitId, at, guardId, hold, b), b);
+    truckHome(ctx, launchUnit(ctx, s, it.unitId, at, guardId, hold, b, it.march === true), b);
   }
   if (keep.length) side.production = keep;
   else delete side.production;
@@ -731,7 +738,7 @@ export function updateQueue(ctx: SimContext, s: Side): void {
   while (q.length) {
     const c = q[0];
     const reason = role && !roleAllows(c, role) ? 'role' : check(ctx, c);
-    if (reason === 'not enough money') break;
+    if (reason === 'not enough money') { if (rtsRules(ctx.world.rules)) runAffordable(ctx, s, q); break; }
     // 13d (fix 6): research waits while the side's lab is still being built (dropped only with no lab site at all).
     if (reason === 'requires a lab' && labSite(ctx, s)) break;
     // 14a: a build waits while the side is at its plan limit (plans start, the slot frees up).
@@ -741,6 +748,37 @@ export function updateQueue(ctx: SimContext, s: Side): void {
     ctx.events.push({ type: 'commandRejected', command: c, reason });
   }
   if (!q.length) delete side.queue;
+}
+
+/**
+ * 21a (RTS, playtest G: one unaffordable item blocked the whole queue): the head waits for money — the first later item the
+ * side can afford now (queuedCost) runs instead (at most one per tick; one rejected for another reason is dropped with
+ * 'commandRejected', one still waiting — plan limit, lab under construction — stays).
+ */
+function runAffordable(ctx: SimContext, s: Side, q: Command[]): void {
+  const side = ctx.state.sides[s];
+  const role = ctx.world.rules.roles?.[s];
+  for (let i = 1; i < q.length; i++) {
+    const c = q[i];
+    const cost = queuedCost(ctx, c);
+    if (cost === null || cost > side.money + EPS) continue;
+    const reason = role && !roleAllows(c, role) ? 'role' : check(ctx, c);
+    if (reason === 'not enough money' || reason?.startsWith('too many plans') || (reason === 'requires a lab' && labSite(ctx, s))) continue;
+    q.splice(i, 1);
+    if (!reason) return;
+    ctx.events.push({ type: 'commandRejected', command: c, reason });
+    i--;
+  }
+}
+
+/** 21a: list price of a queueable command (build / research / spawnUnit / upgradeEntity), null = unknown. */
+function queuedCost(ctx: SimContext, c: Command): number | null {
+  switch (c.type) {
+    case 'build': return (ctx.defs.towers.get(c.defId) ?? ctx.defs.buildings.get(c.defId))?.cost ?? null;
+    case 'spawnUnit': return ctx.defs.units.get(c.unitId)?.cost ?? null;
+    case 'research': case 'upgradeEntity': return ctx.defs.upgrades.get(c.upgradeId)?.cost ?? null;
+  }
+  return null;
 }
 
 /** 13d: the side has a living lab (completed or under construction). */

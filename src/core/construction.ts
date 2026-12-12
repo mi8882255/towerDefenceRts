@@ -50,12 +50,12 @@
  */
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
 import { findPath, nearestRoadTile } from './pathfinding';
-import { type PathMode, pathMode } from './terrain';
+import { type PathMode, nearestPassableTile, pathMode } from './terrain';
 import { distTo } from './combat';
 import { computePath, moveAlongPath, takePathRequest } from './movement';
 import { cancelPlan, completeTerrainWork, spawnUnit, startPlan, terrainWorkAt } from './economy';
 import { groundCost } from './grid';
-import { entityAbilities, entityStat, entityWeapons, isTerrainWork } from './stats';
+import { entityAbilities, entityStat, entityWeapons, isTerrainWork, rtsRules } from './stats';
 import { assignGuard, holdHere } from './orders';
 import { type DangerView, dangerView, routeDangerous } from './danger';
 
@@ -519,6 +519,58 @@ function clearNav(e: Entity): void {
 
 /** 19a: seconds an empty crew waits for a free builder within recruitRadius before one from farther away is taken. */
 export const CREW_FAR_WAIT = 20;
+/** 21a: ...and that one is at most this × recruitRadius away (RTS). */
+export const CREW_FAR_MUL = 2;
+/** 21a: a site whose crew / itself took enemy damage within this many seconds is under fire — the crew pulls back. */
+export const CREW_FIRE_PAUSE = 20;
+/** 21a: the crew of a site under fire waits this many tiles beyond its footprint edge, toward the nearest own building. */
+export const CREW_PULLBACK = 5;
+
+/** Pure per-tick memo: site id → last enemy hit on it or its crew (crewHitAt). Never affects outcomes. */
+const fireMemo = new WeakMap<object, { tick: number; hit: Map<EntityId, number> }>();
+
+/**
+ * 21a (RTS, crews; playtest G: crews at a site under fire were wiped twice): the site or one of its crew members took enemy
+ * damage (crewHitAt, combat.applyDamage) within CREW_FIRE_PAUSE s.
+ */
+export function underFire(ctx: SimContext, site: Entity): boolean {
+  if (!rtsRules(ctx.world.rules) || !ctx.world.rules.construction.crews.enabled) return false;
+  let m = fireMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) {
+    m = { tick: ctx.state.tick, hit: new Map() };
+    for (const e of Object.values(ctx.state.entities)) {
+      if (e.crewHitAt === undefined) continue;
+      const id = e.kind === 'unit' ? e.buildingAt : e.id;
+      if (id !== undefined) m.hit.set(id, Math.max(m.hit.get(id) ?? -Infinity, e.crewHitAt));
+    }
+    fireMemo.set(ctx.state, m);
+  }
+  const t = m.hit.get(site.id);
+  return t !== undefined && ctx.state.time - t < CREW_FIRE_PAUSE - EPS;
+}
+
+/**
+ * 21a: where the crew of site waits while it is under fire: CREW_PULLBACK tiles beyond the footprint edge toward the nearest
+ * own completed building (ties: lower id), the nearest tile the builder can enter; null = no own building (stays).
+ */
+function fallbackSpot(ctx: SimContext, site: Entity, e: Entity): Vec2 | null {
+  let best: Entity | null = null, bd = Infinity;
+  for (const b of Object.values(ctx.state.entities)) {
+    if (b === site || b.side !== site.side || b.kind !== 'building' || b.hp <= 0 || b.planned || b.buildRemaining > 0) continue;
+    const d = Math.hypot(b.x - site.x, b.y - site.y);
+    if (d < bd - EPS) { best = b; bd = d; }
+  }
+  if (!best || bd <= EPS) return null;
+  const half = site.tile ? Math.max(site.tile.w, site.tile.h) / 2 : 0;
+  const k = Math.min(bd, half + CREW_PULLBACK) / bd;
+  const g = ctx.grid;
+  const p = {
+    x: Math.min(g.width - 0.5, Math.max(0.5, site.x + (best.x - site.x) * k)),
+    y: Math.min(g.height - 0.5, Math.max(0.5, site.y + (best.y - site.y) * k)),
+  };
+  const t = nearestPassableTile(g, ctx.defs, movementOf(ctx, e), p);
+  return t ? { x: Math.floor(t.x) + 0.5, y: Math.floor(t.y) + 0.5 } : null;
+}
 
 /** 18a: a free builder this much closer (tiles) to a site replaces an auto-recruited crew member still walking there. */
 export const CREW_SWAP_MARGIN = 10;
@@ -550,6 +602,7 @@ function recruitCrews(ctx: SimContext): void {
   let free: Entity[] | null = null;
   for (const site of sites) {
     const crew = crewOf.get(site.id) ?? [];
+    if (underFire(ctx, site)) continue; // 21a: no new builders into a site under fire
     const want = Math.max(1, structureDef(ctx, site)?.crew ?? 1) - crew.length;
     const walking = crew.filter((m) => m.crewAuto && (rearming(m) || distTo(m.x, m.y, site) > CREW_RADIUS + EPS));
     if (want <= 0 && !walking.length) continue;
@@ -576,8 +629,11 @@ function recruitCrews(ctx: SimContext): void {
     if (radius < Infinity && want > 0 && !crew.length && !got) {
       site.crewWaitSince ??= ctx.state.time;
       if (ctx.state.time - site.crewWaitSince + EPS >= CREW_FAR_WAIT) {
+        // 21a (playtest G: builders walked 160 tiles alone through contested ground and died): at most CREW_FAR_MUL ×
+        // recruitRadius away, never into a site under fire
         const far = free.filter((e) => e.side === site.side && e.buildingAt === undefined)
           .map((e) => ({ e, d: Math.hypot(e.x - site.x, e.y - site.y) }))
+          .filter((c) => !rtsRules(ctx.world.rules) || (c.d <= CREW_FAR_MUL * radius + EPS && !underFire(ctx, site)))
           .sort((a, b) => a.d - b.d || a.e.id - b.e.id)
           .find((c) => safe(c.e, site));
         if (far) { joinCrew(far.e, site.id); far.e.crewAuto = true; delete site.crewWaitSince; }
@@ -604,6 +660,8 @@ function recruitCrews(ctx: SimContext): void {
  */
 function releaseCrew(ctx: SimContext, site: Entity): void {
   delete site.crewWaitSince;
+  delete site.crewFallback;
+  delete site.crewHitAt;
   const rules = ctx.world.rules;
   const ents = Object.values(ctx.state.entities);
   let guards = 0;
@@ -642,6 +700,25 @@ function planExit(ctx: SimContext, site: Entity, e: Entity): Vec2 | null {
   return best;
 }
 
+/** 21a: a crew member walks to its site's fallback spot fb (goalId = -site id: a path of its own) and waits there. */
+function pullBack(ctx: SimContext, e: Entity, fb: Vec2, site: Entity): void {
+  if (Math.hypot(fb.x - e.x, fb.y - e.y) <= 0.5) { if (e.state !== 'idle') clearNav(e); e.state = 'idle'; return; }
+  e.state = 'moving';
+  const goal = -site.id;
+  const st = ctx.state;
+  const needPath = e.pathVersion === undefined || e.goalId !== goal || e.pathVersion !== ctx.grid.version ||
+    (!e.path && st.time >= (e.repathAt ?? 0) - EPS);
+  if (needPath && (e.layer === 'air' || takePathRequest(ctx))) {
+    e.path = computePath(ctx, e, fb) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.goalId = goal;
+    e.repathAt = st.time + CREW_REPATH;
+  }
+  if (!e.path) { e.state = 'idle'; return; }
+  if (moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'))) { clearNav(e); e.state = 'idle'; }
+}
+
 /**
  * Builder movement (movement.updateUnits, instead of its behavior): walk to the site, stand within
  * CREW_RADIUS ('building'; its weapons still fire). Returns false (buildingAt dropped) when the site is gone /
@@ -670,6 +747,12 @@ export function updateBuilder(ctx: SimContext, e: Entity): boolean {
       return true;
     }
   }
+  // 21a: the site / its crew is under fire — wait at the fallback spot until CREW_FIRE_PAUSE s pass without enemy damage
+  if (underFire(ctx, site)) {
+    site.crewFallback ??= fallbackSpot(ctx, site, e) ?? undefined;
+    const fb = site.crewFallback;
+    if (fb) { pullBack(ctx, e, fb, site); return true; }
+  } else if (site.crewFallback) delete site.crewFallback;
   if (distTo(e.x, e.y, site) <= CREW_RADIUS + EPS) {
     if (e.state !== 'building') { clearNav(e); e.state = 'building'; }
     return true;

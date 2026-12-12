@@ -302,8 +302,10 @@ describe('19a.7 / 19a.15 depots without demand', () => {
     unitAt(sim, 'tank', 70.5, 2.5);
     sim.enqueue({ type: 'setStockTarget', side: 'player', entityId: d.id, fraction: 0.8 });
     sim.run(40);
-    expect(d.ammo.ap ?? 0).toBeGreaterThanOrEqual(30);
-    expect(d.ammo.fuel ?? 0).toBeGreaterThanOrEqual(30);
+    // 21a: split by the side's demand (not evenly) — both types stocked, within the target
+    expect(d.ammo.ap ?? 0).toBeGreaterThan(0);
+    expect(d.ammo.fuel ?? 0).toBeGreaterThan(0);
+    expect((d.ammo.ap ?? 0) + (d.ammo.fuel ?? 0)).toBeGreaterThanOrEqual(60);
     expect((d.ammo.ap ?? 0) + (d.ammo.fuel ?? 0)).toBeLessThanOrEqual(80);
   });
 });
@@ -385,7 +387,7 @@ describe('19a.12 far construction and builders moved by hand', () => {
 
   it('a site with no builder within recruitRadius takes the nearest free one after CREW_FAR_WAIT s', () => {
     const { sim, ctx } = setup({}, crews);
-    const s = unitAt(sim, 'sapper', 60.5, 5.5);
+    const s = unitAt(sim, 'sapper', 36.5, 5.5); // 21a: beyond recruitRadius (10), within 2 × recruitRadius
     const site = placeStructure(ctx, 'player', 'bunker', 20, 5, false, true);
     sim.run(CREW_FAR_WAIT - 2);
     expect(s.buildingAt).toBeUndefined();

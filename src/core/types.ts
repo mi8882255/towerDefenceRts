@@ -163,6 +163,17 @@ export interface Entity {
   /** 19a: sites / plans — state.time since when no free builder was within rules.construction.crews.recruitRadius (empty crew);
    *  after CREW_FAR_WAIT s the nearest free builder at any distance is recruited */
   crewWaitSince?: number;
+
+  // ---- phase 21a
+  /** 21a: unit on a give-up hold (system hold, retreatReason kept) — state.time of its next resupply retry (sustain.GIVEUP_RETRY) */
+  resupplyRetryAt?: number;
+  /** 21a: state.time the unit stranded (strandedFuel set) — RTS: it stops waiting after sustain.STRAND_MAX_MUL × maxWait */
+  strandedSince?: number;
+  /** 21a (RTS, crews): state.time a site or one of its crew members last took enemy damage — the crew pulls back for
+   *  construction.CREW_FIRE_PAUSE s (set on the site / the builder) */
+  crewHitAt?: number;
+  /** 21a: sites — where the crew waits while the site is under fire (set when the pause starts, dropped when it ends) */
+  crewFallback?: Vec2;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -242,6 +253,8 @@ export interface ProductionItem {
   fromId?: EntityId;
   guardId?: EntityId;
   hold?: boolean;
+  /** 21a: spawnUnit.march — the old behaviour without a rally point (goes to its behaviour instead of a system hold) */
+  march?: boolean;
 }
 
 export type Outcome = 'playing' | 'won' | 'lost';
@@ -286,7 +299,8 @@ export type Command =
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
   /** hold: the new unit gets a hold order where it appears instead of marching off (phase 12) */
-  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId; guardId?: EntityId; hold?: boolean }
+  | { type: 'spawnUnit'; side: Side; unitId: string; spawnId?: string; fromId?: EntityId; guardId?: EntityId; hold?: boolean;
+      /** 21a (RTS): with no hold / guard / rally the unit gets a system hold at its launch point; march = the old behaviour (goes to its behaviour, e.g. the assault march) */ march?: boolean }
   /** phase 12 build/research queue: enqueue a build / research / spawnUnit / upgradeEntity to run when affordable; unqueue by index */
   | { type: 'queue'; side: Side; cmd: Command }
   | { type: 'unqueue'; side: Side; index: number }

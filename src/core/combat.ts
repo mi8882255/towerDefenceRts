@@ -639,6 +639,9 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
       ctx.world.rules.orders.springOnDamage) springAmbush(ctx, target);
   target.hp -= amount;
   if (target.kind !== 'unit') target.lastDamagedAt = ctx.state.time; // phase 9a repair delay
+  // 21a (RTS, crews): enemy fire on a site or on one of its crew — the crew pulls back for a while (construction.ts)
+  if (sourceSide !== target.side && ctx.world.rules.construction.crews.enabled && rtsRules(ctx.world.rules) &&
+      (target.kind === 'unit' ? target.buildingAt !== undefined : target.buildRemaining > 0)) target.crewHitAt = ctx.state.time;
   ctx.events.push({ type: 'damage', entityId: target.id, amount });
   // A supply unit destroyed or badly hit by a ground / structure shooter: its side remembers the
   // spot (logistics routes around it). Aircraft move on, so the road spot says little about them.

@@ -196,12 +196,12 @@ export function endRetreat(e: Entity): void {
 /**
  * 19a (RTS, playtest C: a builder moved by hand was never auto-recruited again): e is a builder from the free pool / a crew
  * — no order, a system hold, a rally / pool move, or a crew member (not a guard). A move given to it is marked `crew`.
+ * 21a: any builder that is not a guard / boarding (an explicit hold or a dig-in too): move and construct both return it to
+ * the pool (an explicit hold alone keeps it out — the player wants it there).
  */
 function poolBuilder(ctx: SimContext, e: Entity): boolean {
   if (!rtsRules(ctx.world.rules) || !ctx.world.rules.construction.crews.enabled || !isBuilder(ctx, e) || e.guardOf !== undefined || e.boarding !== undefined) return false;
-  if (e.buildingAt !== undefined) return true;
-  const o = e.order;
-  return !o || (o.type === 'hold' && !!o.system) || (o.type === 'move' && (!!o.rally || !!o.crew));
+  return true; // 21a: any builder (an explicit hold / entrench too) — a move returns it to the pool once it arrives
 }
 
 /** Ends an ordered resupply trip: back to the unit's order / behavior. */
@@ -430,10 +430,12 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       let n = guardCount(ctx, o.targetId), ok = 0;
       for (const e of units) {
         if (e.guardOf === o.targetId) { ok++; continue; }
+        if (e.id === o.targetId) continue; // 21a: no escort of itself
         if (n >= ctx.world.rules.guards.maxPerStructure) continue;
         assignGuard(e, o.targetId);
         n++; ok++;
       }
+      if (!ok && units.every((e) => e.id === o.targetId)) return 'invalid guard target'; // 21a: itself
       return ok ? null : 'too many guards';
     }
   }
@@ -560,6 +562,20 @@ function parkAirfield(ctx: SimContext, e: Entity, p: Vec2): Entity | null {
   return best;
 }
 
+/** 21a: the own completed airfield nearest to aircraft e (ties: lower id) where it may park (airParking), or null. */
+function nearestAirfield(ctx: SimContext, e: Entity): Entity | null {
+  const def = ctx.defs.units.get(e.defId);
+  if (!def || !airParking(ctx, def)) return null;
+  let best: Entity | null = null, bd = Infinity;
+  for (const b of Object.values(ctx.state.entities)) {
+    if (b.side !== e.side || b.kind !== 'building' || b.hp <= 0 || b.buildRemaining > 0 || b.planned) continue;
+    if (ctx.defs.buildings.get(b.defId)?.kind !== 'airfield') continue;
+    const d = Math.hypot(b.x - e.x, b.y - e.y);
+    if (d < bd - EPS) { best = b; bd = d; }
+  }
+  return best;
+}
+
 /** 19a: flies to airfield b's centre and stays there on the ground (state 'idle', no fuel burnt), topping up from its storage. */
 function parkAt(ctx: SimContext, e: Entity, b: Entity): void {
   if (Math.hypot(b.x - e.x, b.y - e.y) > EPS) {
@@ -626,6 +642,12 @@ function updateMove(ctx: SimContext, e: Entity, o: MoveOrder, spatial: SpatialHa
  */
 function updateHold(ctx: SimContext, e: Entity, o: HoldOrder): void {
   if (e.layer === 'air') {
+    // 21a (playtest G: planes whose target died circled where it died, burning fuel): a game-issued hold away from an own
+    // airfield moves to the nearest one — the plane flies home and parks. A player hold stays where it was given.
+    if (o.system && !parkAirfield(ctx, e, o)) {
+      const home = nearestAirfield(ctx, e);
+      if (home) { o.x = home.x; o.y = home.y; }
+    }
     const ab = parkAirfield(ctx, e, o);
     if (ab) parkAt(ctx, e, ab); else circle(ctx, e, o);
     return;
@@ -882,10 +904,20 @@ export const GUARD_POST = 2;
 /** Chasing / returning guards recompute their path this often (s). */
 const GUARD_REPATH = 0.5;
 
+/** 21a: an escort (guard of an own unit) stays within this distance of it and chases attackers at most this far from it (tiles). */
+export const ESCORT_LEASH = 4;
+
+/** 21a (RTS): guard target is an own unit — escort duty (follow it, fight what it / the escort sees near it). */
+function escortTarget(ctx: SimContext, s: Entity): boolean {
+  return s.kind === 'unit' && rtsRules(ctx.world.rules);
+}
+
 function guardableError(ctx: SimContext, side: Entity['side'], id: EntityId): string | null {
   if (!ctx.world.rules.guards.enabled) return 'guards are disabled';
   const s = ctx.state.entities[id];
-  if (!s || s.kind === 'unit' || s.side !== side || s.hp <= 0 || isTerrainWork(ctx, s)) return 'invalid guard target';
+  if (!s || s.side !== side || s.hp <= 0) return 'invalid guard target';
+  if (s.kind === 'unit') return escortTarget(ctx, s) ? null : 'invalid guard target';
+  if (isTerrainWork(ctx, s)) return 'invalid guard target';
   if (s.buildRemaining > 0) return 'structure is under construction';
   return null;
 }
@@ -922,7 +954,7 @@ export function assignGuard(e: Entity, id: EntityId): void {
 function guarded(ctx: SimContext, e: Entity): Entity | null {
   if (e.guardOf === undefined) return null;
   const s = ctx.state.entities[e.guardOf];
-  return s && s.kind !== 'unit' && s.side === e.side && s.hp > 0 ? s : null;
+  return s && (s.kind !== 'unit' || escortTarget(ctx, s)) && s !== e && s.side === e.side && s.hp > 0 ? s : null;
 }
 
 function sees(ctx: SimContext, o: Entity, t: Entity): boolean {
@@ -1008,6 +1040,8 @@ export function updateGuard(ctx: SimContext, spatial: SpatialHash, e: Entity): b
   const s = guarded(ctx, e);
   if (!s) {
     delete e.guardOf;
+    // 21a (RTS): the guarded structure / escorted unit is gone — hold here (a system hold) instead of marching off alone
+    if (rtsRules(ctx.world.rules) && e.state !== 'retreating' && e.state !== 'rearming') { holdHere(e, true); return true; }
     e.state = 'moving';
     clearNav(e);
     return false;
@@ -1015,7 +1049,8 @@ export function updateGuard(ctx: SimContext, spatial: SpatialHash, e: Entity): b
   const ws = guardWeapons(ctx, e);
   let wr = 0;
   for (const w of ws) wr = Math.max(wr, w.range);
-  const leash = Math.max(GUARD_POST, entityStat(ctx, s, 'detectionRange') - wr);
+  const escort = s.kind === 'unit';
+  const leash = escort ? ESCORT_LEASH : Math.max(GUARD_POST, entityStat(ctx, s, 'detectionRange') - wr);
   const t = ws.length ? guardTarget(ctx, spatial, e, s, ws, leash + wr) : null;
   if (t) {
     const d = entityDist(e, t);
@@ -1031,6 +1066,6 @@ export function updateGuard(ctx: SimContext, spatial: SpatialHash, e: Entity): b
     e.state = 'moving';
     if (guardMove(ctx, e, { x: s.x, y: s.y }, s.id, s, Infinity)) e.state = 'idle';
   }
-  guardRepair(ctx, e, s);
+  if (!escort) guardRepair(ctx, e, s);
   return true;
 }
