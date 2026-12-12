@@ -425,6 +425,8 @@ export interface LlmAiOptions {
   fallback?: AiController;
   maxCommands?: number;
   temperature?: number;
+  /** extra fields merged into the chat request body (e.g. { reasoning_effort: 'none' } for local reasoning models) */
+  extraBody?: Record<string, unknown>;
   /** extra rules text appended to the system prompt (default none) */
   primer?: string;
   /** lessons from earlier games, listed in the system prompt (default none) */
@@ -502,7 +504,7 @@ export class LlmAi implements AiController {
       { role: 'user', content: `STATE: ${JSON.stringify(promptView(view))}${prev}\nYour move (JSON only):` },
     ];
     const send = async (withFormat: boolean) => {
-      const body: Record<string, unknown> = { model, messages, temperature: this.opts.temperature ?? 0.7, max_tokens: 1500, stream: false };
+      const body: Record<string, unknown> = { model, messages, temperature: this.opts.temperature ?? 0.7, max_tokens: 1500, stream: false, ...(this.opts.extraBody ?? {}) };
       if (withFormat) body.response_format = { type: 'json_schema', json_schema: { name: 'ai_turn', schema: replySchema(view, this.max) } };
       return this.transport({
         url: apiUrl(settings.endpoint, 'chat/completions'), method: 'POST',

@@ -5,6 +5,7 @@
  *
  *   npm run match -- [--games 5] [--hours 2] [--max-game 1800] [--think 20] [--world file.json]
  *                    [--out DIR] [--seed0 101] [--timeout 90] [--keep-lessons] [--endpoint URL] [--model ID]
+ *                    [--scripted player|enemy]   (that side = built-in ScriptedAi, the other = LLM)
  *
  * The API key is read at run time from ~/.config/ask-local/omlx.key (or env LLM_KEY / LLM_KEY_FILE); it is never logged.
  */
@@ -36,6 +37,10 @@ const MODEL = opt('--model', 'DeepSeek-V4.1-Flash-1017-oQ4e-mtp');
 const OUT = opt('--out', '/private/tmp/claude-501/s/457103792472/scratchpad/match');
 const WORLD = opt('--world', resolve(here, '../src/content/default-world.json'));
 const KEEP = args.includes('--keep-lessons');
+/** --scripted <side>: that side is played by the built-in ScriptedAi (on world.ai.thinkInterval), the other by the LLM */
+const SCRIPTED = opt('--scripted', '') as Side | '';
+/** --reasoning none|low|...: sent as reasoning_effort (local reasoning models that spend the token budget thinking) */
+const REASONING = opt('--reasoning', '');
 const SIDES: Side[] = ['player', 'enemy'];
 
 const keyFile = process.env.LLM_KEY_FILE ?? join(homedir(), '.config/ask-local/omlx.key');
@@ -83,12 +88,15 @@ async function playGame(n: number, seed: number) {
   let rs = seed >>> 0 || 1;
   const rnd = () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296);
   const ai = {} as Record<Side, LlmAi>;
+  const scripted = SCRIPTED ? new ScriptedAi({ language: 'English', random: rnd, tauntChance: 0 }) : null;
+  let nextScripted = Math.min(3, world.ai.thinkInterval);
+  const llmSides = SIDES.filter((s) => s !== SCRIPTED);
   for (const side of SIDES) {
     ai[side] = new LlmAi({
       side, sim,
       settings: { endpoint: ENDPOINT, model: MODEL, apiKey: API_KEY, language: 'English', timeoutMs: TIMEOUT_MS },
       transport, fallback: new ScriptedAi({ language: 'English', random: rnd, tauntChance: 0 }),
-      primer, lessons: lessons[side], temperature: 0.7,
+      primer, lessons: lessons[side], temperature: 0.7, ...(REASONING ? { extraBody: { reasoning_effort: REASONING } } : {}),
     });
   }
   const st: Record<Side, SideStats> = { player: newStats(), enemy: newStats() };
@@ -151,9 +159,9 @@ async function playGame(n: number, seed: number) {
     if (sim.state.time >= nextThink) {
       nextThink = sim.state.time + THINK;
       rounds++;
-      const views = SIDES.map((s) => buildAiView(sim, s));
-      const decisions = await Promise.all(SIDES.map((s, i) => ai[s].think(views[i]).catch((err): AiDecision => ({ commands: [], meta: { source: 'fallback', error: `crash: ${String(err)}` } }))));
-      SIDES.forEach((side, i) => {
+      const views = llmSides.map((s) => buildAiView(sim, s));
+      const decisions = await Promise.all(llmSides.map((s, i) => ai[s].think(views[i]).catch((err): AiDecision => ({ commands: [], meta: { source: 'fallback', error: `crash: ${String(err)}` } }))));
+      llmSides.forEach((side, i) => {
         const d = decisions[i];
         const s = st[side];
         s.thinks++;
@@ -181,6 +189,10 @@ async function playGame(n: number, seed: number) {
         const tot = st.player.thinks + st.enemy.thinks, fb = st.player.fallbacks + st.enemy.fallbacks;
         say(`game ${n} t=${sim.state.time.toFixed(0)}s money P${sim.state.sides.player.money.toFixed(0)}/E${sim.state.sides.enemy.money.toFixed(0)} HQ P${hqHp('player')}/E${hqHp('enemy')} fallbacks ${fb}/${tot}`);
       }
+    }
+    if (scripted && SCRIPTED && sim.state.time >= nextScripted - 1e-9) {
+      nextScripted = sim.state.time + world.ai.thinkInterval;
+      for (const c of scripted.decide(buildAiView(sim, SCRIPTED)).commands) if (c.side === SCRIPTED) sim.enqueue(c);
     }
     const events = sim.step();
     onEvents(events);
@@ -254,8 +266,9 @@ for (let n = 1; n <= GAMES; n++) {
   results.push({ game: n, seed: g.summary.seed, outcome: g.summary.outcome, gameTime: g.summary.gameTime, wallSeconds: g.summary.wallSeconds });
   if (g.summary.unfinished) break;
   if (n < GAMES && Date.now() < deadline) {
-    const got = await Promise.all(SIDES.map((s) => learn(s, g).catch((err) => { say(`lessons for ${s} failed: ${String(err).slice(0, 150)}`); return lessons[s]; })));
-    SIDES.forEach((s, i) => { lessons[s] = got[i]; lessonsHistory[s].push(...[got[i]]); });
+    const learners = SIDES.filter((s) => s !== SCRIPTED);
+    const got = await Promise.all(learners.map((s) => learn(s, g).catch((err) => { say(`lessons for ${s} failed: ${String(err).slice(0, 150)}`); return lessons[s]; })));
+    learners.forEach((s, i) => { lessons[s] = got[i]; lessonsHistory[s].push(...[got[i]]); });
     writeFileSync(lessonsFile, JSON.stringify(lessons, null, 1));
     writeFileSync(join(OUT, `lessons-after-game${n}.json`), JSON.stringify(lessons, null, 1));
     say(`lessons updated after game ${n}`);
