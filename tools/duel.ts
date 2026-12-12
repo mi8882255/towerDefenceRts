@@ -7,6 +7,8 @@
  *   npx tsx tools/duel.ts map  <dir> [x0 y0 x1 y1]      ASCII map with structures/units
  *   npx tsx tools/duel.ts view <dir>                     full AiView of my side (JSON)
  *   npx tsx tools/duel.ts selftest <world.json> [--sec 120] [--seed N]   save/load round-trip check
+ *   Self-play: init ... --selfplay (no AI), then step <dir> --cmds <mine> --cmds-enemy <opponent's> [--sec N];
+ *   view <dir> --as enemy; status <dir> [--as enemy] [--full] (report header from that side, nothing saved).
  *
  * <dir> holds world.json (with overrides), state.json (GameState, exact), meta.json (my side, AI state and schedule,
  * cumulative stats, command log for repro). cmds.json: a Command or an array of them; `side` may be omitted (= mine);
@@ -42,6 +44,8 @@ interface Meta {
   stats: { kills: Record<string, number>; losses: Record<string, number>; rejected: number; aiCommands: number; spent: number };
   /** every command I issued: tick it was enqueued for + the command (repro) */
   log: { tick: number; cmd: Command }[];
+  /** self-play (init --selfplay): no AI; both sides are played by hand (step --cmds-enemy, view/status --as enemy) */
+  selfplay?: boolean;
 }
 
 /** JSON with Infinity / NaN / Set / Map preserved (ScriptedAi state). */
@@ -120,7 +124,7 @@ function advance(g: Game, seconds: number, mine: Command[] = []): GameEvent[] {
   const out: GameEvent[] = [];
   for (let i = 0; i < n && sim.state.outcome === 'playing'; i++) {
     // think before the step, so no command is left in the sim queue at save time (the queue is not part of GameState; see Simulation.pendingCommands)
-    if (sim.state.time >= meta.nextThinkAt - 1e-9) {
+    if (!meta.selfplay && sim.state.time >= meta.nextThinkAt - 1e-9) {
       meta.nextThinkAt = sim.state.time + world.ai.thinkInterval;
       for (const c of g.ai.decide(buildAiView(sim, aiSide)).commands) { sim.enqueue(c); meta.stats.aiCommands++; }
     }
@@ -485,6 +489,7 @@ function main(): void {
     const meta: Meta = {
       side, seed, nextThinkAt: Math.min(3, world.ai.thinkInterval), ai: null,
       stats: { kills: {}, losses: {}, rejected: 0, aiCommands: 0, spent: 0 }, log: [],
+      ...(args.includes('--selfplay') ? { selfplay: true } : {}),
     };
     const g: Game = { dir: out, world: loadWorld(join(out, 'world.json')), sim, meta, ai: newAi() };
     saveGame(g);
@@ -512,6 +517,24 @@ function main(): void {
       if (inline) writeFileSync(join(g.dir, `cmds-${g.sim.state.tick}.json`), text);
       else copyFileSync(cmdsPath, join(g.dir, `cmds-${g.sim.state.tick}.json`));
     }
+    const enemyPath = strOpt('--cmds-enemy');
+    if (enemyPath) {
+      if (!g.meta.selfplay) { console.error('--cmds-enemy needs a game started with init --selfplay'); process.exit(1); }
+      const inline = /^\s*[[{]/.test(enemyPath);
+      const text = inline ? enemyPath : readFileSync(enemyPath, 'utf8');
+      const raw = JSON.parse(text) as unknown;
+      const mySide = g.meta.side;
+      g.meta.side = opponentOf(mySide);
+      try {
+        for (const r of Array.isArray(raw) ? raw : [raw]) {
+          const { cmd: c, err } = checkCommand(g, r);
+          if (!c) { pre.push(`[${g.meta.side}] ${JSON.stringify(r)} → (duel) ${err}`); continue; }
+          g.sim.enqueue(c);
+          g.meta.log.push({ tick: g.sim.state.tick, cmd: c });
+        }
+      } finally { g.meta.side = mySide; }
+      writeFileSync(join(g.dir, `cmds-enemy-${g.sim.state.tick}.json`), text);
+    }
     const before = snapshot(g.sim);
     const events = advance(g, numOpt('--sec', 30), mineQueued);
     const text = report(g, events, before, pre, args.includes('--full'));
@@ -526,7 +549,15 @@ function main(): void {
   }
   if (cmd === 'view') {
     const g = openGame(args[1]);
-    console.log(JSON.stringify(buildAiView(g.sim, g.meta.side)));
+    console.log(JSON.stringify(buildAiView(g.sim, (strOpt('--as') as Side | undefined) ?? g.meta.side)));
+    return;
+  }
+  if (cmd === 'status') {
+    // self-play: the step report header/army/trucks lines from either side's point of view (no events, nothing saved)
+    const g = openGame(args[1]);
+    const as = strOpt('--as') as Side | undefined;
+    if (as) g.meta.side = as;
+    console.log(report(g, [], {}, [], args.includes('--full')));
     return;
   }
   if (cmd === 'selftest') {
