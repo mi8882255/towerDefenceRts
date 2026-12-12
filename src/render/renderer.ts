@@ -10,6 +10,7 @@ import type { SimContext } from '../core/types';
 import { t } from '../i18n';
 import { hiddenFromViewer, productionEntries, siteInfo } from '../ui/site';
 import { upgradeProgress } from '../ui/ui17';
+import type { SupplyLine } from '../ui/ui23';
 
 export interface EntitySnapshot {
   x: number;
@@ -101,6 +102,8 @@ export interface RenderOptions {
   stranded?: readonly { x: number; y: number; kind: 'fuel' | 'ammo' }[];
   /** phase 10a: fog of war of the viewing side (null/missing = everything visible) */
   fog?: FogView | null;
+  /** phase 23b: attached-truck lines and storage supply-link arrows (own side) */
+  supplyLines?: readonly SupplyLine[];
   /** phase 12e: just-given move orders, an expanding ring at the point (age in wall-clock seconds) */
   pings?: readonly { x: number; y: number; age: number; attack: boolean }[];
 }
@@ -251,6 +254,7 @@ export class Renderer {
       if (e) this.drawSelectionRing(defs, cam, e, pos(e), opt.now);
     }
     this.drawGuardLinks(src, cam, opt, pos);
+    if (opt.supplyLines?.length) this.drawSupplyLines(src, cam, opt.supplyLines, pos);
     this.drawCrewLinks(src, cam, pos, localSide, ents);
     this.drawAttackTargets(src, cam, opt, pos, localSide);
     if (localSide !== null) this.drawMoveTargets(src, cam, opt, pos, localSide);
@@ -1293,6 +1297,47 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(p.x, p.y, 4 + k * cam.scale * 0.8, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  /** 23b: thin line truck → group centroid (attach), dashed arrow feeder → target (supply link) */
+  private drawSupplyLines(src: RenderSource, cam: Camera, lines: readonly SupplyLine[], pos: (e: Entity) => EntitySnapshot): void {
+    const { state, defs } = src;
+    const ctx = this.ctx;
+    const centre = (e: Entity): { x: number; y: number } => {
+      if (e.kind === 'unit') { const q = pos(e); return { x: q.x, y: q.y }; }
+      const fp = footprint(defs, e);
+      return { x: fp.x + fp.w / 2, y: fp.y + fp.h / 2 };
+    };
+    ctx.save();
+    ctx.lineWidth = 1;
+    for (const l of lines) {
+      const a = state.entities[l.fromId];
+      if (!a) continue;
+      let b: { x: number; y: number };
+      if (l.toId !== undefined) { const t = state.entities[l.toId]; if (!t) continue; b = centre(t); } else b = { x: l.x ?? 0, y: l.y ?? 0 };
+      const ca = centre(a);
+      const p = cam.worldToScreen(ca.x, ca.y), q = cam.worldToScreen(b.x, b.y);
+      if (l.kind === 'link') {
+        ctx.strokeStyle = ctx.fillStyle = 'rgba(240,200,90,0.55)';
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+        ctx.setLineDash([]);
+        const ang = Math.atan2(q.y - p.y, q.x - p.x), mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
+        ctx.beginPath();
+        ctx.moveTo(mx + Math.cos(ang) * 6, my + Math.sin(ang) * 6);
+        ctx.lineTo(mx + Math.cos(ang + 2.5) * 6, my + Math.sin(ang + 2.5) * 6);
+        ctx.lineTo(mx + Math.cos(ang - 2.5) * 6, my + Math.sin(ang - 2.5) * 6);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = 'rgba(120,220,200,0.45)';
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(120,220,200,0.6)';
+        ctx.beginPath(); ctx.arc(q.x, q.y, 3, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   /** Dashed lines from selected guards to their structure, and from a selected structure to its guards. */

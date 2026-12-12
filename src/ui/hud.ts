@@ -26,6 +26,9 @@ import { entityStat } from '../core/stats';
 import type { TruckStats } from './ui18';
 import { isOwnTransport, nearestTransport, boardableIds, passengerCounts, seatInfo } from './ui20';
 import { ownAttackEvents, foldAlert, activeAlert, type AttackAlert, toggleStockType, selectedStockTypes, sortOptions, pendingOrder } from './ui22';
+import {
+  PRIORITIES, attachSplit, attachedAmong, canFeed, groupPriority, linkInfo, prioritizable, supplyFlags, supplySig, supplyTruckCount, type Priority,
+} from './ui23';
 import { stockableTypes } from '../core/logistics';
 import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
@@ -51,6 +54,9 @@ export interface HudCallbacks {
   getRallyPick(): boolean;
   setRallyPick(on: boolean): void;
   /** phase 16b: per-building rally point placement mode (next map click sets the selected barracks / airfield rally point) */
+  /** phase 23b: storage supply-link target pick (id = feeder storage) */
+  getLinkPick(): number | null;
+  setLinkPick(id: number | null): void;
   getBuildingRallyPick(): boolean;
   setBuildingRallyPick(on: boolean): void;
   /** phase 9c: replace the selection (own units from the group panel, guards list) */
@@ -773,10 +779,10 @@ export class Hud {
         this.selInfo.replaceChildren(...groupInfo(this.ordersUi, live, () => this.cb.select(null)));
       }
       const foot = this.role() === 'structures' ? 0 : boardableIds(this.sim.defs, state, this.side, live).length;
-      const ctrlKey = `g|${ordersKey(this.ordersUi, live)}|${foot}`;
+      const ctrlKey = `g|${ordersKey(this.ordersUi, live)}|${foot}|${supplySig(state, live)}`;
       if (ctrlKey !== this.keys.ctrl) {
         this.keys.ctrl = ctrlKey;
-        this.selCtrl.replaceChildren(...(this.role() === 'structures' ? [] : ordersPanel(this.ordersUi, live)), ...(foot ? [this.boardButton()] : []));
+        this.selCtrl.replaceChildren(...(this.role() === 'structures' ? [] : ordersPanel(this.ordersUi, live)), ...(foot ? [this.boardButton()] : []), ...this.supplyControls(live));
       }
       return;
     }
@@ -799,6 +805,62 @@ export class Hud {
     }
     return [h('h4', { text: t('stk22.title'), title: t('stk22.tip') }),
       h('div', { class: 'muted small-text', text: sel.length ? t('stk22.cur', { list: sel.map(name).join(', ') }) : t('stk22.curAuto') }), row];
+  }
+
+  /** 23b: attach / detach trucks, supply link of a storage, priority toggle. `ids` = selected entities (own, live). */
+  private supplyControls(ids: readonly number[]): Node[] {
+    const { defs, state, world } = this.sim;
+    const side = this.side;
+    if (side === null) return [];
+    const f = supplyFlags(world.rules.logistics);
+    const out: Node[] = [];
+    if (f.attachments) {
+      const sp = attachSplit(defs, state, side, ids);
+      const attached = attachedAmong(state, side, ids);
+      if (ids.length === 1 && attached.length) {
+        out.push(h('div', { class: 'muted small-text', text: t('att23.truck', { n: state.entities[attached[0]].attachedTo!.length }) }));
+      }
+      const cnt = supplyTruckCount(state, side, sp.units);
+      if (sp.units.length && cnt > 0) out.push(h('div', { class: 'muted small-text', text: t('att23.group', { n: cnt }) }));
+      const row = h('div', { class: 'row wrap' });
+      if (sp.trucks.length && sp.units.length) {
+        row.append(btn(t('att23.btn'), () => this.cb.issue({ type: 'attachTrucks', side, truckIds: sp.trucks, unitIds: sp.units }), { class: 'small', title: t('att23.tip') }));
+      }
+      if (attached.length) {
+        row.append(btn(t('att23.detach'), () => this.cb.issue({ type: 'attachTrucks', side, truckIds: attached, unitIds: null }), { class: 'small ghost', title: t('att23.detachTip') }));
+      }
+      if (row.childNodes.length) out.push(row);
+    }
+    if (f.supplyLinks && ids.length === 1) {
+      const e = state.entities[ids[0]];
+      const bd = e?.kind === 'building' ? defs.buildings.get(e.defId) : undefined;
+      if (e && bd && canFeed(bd) && e.buildRemaining <= 0 && !e.planned) {
+        const picking = this.cb.getLinkPick() === e.id;
+        const row = h('div', { class: 'row wrap' },
+          btn(picking ? t('lnk23.pick') : t('lnk23.btn'), () => this.cb.setLinkPick(picking ? null : e.id), { class: `small${picking ? ' active' : ''}`, title: t('lnk23.tip') }));
+        if (e.supplyLink !== undefined) row.append(btn(t('lnk23.unlink'), () => this.cb.issue({ type: 'setSupplyLink', side, fromId: e.id, toId: null }), { class: 'small ghost', title: t('lnk23.unlinkTip') }));
+        out.push(row);
+        if (picking) out.push(h('div', { class: 'muted small-text', text: t('lnk23.hint') }));
+      }
+      if (e) {
+        const li = linkInfo(state, e);
+        const nm = (id: number) => { const x = state.entities[id]; const d = x ? defOf(defs, x) : undefined; return d ? locName(d) : String(id); };
+        if (li.feeds !== null) out.push(h('div', { class: 'muted small-text', text: t('lnk23.feeds', { name: nm(li.feeds), id: li.feeds }) }));
+        if (li.fedBy.length) out.push(h('div', { class: 'muted small-text', text: t('lnk23.fedBy', { list: li.fedBy.map((id) => `${nm(id)} #${id}`).join(', ') }) }));
+      }
+    }
+    if (f.priorities) {
+      const pids = prioritizable(defs, state, side, ids);
+      if (pids.length) {
+        const cur = groupPriority(state, pids);
+        const row = h('div', { class: 'row wrap seg', title: t('pri23.tip') });
+        for (const p of PRIORITIES) {
+          row.append(btn(t(`pri23.${p}`), () => this.cb.issue({ type: 'setSupplyPriority', side, entityIds: pids, priority: p as Priority }), { class: `small${cur === p ? ' active' : ''}` }));
+        }
+        out.push(h('h4', { text: t('pri23.title') + (cur === 'mixed' ? ` (${t('pri23.mixed')})` : ''), title: t('pri23.tip') }), row);
+      }
+    }
+    return out;
   }
 
   private renderSingle(e: Entity): void {
@@ -933,6 +995,7 @@ export class Hud {
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
       e.kind === 'tower' ? artilleryKey(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])) : '',
       e.rallyPoint ? `${e.rallyPoint.x.toFixed(1)},${e.rallyPoint.y.toFixed(1)}` : '-', this.cb.getBuildingRallyPick(),
+      this.cb.getLinkPick() === e.id, supplySig(state, [e.id]),
     ].join('|');
     if (key === this.keys.ctrl) return;
     this.keys.ctrl = key;
@@ -978,7 +1041,7 @@ export class Hud {
           const unlocked = isDefUnlocked(defs, me, u);
           const poor = me.money < u.cost;
           row.append(btn(`${unlocked ? '' : '🔒 '}${locName(u)} · ${this.costLabel(u)}`, (ev) => this.sendCmd(e.side, { type: 'spawnUnit', side: e.side, unitId: u.id, fromId: e.id }, ev, poor), {
-            class: `small${poor ? ' poor' : ''}`, disabled: !unlocked, title: unlocked ? `${t('truck.buyTip')}\n${t('queue.shiftTip')}` : t('hud.lockedTip'),
+            class: `small${poor ? ' poor' : ''}`, disabled: !unlocked, title: unlocked ? `${t('truck.buyTip')}${u.bulkOnly ? `\n${t('hv23.tip', { cargo: u.cargo })}` : ''}\n${t('queue.shiftTip')}` : t('hud.lockedTip'),
           }));
         }
         children.push(h('h4', { text: t('truck.title', { n: e.trucks?.length ?? 0, max: bDef.truckCount + (e.extraTrucks ?? 0) }) }), row);
@@ -1020,6 +1083,9 @@ export class Hud {
 
     // 22b: stored ammo types of depots / airfields (also plans and sites)
     if (own && sendsUnits && (bDef?.kind === 'depot' || bDef?.kind === 'airfield') && bDef.storage > 0) children.push(...this.stockTypesPanel(e));
+
+    // 23b: attach / supply link / priority
+    if (own) children.push(...this.supplyControls([e.id]));
 
     // local upgrades
     if (own && ups.length && e.kind !== 'unit' && !e.planned) {

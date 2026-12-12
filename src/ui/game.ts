@@ -30,6 +30,8 @@ import { centroid, ControlGroups, keyPanSpeed, minZoomFor } from './ui17';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
 import { boardHint, boardableIds, isOwnTransport, seatInfo, unloadable } from './ui20';
+import type { SupplyLine } from './ui23';
+import { attachLines, linkLines, supplyFlags, validLinkTarget } from './ui23';
 import { FUEL_RGB, cycleNext, groupVerdict, placeBlockReason, rallyVerdict, reachRing, spawnVerdict, strandedUnits, truckStats, type FuelVerdict, type Stranded } from './ui18';
 import { localizeReason } from '../i18n/reasons';
 import { FogOfWar, fogControls } from './fog';
@@ -142,6 +144,8 @@ export class Game {
   private rallyPick = false;
   /** phase 16b: picking the rally point of the selected barracks / airfield */
   private buildingRallyPick = false;
+  /** 23b: storage id that waits for a click on the storage it should feed */
+  private linkPick: number | null = null;
   /** phase 18b: stranded own units (refreshed ~2/s), cycling cursor per kind, one-slot cache of the fuel verdict at the cursor */
   private stranded: Stranded[] = [];
   private strandedAt = 0;
@@ -258,7 +262,7 @@ export class Game {
       getOrderPick: () => this.orderPick,
       setOrderPick: (p) => {
         this.orderPick = p;
-        if (p) { this.buildDef = null; this.rallyPick = false; }
+        if (p) { this.buildDef = null; this.rallyPick = false; this.linkPick = null; }
       },
       getSpeed: () => this.speed,
       setSpeed: (s) => this.setSpeed(s),
@@ -271,12 +275,17 @@ export class Game {
       getRallyPick: () => this.rallyPick,
       setRallyPick: (on) => {
         this.rallyPick = on;
-        if (on) { this.buildDef = null; this.orderPick = null; this.buildingRallyPick = false; }
+        if (on) { this.buildDef = null; this.orderPick = null; this.buildingRallyPick = false; this.linkPick = null; }
+      },
+      getLinkPick: () => this.linkPick,
+      setLinkPick: (id) => {
+        this.linkPick = id;
+        if (id !== null) { this.buildDef = null; this.orderPick = null; this.rallyPick = false; this.buildingRallyPick = false; }
       },
       getBuildingRallyPick: () => this.buildingRallyPick,
       setBuildingRallyPick: (on) => {
         this.buildingRallyPick = on;
-        if (on) { this.buildDef = null; this.orderPick = null; this.rallyPick = false; }
+        if (on) { this.buildDef = null; this.orderPick = null; this.rallyPick = false; this.linkPick = null; }
       },
     }, {
       localSide: this.localSide, net: !!this.opts.net, settings: anyAi || !this.opts.net, next: this.opts.next,
@@ -512,6 +521,7 @@ export class Game {
     this.buildQueue = false;
     this.rallyPick = false;
     this.buildingRallyPick = false;
+    this.linkPick = null;
     this.lineDrag = null;
     this.pings = [];
     this.outcomeReported = false;
@@ -527,7 +537,7 @@ export class Game {
   private setBuild(id: string | null, queue = false): void {
     this.buildDef = id;
     this.buildQueue = id !== null && queue;
-    if (id) { this.selection = []; this.rallyPick = false; this.buildingRallyPick = false; this.orderPick = null; }
+    if (id) { this.selection = []; this.rallyPick = false; this.buildingRallyPick = false; this.orderPick = null; this.linkPick = null; }
   }
 
   // ---------------------------------------------------------------- loop
@@ -552,6 +562,7 @@ export class Game {
     }
     if (this.orderPick && !this.selection.some((id) => isOrderable(this.sim.defs, this.sim.state.entities[id], this.localSide)) &&
       !(this.isFirePick(this.orderPick) && this.artillerySelection().length)) this.orderPick = null;
+    if (this.linkPick !== null && !(this.selection.length === 1 && this.selection[0] === this.linkPick)) this.linkPick = null;
     this.hoverId = this.mouse.inside && !this.drag && !this.box?.moved ? this.pick(this.mouse.x, this.mouse.y)?.id ?? null : null;
     this.effects.update(nowSec);
 
@@ -563,6 +574,7 @@ export class Game {
       selectedIds: this.selection,
       selectBox: this.box?.moved ? this.box : null,
       orderPreview: this.orderPreview(),
+      supplyLines: this.supplyLines(),
       fuelMark: this.fuelMark(),
       reachRing: this.reachRing(),
       stranded: this.updateStranded(now),
@@ -583,7 +595,7 @@ export class Game {
       if (this.ais.length) this.updateAiStatus();
       this.updateNetStatus(now);
     }
-    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick || this.linkPick !== null ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
 
   /** Runs the simulation up to wall-clock `now` (ms): fixed ticks at `speed`, or lockstep ticks in network games. */
@@ -782,7 +794,7 @@ export class Game {
         this.drag = { button: e.button, x: p.x, y: p.y, moved: false };
       } else if (e.button === 0) {
         if (this.terrainLineStart(p.x, p.y)) { /* 16b: line drag started */ }
-        else if (this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick) this.leftClick(p.x, p.y, e.shiftKey);
+        else if (this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick || this.linkPick !== null) this.leftClick(p.x, p.y, e.shiftKey);
         else this.box = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, moved: false, shift: e.shiftKey };
       }
     });
@@ -910,6 +922,14 @@ export class Game {
       if (this.setBuildingRallyAt(m.x, m.y) && !shift) this.buildingRallyPick = false;
       return;
     }
+    if (this.linkPick !== null && this.localSide) {
+      const tgt = this.pick(sx, sy);
+      if (tgt && validLinkTarget(this.sim.defs, this.sim.state, this.localSide, this.linkPick, tgt)) {
+        this.issue({ type: 'setSupplyLink', side: this.localSide, fromId: this.linkPick, toId: tgt.id });
+        if (!shift) this.linkPick = null;
+      }
+      return;
+    }
     if (this.orderPick && this.localSide) {
       this.orderClick(sx, sy, shift);
       return;
@@ -919,7 +939,8 @@ export class Game {
 
   /** Esc / right click: leave the current map-click mode, else clear the selection. */
   private cancelMode(): void {
-    if (this.orderPick) this.orderPick = null;
+    if (this.linkPick !== null) this.linkPick = null;
+    else if (this.orderPick) this.orderPick = null;
     else if (this.buildDef) { this.buildDef = null; this.buildQueue = false; }
     else if (this.rallyPick) this.rallyPick = false;
     else if (this.buildingRallyPick) this.buildingRallyPick = false;
@@ -928,7 +949,7 @@ export class Game {
 
   /** Right click without drag: cancel a mode; else with own units selected move them there (shift = attack-move); else deselect. */
   private rightClick(p: { x: number; y: number }, shift: boolean): void {
-    if (this.orderPick || this.buildDef || this.rallyPick || this.buildingRallyPick || !this.localSide) { this.cancelMode(); return; }
+    if (this.orderPick || this.buildDef || this.rallyPick || this.buildingRallyPick || this.linkPick !== null || !this.localSide) { this.cancelMode(); return; }
     // 16b: right click with an own barracks / airfield selected (and no orderable units) sets its rally point
     if (!this.orderableSelection().length) {
       const m = this.cam.screenToWorld(p.x, p.y);
@@ -1290,6 +1311,15 @@ export class Game {
     const e = this.sim.state.entities[this.selection[0]];
     if (!e || e.kind !== 'unit' || e.side !== this.localSide || e.hp <= 0) return null;
     return reachRing(this.sim.world.rules, this.sim.defs.units.get(e.defId), e);
+  }
+
+  /** 23b: attached-truck lines + supply-link arrows of the local side (flags permitting). */
+  private supplyLines(): SupplyLine[] | undefined {
+    if (!this.localSide) return undefined;
+    const f = supplyFlags(this.sim.world.rules.logistics);
+    if (!f.attachments && !f.supplyLinks) return undefined;
+    const st = this.sim.state;
+    return [...(f.attachments ? attachLines(st, this.localSide) : []), ...(f.supplyLinks ? linkLines(st, this.localSide) : [])];
   }
 
   private updateStranded(now: number): Stranded[] {
