@@ -30,6 +30,7 @@
  *         --infinite sets rules.infiniteAmmo; --enemy-role X the enemy's role): 'structures' = towers / upgrades / research only,
  *         'units' = the assault bot (columns of units, aircraft, research; never builds). Rejected 'role' commands are
  *         counted in RESULT (roleRej=, both sides) — it should stay 0.
+ * --rules-off a,b  phase 23 A/B: switch off supply tools of the world (attachments, supplyLinks, priorities; heavy = remove heavy_truck).
  * Debug env: TRACE=from-to dumps entities every 2 s in that window; BOTDBG=1 prints bot decisions; DUMP=1 prints the enemy units left.
  *
  * A map without a player factory stays without one (the bot only rebuilds a factory it lost):
@@ -58,7 +59,7 @@ const opt = (name: string, def: number): number => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] !== undefined ? Number(args[i + 1]) : def;
 };
-const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order'].includes(args[i - 1] ?? ''));
+const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order', '--rules-off'].includes(args[i - 1] ?? ''));
 const worldPath = positional.find((a) => a.endsWith('.json')) ?? resolve(here, '../src/content/default-world.json');
 const seconds = Number(positional.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 600);
 const air = flags.has('--air'); // bot variant: lean defence, then lab → airfield/aviation research → air strikes
@@ -84,6 +85,12 @@ for (const [flag, side] of [['--role', 'player'], ['--enemy-role', 'enemy']] as 
   if (r === 'full' || r === 'structures' || r === 'units') world.rules.roles[side] = r;
 }
 if (flags.has('--infinite')) world.rules.infiniteAmmo = true;
+// phase 23: A/B of the supply tools — --rules-off attachments,supplyLinks,priorities,heavy (heavy = no heavy_truck in the world)
+for (const k of (strOpt('--rules-off') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+  if (k === 'attachments' || k === 'supplyLinks' || k === 'priorities') world.rules.logistics[k] = false;
+  else if (k === 'heavy') world.units = world.units.filter((u) => u.id !== 'heavy_truck');
+  else throw new Error(`--rules-off: attachments | supplyLinks | priorities | heavy, got ${k}`);
+}
 const ROLE = world.rules.roles.player;
 const INFINITE = world.rules.infiniteAmmo;
 const sim = new Simulation(world, seed);

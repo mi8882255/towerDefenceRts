@@ -22,9 +22,13 @@ export function unitMobility(def: Pick<UnitDef, 'movement' | 'mobility'>): Mobil
   return def.mobility ?? (def.movement === 'road' ? 'wheeled' : 'tracked');
 }
 
-/** How the unit paths under the world rules: offRoad (default) → its mobility; off → the legacy movement mode. */
-export function pathMode(rules: Pick<RulesDef, 'offRoad'>, def: Pick<UnitDef, 'movement' | 'mobility'>): PathMode {
+/**
+ * How the unit paths under the world rules: offRoad (default) → its mobility; off → the legacy movement mode.
+ * Phase 23: a roadOnly land unit (heavy truck) always paths in the 'road' mode (road tiles only, no off-road).
+ */
+export function pathMode(rules: Pick<RulesDef, 'offRoad'>, def: Pick<UnitDef, 'movement' | 'mobility'> & { roadOnly?: boolean }): PathMode {
   if (def.movement === 'air') return 'air';
+  if (def.roadOnly) return 'road';
   return rules.offRoad === false ? def.movement : unitMobility(def);
 }
 

@@ -54,14 +54,14 @@
  * module-level state, so saves are exact.
  */
 import type { Side, UnitDef } from './schema';
-import type { Entity, EntityId, SimContext, Vec2 } from './types';
+import type { Command, Entity, EntityId, SimContext, Vec2 } from './types';
 import { findPath, nearestRoadTile } from './pathfinding';
 import { distTo } from './combat';
 import { moveAlongPath, unitRoadMul } from './movement';
 import { spawnUnit } from './economy';
 import { entityStat, entityWeapons, fuelRuleOn, hasInfiniteAmmo, rtsRules, weaponAmmoTypes } from './stats';
 import { isEngineer, materialsNeed, materialsType } from './construction';
-import { type DangerView, dangerView, pruneDanger, routeDangerous, routeThreatened } from './danger';
+import { type DangerView, dangerView, isDangerous, pruneDanger, routeDangerous, routeThreatened } from './danger';
 import { type PathMode, minTerrainCost, nearestPassableTile, pathMode, routeCost, terrainCost } from './terrain';
 
 /** Need tier of construction materials (needs()): phase 16 construction trucks take only these. */
@@ -234,7 +234,7 @@ function compatible(source: Record<string, number>, lists: string[][]): number {
  * Legacy road (rules.offRoad = false): nearest road tile to the target. Land (12a) / air: the target centre
  * (the truck stops as soon as it is within SUPPLY_RADIUS).
  */
-function servicePoint(ctx: SimContext, movement: PathMode, target: Entity): Vec2 | null {
+function servicePoint(ctx: SimContext, movement: PathMode, target: Entity, reach = SUPPLY_RADIUS): Vec2 | null {
   if (movement === 'air') return { x: target.x, y: target.y };
   let p: Vec2 | null = movement === 'road'
     ? nearestRoadTile(ctx.grid, ctx.defs, { x: target.x, y: target.y })
@@ -248,24 +248,34 @@ function servicePoint(ctx: SimContext, movement: PathMode, target: Entity): Vec2
       p = nearestPassableTile(g, ctx.defs, movement, p);
     }
   }
-  if (!p || distTo(p.x, p.y, target) > SUPPLY_RADIUS + EPS) return null;
+  if (!p || distTo(p.x, p.y, target) > reach + EPS) return null;
   return p;
+}
+
+/**
+ * Phase 23: hand-over distance of a truck — SUPPLY_RADIUS; a roadOnly truck (heavy truck, never leaves the road) serves a
+ * building from the road within ROAD_ONLY_REACH of it.
+ */
+export const ROAD_ONLY_REACH = 6;
+function reachOf(ctx: SimContext, truck: Entity, target: Entity): number {
+  return target.kind === 'building' && ctx.defs.units.get(truck.defId)?.roadOnly ? ROAD_ONLY_REACH : SUPPLY_RADIUS;
 }
 
 /** Path from the truck to a service point of target, or null if unreachable. */
 function routeTo(ctx: SimContext, truck: Entity, target: Entity): Vec2[] | null {
   const mv = movementOf(ctx, truck);
-  const p = servicePoint(ctx, mv, target);
+  const reach = reachOf(ctx, truck, target);
+  const p = servicePoint(ctx, mv, target, reach);
   if (!p) return null;
-  if (mv !== 'air' && distTo(truck.x, truck.y, target) <= SUPPLY_RADIUS + EPS &&
+  if (mv !== 'air' && distTo(truck.x, truck.y, target) <= reach + EPS &&
       Math.floor(truck.x) === Math.floor(p.x) && Math.floor(truck.y) === Math.floor(p.y)) {
     return [{ x: p.x, y: p.y }];
   }
   return findPath(ctx.grid, ctx.defs, mv, { x: truck.x, y: truck.y }, p, unitRoadMul(ctx, truck));
 }
 
-function near(truck: Entity, target: Entity): boolean {
-  return distTo(truck.x, truck.y, target) <= SUPPLY_RADIUS + EPS;
+function near(ctx: SimContext, truck: Entity, target: Entity): boolean {
+  return distTo(truck.x, truck.y, target) <= reachOf(ctx, truck, target) + EPS;
 }
 
 /**
@@ -273,7 +283,7 @@ function near(truck: Entity, target: Entity): boolean {
  * far from the road) on the road tile it spawns on.
  */
 function atHome(ctx: SimContext, truck: Entity, home: Entity): boolean {
-  if (near(truck, home)) return true;
+  if (near(ctx, truck, home)) return true;
   if (movementOf(ctx, truck) === 'air') return false;
   const p = nearestRoadTile(ctx.grid, ctx.defs, { x: home.x, y: home.y });
   return !!p && Math.floor(p.x) === Math.floor(truck.x) && Math.floor(p.y) === Math.floor(truck.y);
@@ -307,6 +317,8 @@ interface Need {
   caps?: Record<string, number>;
   /** 19a: a reserve top-up above the resupply threshold (topsUp) — not worth a long haul (MINOR_TRIP) */
   minor?: boolean;
+  /** phase 23: the store a stock request ('stock') is for (supply links: its feeders give above their own shares only) */
+  to?: EntityId;
 }
 
 /** Unit leaving the map (retreat with no base): not served any more. */
@@ -511,7 +523,7 @@ export const DEPOT_NEED_RADIUS = 12;
 export const DEPOT_REQUEST_FILL = 0.6;
 
 /** Pure per-tick memo of depotDemand (depot id → type → weight). Never affects outcomes. */
-const depotMemo = new WeakMap<object, { tick: number; demand: Map<EntityId, Demand> }>();
+const depotMemo = new WeakMap<object, { tick: number; demand: Map<string, Demand> }>();
 
 /** A completed living depot (field depot / cache included; not an airfield, not a plan). */
 function liveDepot(ctx: SimContext, d: Entity): boolean {
@@ -566,18 +578,27 @@ function addDemand(ctx: SimContext, e: Entity, dem: Demand, types: Set<string> |
  * Construction materials are not stocked (phase 14a counted them while a site was near; a depot's own upgrade / repair
  * materials go to entity.materials, 17a).
  */
-function depotDemand(ctx: SimContext, d: Entity): Demand {
+function depotDemand(ctx: SimContext, d: Entity, links = true, depth = 0): Demand {
   let m = depotMemo.get(ctx.state);
   if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, demand: new Map() }; depotMemo.set(ctx.state, m); }
-  const hit = m.demand.get(d.id);
+  const linked = links ? linkTarget(ctx, d) : null;
+  const key = `${d.id}${linked ? '' : '|own'}`;
+  const hit = m.demand.get(key);
   if (hit) return hit;
   const dem: Demand = { w: new Map(), cap: new Map() };
   for (const e of Object.values(ctx.state.entities)) {
     if (e === d || e.side !== d.side || e.hp <= 0 || distTo(e.x, e.y, d) > DEPOT_NEED_RADIUS + EPS) continue;
     addDemand(ctx, e, dem, null); // 21a: RTS — weighted by what the units lack (playtest G: 50 fuel for 4 tanks short of 300)
   }
+  // phase 23 (rules.logistics.supplyLinks): a storage feeding another one also stocks for what that one (and its own
+  // downstream chain) needs — its demand is added, so stock flows factory → A → B along the links.
+  if (linked && depth < LINK_DEPTH_MAX) {
+    const down = linkedDemand(ctx, linked, depth + 1);
+    for (const [t, v] of down.w) dem.w.set(t, (dem.w.get(t) ?? 0) + v);
+    for (const [t, v] of down.cap) dem.cap.set(t, (dem.cap.get(t) ?? 0) + v);
+  }
   const out: Demand = { w: new Map([...dem.w].filter(([, v]) => v > EPS).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))), cap: dem.cap };
-  m.demand.set(d.id, out);
+  m.demand.set(key, out);
   return out;
 }
 
@@ -591,8 +612,8 @@ export function depotUsedTypes(ctx: SimContext, d: Entity): string[] {
  * nearby demand (depotDemand; 22a RTS: refill-capped, splitShares). stockTarget scales it (depotNeed). For UI: requesting =
  * stock < DEPOT_REQUEST_FILL × (stockTarget ?? 1) × share.
  */
-export function depotShares(ctx: SimContext, d: Entity): Record<string, number> {
-  const dem = depotDemand(ctx, d);
+export function depotShares(ctx: SimContext, d: Entity, links = true): Record<string, number> {
+  const dem = depotDemand(ctx, d, links);
   return splitShares(ctx, capacityOf(ctx, d), [...dem.w.keys()], dem);
 }
 
@@ -671,8 +692,8 @@ function airfieldShares(ctx: SimContext, d: Entity): Record<string, number> {
  * 22a: shares of a store with stockTypes (setStockTypes): its whole storage split between those types by the nearby demand
  * for them, or (none near) by the whole side's demand, evenly if none at all.
  */
-function keptShares(ctx: SimContext, d: Entity, kept: string[]): Record<string, number> {
-  const near = depotDemand(ctx, d);
+function keptShares(ctx: SimContext, d: Entity, kept: string[], links = true): Record<string, number> {
+  const near = depotDemand(ctx, d, links);
   const dem = kept.some((t) => (near.w.get(t) ?? 0) > EPS) ? near : sideWeights(ctx, d.side, new Set(kept));
   return splitShares(ctx, capacityOf(ctx, d), kept, dem);
 }
@@ -682,11 +703,11 @@ function keptShares(ctx: SimContext, d: Entity, kept: string[]): Record<string, 
  * set a stock target (setStockTarget) — evenly between the side's used types, so a depot built ahead of the army is
  * stocked before it arrives. 22a: stockTypes — only those (keptShares; it asks even with no stock target).
  */
-function requestShares(ctx: SimContext, d: Entity): Record<string, number> {
+function requestShares(ctx: SimContext, d: Entity, links = true): Record<string, number> {
   if (stockAirfield(ctx, d)) return airfieldShares(ctx, d); // 21a
   const kept = keptTypes(d);
-  if (kept) return keptShares(ctx, d, kept);
-  const sh = depotShares(ctx, d);
+  if (kept) return keptShares(ctx, d, kept, links);
+  const sh = depotShares(ctx, d, links);
   if (d.stockTarget === undefined || Object.keys(sh).length || !rtsRules(ctx.world.rules)) return sh;
   return evenShares(ctx, d);
 }
@@ -742,17 +763,19 @@ function depotNeed(ctx: SimContext, d: Entity, dispatch: boolean): Need | null {
     room += k;
     free -= k;
   }
-  return room > 0 ? { lists, room, into: 'stock', tier: -1, caps } : null;
+  return room > 0 ? { lists, room, into: 'stock', tier: -1, caps, to: d.id } : null;
 }
 
 /**
  * 14a.2: rounds of type t source s may give to a depot stock request. A factory: all. A depot: only above its
  * own share of t if it uses t itself (so feeding one depot never makes another one ask — no ping-pong), else all.
  */
-function spareFor(ctx: SimContext, s: Entity, t: string): number {
+function spareFor(ctx: SimContext, s: Entity, t: string, n?: Need): number {
   const have = Math.floor((s.ammo[t] ?? 0) + EPS);
   if (buildingKind(ctx, s) !== 'depot') return have;
-  const shares = requestShares(ctx, s); // 19a: a pre-stocked depot keeps its stock too
+  // phase 23: feeding its link target, a depot keeps only its own share (the stock it holds for that target is given)
+  const own = n?.to !== undefined && linkTarget(ctx, s)?.id === n.to;
+  const shares = requestShares(ctx, s, !own); // 19a: a pre-stocked depot keeps its stock too
   if (shares[t] === undefined) return have;
   return Math.max(0, Math.floor(have - shares[t] + EPS)); // 18a: its demand-weighted share
 }
@@ -761,7 +784,7 @@ function spareFor(ctx: SimContext, s: Entity, t: string): number {
 function availFor(ctx: SimContext, s: Entity, n: Need): number {
   if (!n.caps) return compatible(s.ammo, n.lists);
   let k = 0;
-  for (const [t] of n.lists) k += Math.min(n.caps[t], spareFor(ctx, s, t));
+  for (const [t] of n.lists) k += Math.min(n.caps[t], spareFor(ctx, s, t, n));
   return k;
 }
 
@@ -772,7 +795,7 @@ function loadFor(ctx: SimContext, s: Entity, n: Need, room: number): Record<stri
   let left = Math.floor(room);
   for (const [t] of n.lists) {
     if (left <= 0) break;
-    const k = Math.min(left, n.caps[t], spareFor(ctx, s, t));
+    const k = Math.min(left, n.caps[t], spareFor(ctx, s, t, n));
     if (k > 0) { out[t] = k; left -= k; }
   }
   return out;
@@ -933,6 +956,418 @@ function storeRoom(ctx: SimContext, e: Entity): number {
   return Math.max(0, Math.min(freeSpace(ctx, e), Math.floor(storeLimit(ctx, e) - total(e.ammo) + EPS)));
 }
 
+// ---------------------------------------------------------------- phase 23: supply tools (each switchable for A/B)
+
+/** Phase 23: a supply chain is followed at most this many links deep (cycles are refused by setSupplyLink anyway). */
+const LINK_DEPTH_MAX = 8;
+
+function rule23(ctx: SimContext, k: 'attachments' | 'supplyLinks' | 'priorities'): boolean {
+  return ctx.world.rules.logistics[k] === true;
+}
+
+/** Phase 23: a bulkOnly truck (heavy truck) — only storage → storage jobs (stock requests, surplus pushes). */
+function bulkOnly(ctx: SimContext, truck: Entity): boolean {
+  return !!ctx.defs.units.get(truck.defId)?.bulkOnly;
+}
+
+/** Phase 23: a factory / depot that trucks load at (a link source). */
+function linkSourceKind(ctx: SimContext, e: Entity): boolean {
+  const k = buildingKind(ctx, e);
+  return (k === 'factory' || k === 'depot') && entityStat(ctx, e, 'storage') > 0;
+}
+
+/** Phase 23: a depot / airfield with storage (a link target: it receives stock). */
+function linkTargetKind(ctx: SimContext, e: Entity): boolean {
+  const k = buildingKind(ctx, e);
+  return (k === 'depot' || k === 'airfield') && entityStat(ctx, e, 'storage') > 0;
+}
+
+/** Phase 23 (rules.logistics.supplyLinks): the storage `a` feeds (setSupplyLink), or null (none / rule off / gone). */
+export function linkTarget(ctx: SimContext, a: Entity): Entity | null {
+  if (a.supplyLink === undefined || !rule23(ctx, 'supplyLinks')) return null;
+  const b = alive(ctx, a.supplyLink);
+  return b && b.side === a.side && b.kind === 'building' ? b : null;
+}
+
+/** Pure per-tick memo: link target id → its feeders (completed own sources linked to it, id order). */
+const feederMemo = new WeakMap<object, { tick: number; by: Map<EntityId, Entity[]> }>();
+
+/** Phase 23: completed living own factories / depots feeding store b (setSupplyLink), id order; [] with the rule off. */
+export function feedersOf(ctx: SimContext, b: Entity): Entity[] {
+  if (!rule23(ctx, 'supplyLinks')) return [];
+  let m = feederMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) {
+    m = { tick: ctx.state.tick, by: new Map() };
+    feederMemo.set(ctx.state, m);
+    for (const a of Object.values(ctx.state.entities)) {
+      if (a.supplyLink === undefined || a.hp <= 0 || a.buildRemaining > 0 || a.planned) continue;
+      const t = linkTarget(ctx, a);
+      if (!t) continue;
+      let l = m.by.get(t.id);
+      if (!l) { l = []; m.by.set(t.id, l); }
+      l.push(a);
+    }
+  }
+  return m.by.get(b.id) ?? [];
+}
+
+/**
+ * Phase 23: demand a link target b passes up to its feeder: what is used near it (depotDemand, its own downstream links
+ * included); a stock airfield — its aircraft's types (side air demand); stockTypes — only those.
+ */
+function linkedDemand(ctx: SimContext, b: Entity, depth: number): Demand {
+  if (stockAirfield(ctx, b)) return sideWeights(ctx, b.side, storeTypes(ctx, b) ?? new Set(), true);
+  const dem = depotDemand(ctx, b, true, depth);
+  const kept = keptTypes(b);
+  if (!kept) return dem;
+  const out: Demand = { w: new Map(), cap: new Map() };
+  for (const t of kept) {
+    if ((dem.w.get(t) ?? 0) > EPS) { out.w.set(t, dem.w.get(t)!); out.cap.set(t, dem.cap.get(t) ?? 0); }
+  }
+  return out.w.size ? out : sideWeights(ctx, b.side, new Set(kept));
+}
+
+/**
+ * Phase 23 (supplyLinks): sources tried first for need n of consumer c — a link target's stock request: its feeders; a unit /
+ * tower within DEPOT_NEED_RADIUS of a link target: that store and its feeders (no far pulls while the chain has stock).
+ * Null = no preference. Only members of `srcs` (sources with stock).
+ */
+function preferredSources(ctx: SimContext, c: Entity, n: Need, srcs: Entity[]): Entity[] | null {
+  if (!rule23(ctx, 'supplyLinks') || n.into === 'materials') return null;
+  const pick = new Set<Entity>();
+  if (n.into === 'stock') {
+    for (const f of feedersOf(ctx, c)) pick.add(f);
+  } else {
+    for (const b of Object.values(ctx.state.entities)) {
+      if (b.side !== c.side || b.kind !== 'building' || b === c || !linkTargetKind(ctx, b)) continue;
+      const fs = feedersOf(ctx, b);
+      if (!fs.length || distTo(c.x, c.y, b) > DEPOT_NEED_RADIUS + EPS) continue;
+      pick.add(b);
+      for (const f of fs) pick.add(f);
+    }
+  }
+  if (!pick.size) return null;
+  const out = srcs.filter((s) => pick.has(s));
+  return out.length ? out : null;
+}
+
+/** Phase 23 (rules.logistics.priorities): dispatch rank of a consumer — high 1, normal 0, low −1 (rule off: 0). */
+function prioRank(ctx: SimContext, e: Entity): number {
+  if (!e.supplyPriority || !rule23(ctx, 'priorities')) return 0;
+  return e.supplyPriority === 'high' ? 1 : e.supplyPriority === 'low' ? -1 : 0;
+}
+
+/** Phase 23 (rules.logistics.attachments): living own units truck is attached to; null = in the common pool. */
+export function groupOf(ctx: SimContext, truck: Entity): Entity[] | null {
+  if (!truck.attachedTo?.length || !rule23(ctx, 'attachments')) return null;
+  const out: Entity[] = [];
+  for (const id of truck.attachedTo) {
+    const u = ctx.state.entities[id];
+    if (u && u.hp > 0 && u.side === truck.side && u.kind === 'unit') out.push(u);
+  }
+  return out.length ? out : null;
+}
+
+/** Pure per-tick memo: unit id → its attached living trucks. */
+const attachMemo = new WeakMap<object, { tick: number; by: Map<EntityId, EntityId[]> }>();
+
+/** Phase 23: the unit has a living attached truck (its requests go to that truck first). */
+function hasAttached(ctx: SimContext, u: Entity): boolean {
+  if (!rule23(ctx, 'attachments')) return false;
+  let m = attachMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) {
+    m = { tick: ctx.state.tick, by: new Map() };
+    attachMemo.set(ctx.state, m);
+    for (const t of Object.values(ctx.state.entities)) {
+      if (!t.attachedTo?.length || t.hp <= 0 || !isSupply(ctx, t)) continue;
+      for (const id of t.attachedTo) {
+        let l = m.by.get(id);
+        if (!l) { l = []; m.by.set(id, l); }
+        l.push(t.id);
+      }
+    }
+  }
+  return m.by.has(u.id);
+}
+
+/**
+ * Phase 23: dead / foreign ids leave attachedTo (empty → back to the pool); a supply link to a gone storage is dropped.
+ * Runs every tick whatever the rules (no field, nothing to do — classic worlds untouched).
+ */
+function prune23(ctx: SimContext): void {
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.attachedTo) {
+      const keep = e.attachedTo.filter((id) => {
+        const u = ctx.state.entities[id];
+        return !!u && u.hp > 0 && u.side === e.side && u.kind === 'unit';
+      });
+      if (keep.length !== e.attachedTo.length) {
+        if (keep.length) e.attachedTo = keep;
+        else detach(ctx, e);
+      }
+    }
+    if (e.supplyLink !== undefined) {
+      const b = alive(ctx, e.supplyLink);
+      if (!b || b.side !== e.side) delete e.supplyLink;
+    }
+  }
+}
+
+/** Phase 23: a heavy (bulkOnly) or attached truck — not counted / reserved for construction materials. */
+function outOfPool23(ctx: SimContext, t: Entity): boolean {
+  return bulkOnly(ctx, t) || groupOf(ctx, t) !== null;
+}
+
+function detach(ctx: SimContext, t: Entity): void {
+  delete t.attachedTo;
+  if (t.state === 'idle') { delete t.path; t.pathIndex = 0; }
+  t.repathAt = ctx.state.time;
+}
+
+/** Phase 23: an attached truck below this cargo fraction goes to refill for its group when it has nothing to deliver. */
+export const ATTACH_REFILL = 0.5;
+/** Phase 23: an idle attached truck waits this far (tiles) behind its group's centre — tried in this order. */
+export const FOLLOW_DIST = [5, 4, 6, 8];
+/** Phase 23: ...and doesn't move while within this distance of that spot (tiles). */
+export const FOLLOW_SLACK = 1.5;
+/** Phase 23: a visible threat within its range + this many tiles of the group's centre pushes the waiting spot away from it. */
+const FOLLOW_THREAT_MARGIN = 8;
+
+/** Phase 23: per type, how much of a load for the group goes to it (weapon lists: first type src has; fuel: tank sizes). */
+function groupLoad(ctx: SimContext, grp: Entity[], src: Entity, room: number): Record<string, number> {
+  const w = new Map<string, number>();
+  const ft = fuelType(ctx);
+  const mat = materialsType(ctx);
+  for (const u of grp) {
+    if (holdsAmmo(ctx, u)) {
+      const lists = needLists(ctx, u);
+      const cap = capacityOf(ctx, u);
+      for (const l of lists) {
+        const t = l.find((x) => x !== mat && (src.ammo[x] ?? 0) >= 1);
+        if (t) w.set(t, (w.get(t) ?? 0) + cap / lists.length);
+      }
+    }
+    const fc = ft ? fuelCapacity(ctx, u) : 0;
+    if (fc > 0 && (src.ammo[ft!] ?? 0) >= 1) w.set(ft!, (w.get(ft!) ?? 0) + fc);
+  }
+  const types = [...w.keys()].sort();
+  let sum = 0;
+  for (const t of types) sum += w.get(t)!;
+  const out: Record<string, number> = {};
+  if (sum <= EPS || room <= 0) return out;
+  let left = Math.floor(room);
+  for (const t of types) {
+    const k = Math.min(left, Math.floor((room * w.get(t)!) / sum + EPS), Math.floor((src.ammo[t] ?? 0) + EPS));
+    if (k > 0) { out[t] = k; left -= k; }
+  }
+  // rounding / a type short at the source: fill the rest by weight order
+  const byW = [...types].sort((a, b) => w.get(b)! - w.get(a)! || (a < b ? -1 : 1));
+  for (const t of byW) {
+    if (left <= 0) break;
+    const k = Math.min(left, Math.floor((src.ammo[t] ?? 0) + EPS) - (out[t] ?? 0));
+    if (k > 0) { out[t] = (out[t] ?? 0) + k; left -= k; }
+  }
+  return out;
+}
+
+function centreOf(grp: Entity[]): Vec2 {
+  const ground = grp.filter((u) => u.layer !== 'air');
+  const g = ground.length ? ground : grp;
+  let x = 0, y = 0;
+  for (const u of g) { x += u.x; y += u.y; }
+  return { x: x / g.length, y: y / g.length };
+}
+
+/**
+ * Phase 23: an idle attached truck short of cargo (< ATTACH_REFILL) drives to load a reserve for its group: the source with
+ * the least truck → source → group-centre trip that has at least MIN_LOAD_FRACTION of the cargo in the group's types
+ * (groupLoad). Encoded as 'loading' with deliverToId = the truck itself (handled in loadForGroup). True = sent.
+ */
+function refillAttached(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerViews): boolean {
+  const cap = entityStat(ctx, truck, 'cargo');
+  if (total(truck.ammo) >= ATTACH_REFILL * cap - EPS) return false;
+  const room = Math.floor(cap - total(truck.ammo) + EPS);
+  const c = centreOf(grp);
+  const cands: { s: Entity; d: number }[] = [];
+  for (const s of sources(ctx, truck)) {
+    let n = 0;
+    for (const k of Object.values(groupLoad(ctx, grp, s, room))) n += k;
+    if (n < MIN_LOAD_FRACTION * cap - EPS) continue;
+    const d = (atHome(ctx, truck, s) ? 0 : Math.hypot(s.x - truck.x, s.y - truck.y)) + Math.hypot(c.x - s.x, c.y - s.y);
+    cands.push({ s, d });
+  }
+  cands.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
+  for (const { s } of cands) {
+    if (atHome(ctx, truck, s)) {
+      transfer(s.ammo, truck.ammo, groupLoad(ctx, grp, s, room));
+      return false; // loaded on the spot: keep following
+    }
+    const route = routeHome(ctx, truck, s);
+    if (!route || unsafe(ctx, dv, truck, route, 0, false)) continue;
+    truck.state = 'loading';
+    truck.deliverToId = truck.id;
+    truck.goalId = s.id;
+    truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
+    setPath(ctx, truck, route);
+    return true;
+  }
+  return false;
+}
+
+/** Phase 23: 'loading' of an attached truck's own reserve (deliverToId = itself, refillAttached). */
+function loadForGroup(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv: DangerViews): void {
+  const src = alive(ctx, truck.goalId);
+  const grp = groupOf(ctx, truck);
+  const back = () => { goIdle(truck); truck.repathAt = ctx.state.time; };
+  if (!src || !grp) { back(); return; }
+  if (!atHome(ctx, truck, src)) {
+    if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, false)) { back(); return; }
+    if (ctx.state.time + EPS >= (truck.repathAt ?? 0)) {
+      // a member asking on the way: serve it (dispatch picks a source for that need)
+      truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
+      const saved = { goalId: truck.goalId, path: truck.path, pathIndex: truck.pathIndex, pathVersion: truck.pathVersion };
+      truck.deliverToId = null;
+      if (dispatchConsumer(ctx, truck, claimed, true, dv)) return;
+      Object.assign(truck, saved);
+      truck.state = 'loading';
+      truck.deliverToId = truck.id;
+    }
+    const done = truck.path ? moveAlongPath(ctx, truck, entityStat(ctx, truck, 'speed')) : true;
+    if (!atHome(ctx, truck, src)) { if (done) back(); return; }
+  }
+  const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
+  transfer(src.ammo, truck.ammo, groupLoad(ctx, grp, src, room));
+  back();
+}
+
+/**
+ * Phase 23: where an idle attached truck waits — FOLLOW_DIST tiles from the group's centre towards the nearest own factory /
+ * depot (else its home), bent away from visible threats near the group; the first such spot (in FOLLOW_DIST order) that is
+ * passable and out of danger. It re-paths when the spot moved; it stays put when none is safe.
+ */
+function followGroup(ctx: SimContext, truck: Entity, grp: Entity[], dv: DangerViews): void {
+  const c = centreOf(grp);
+  let anchor: Entity | null = null, ad = Infinity;
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== truck.side || e.kind !== 'building' || e.hp <= 0 || e.buildRemaining > 0) continue;
+    const k = buildingKind(ctx, e);
+    if (k !== 'factory' && k !== 'depot') continue;
+    const d = Math.hypot(e.x - c.x, e.y - c.y);
+    if (d < ad - EPS) { anchor = e; ad = d; }
+  }
+  anchor ??= alive(ctx, truck.homeId);
+  let dx = (anchor ? anchor.x : truck.x) - c.x, dy = (anchor ? anchor.y : truck.y) - c.y;
+  let len = Math.hypot(dx, dy);
+  if (len > EPS) { dx /= len; dy /= len; } else { dx = 0; dy = 0; }
+  const view = dv(truck.side);
+  for (const t of view.threats) {
+    const d = Math.hypot(c.x - t.x, c.y - t.y);
+    if (d > EPS && d <= t.r + FOLLOW_THREAT_MARGIN) { dx += (c.x - t.x) / d; dy += (c.y - t.y) / d; }
+  }
+  len = Math.hypot(dx, dy);
+  if (len <= EPS) return; // standing on the group's centre with no direction: stay
+  dx /= len; dy /= len;
+  const mv = movementOf(ctx, truck);
+  const g = ctx.grid;
+  let spot: Vec2 | null = null;
+  for (const dist of FOLLOW_DIST) {
+    const p = { x: Math.min(g.width - 0.5, Math.max(0.5, c.x + dx * dist)), y: Math.min(g.height - 0.5, Math.max(0.5, c.y + dy * dist)) };
+    const q = mv === 'air' ? p : mv === 'road' ? nearestRoadTile(g, ctx.defs, p) : nearestPassableTile(g, ctx.defs, mv, p);
+    if (!q || Math.hypot(q.x - p.x, q.y - p.y) > 3 || isDangerous(view, truck.layer, q.x, q.y)) continue;
+    spot = q;
+    break;
+  }
+  if (!spot) { delete truck.path; return; }
+  if (Math.hypot(truck.x - spot.x, truck.y - spot.y) <= FOLLOW_SLACK) { delete truck.path; return; }
+  const end = truck.path?.[truck.path.length - 1];
+  if (end && Math.hypot(end.x - spot.x, end.y - spot.y) <= FOLLOW_SLACK && !pathDangerous(truck, dv)) return;
+  const route = findPath(g, ctx.defs, mv, { x: truck.x, y: truck.y }, spot, unitRoadMul(ctx, truck));
+  if (route && !routeDangerous(view, truck.layer, truck, route)) setPath(ctx, truck, route);
+  else delete truck.path;
+}
+
+// ---------------------------------------------------------------- phase 23: commands (economy.ts check)
+
+/** attachTrucks (rules.logistics.attachments): own supply trucks (not bulkOnly, no passengers) follow / serve own units. */
+export function attachTrucksCommand(ctx: SimContext, cmd: Extract<Command, { type: 'attachTrucks' }>): string | null {
+  if (!rule23(ctx, 'attachments')) return 'attachments disabled';
+  if (!Array.isArray(cmd.truckIds) || !cmd.truckIds.length) return 'no trucks';
+  const trucks: Entity[] = [];
+  let why: string | null = null;
+  for (const id of cmd.truckIds) {
+    const t = ctx.state.entities[id as EntityId];
+    if (!t || t.side !== cmd.side || t.hp <= 0) { why ??= 'not your entity'; continue; }
+    if (!isSupply(ctx, t)) { why ??= 'not a supply truck'; continue; }
+    if (bulkOnly(ctx, t)) { why ??= 'heavy trucks cannot be attached'; continue; }
+    if (t.carrying !== undefined) { why ??= 'truck carries passengers'; continue; }
+    if (!trucks.includes(t)) trucks.push(t);
+  }
+  if (!trucks.length) return why ?? 'no trucks';
+  if (cmd.unitIds === null || (Array.isArray(cmd.unitIds) && cmd.unitIds.length === 0)) {
+    for (const t of trucks) detach(ctx, t);
+    return null;
+  }
+  if (!Array.isArray(cmd.unitIds)) return 'no units to attach to';
+  const ids: EntityId[] = [];
+  for (const id of cmd.unitIds) {
+    const u = ctx.state.entities[id as EntityId];
+    if (!u || u.side !== cmd.side || u.hp <= 0 || u.kind !== 'unit' || isSupply(ctx, u) || ids.includes(u.id)) continue;
+    ids.push(u.id);
+  }
+  if (!ids.length) return 'no units to attach to';
+  for (const t of trucks) {
+    t.attachedTo = [...ids];
+    // a truck heading back to park (or waiting) joins its group now; a trip in progress is finished first
+    if (t.state === 'returning' || t.state === 'idle' || !t.state) goIdle(t);
+    t.repathAt = ctx.state.time;
+  }
+  return null;
+}
+
+/** setSupplyLink (rules.logistics.supplyLinks): own factory / depot fromId feeds own depot / airfield toId (null = unlink). */
+export function supplyLinkCommand(ctx: SimContext, cmd: Extract<Command, { type: 'setSupplyLink' }>): string | null {
+  if (!rule23(ctx, 'supplyLinks')) return 'supply links disabled';
+  const own = (e: Entity | undefined): e is Entity => !!e && e.side === cmd.side && e.kind === 'building' && (e.hp > 0 || !!e.planned);
+  const a = ctx.state.entities[cmd.fromId];
+  if (!own(a)) return 'not your entity';
+  if (!linkSourceKind(ctx, a)) return 'not a storage';
+  if (cmd.toId === null || cmd.toId === undefined) { delete a.supplyLink; return null; }
+  const b = ctx.state.entities[cmd.toId];
+  if (!own(b)) return 'not your entity';
+  if (!linkTargetKind(ctx, b)) return 'not a storage';
+  if (a === b) return 'cannot link a storage to itself';
+  let x: Entity | undefined = b;
+  for (let i = 0; x && i < 1000; i++) {
+    if (x.supplyLink === undefined) break;
+    if (x.supplyLink === a.id) return 'supply link would make a cycle';
+    x = ctx.state.entities[x.supplyLink];
+  }
+  a.supplyLink = b.id;
+  return null;
+}
+
+/** setSupplyPriority (rules.logistics.priorities): own units (not trucks), armed structures, depots / airfields. */
+export function supplyPriorityCommand(ctx: SimContext, cmd: Extract<Command, { type: 'setSupplyPriority' }>): string | null {
+  if (!rule23(ctx, 'priorities')) return 'priorities disabled';
+  if (cmd.priority !== 'high' && cmd.priority !== 'normal' && cmd.priority !== 'low') return 'invalid priority';
+  if (!Array.isArray(cmd.entityIds) || !cmd.entityIds.length) return 'cannot set priority here';
+  const ok: Entity[] = [];
+  let why: string | null = null;
+  for (const id of cmd.entityIds) {
+    const e = ctx.state.entities[id as EntityId];
+    if (!e || e.side !== cmd.side || (e.hp <= 0 && !e.planned)) { why ??= 'not your entity'; continue; }
+    const fits = e.kind === 'unit' ? !isSupply(ctx, e) : linkTargetKind(ctx, e) || holdsAmmo(ctx, e) || (e.buildRemaining > 0 && entityWeapons(ctx, e).length > 0);
+    if (!fits) { why ??= 'cannot set priority here'; continue; }
+    if (!ok.includes(e)) ok.push(e);
+  }
+  if (!ok.length) return why ?? 'cannot set priority here';
+  for (const e of ok) {
+    if (cmd.priority === 'normal') delete e.supplyPriority;
+    else e.supplyPriority = cmd.priority;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- per tick
 
 /** Lazily built per-side danger views for this tick. */
@@ -940,6 +1375,7 @@ type DangerViews = (side: Side) => DangerView;
 
 export function updateLogistics(ctx: SimContext): void {
   pruneDanger(ctx);
+  prune23(ctx); // phase 23: attachments / links to the dead
   const views = new Map<Side, DangerView>();
   const dv: DangerViews = (side) => {
     let v = views.get(side);
@@ -990,9 +1426,13 @@ export function updateLogistics(ctx: SimContext): void {
   const loaded = (t: Entity) => rts && t.state === 'idle' && total(t.ammo) > 0;
   // 20a: a transport truck with passengers / boarders on their way (carrying set) is out of logistics (manual orders only)
   const trucks = Object.values(ctx.state.entities).filter((t) => isSupply(ctx, t) && t.hp > 0 && t.carrying === undefined);
-  const first = trucks.filter(loaded);
-  for (const t of first) updateTruck(ctx, t, claimed, dv, reserve);
-  const done = new Set(first);
+  // phase 23: attached trucks first (their group's requests are theirs before the pool's)
+  const attached = trucks.filter((t) => groupOf(ctx, t) !== null);
+  for (const t of attached) updateTruck(ctx, t, claimed, dv, reserve);
+  const done = new Set(attached);
+  const first = trucks.filter((t) => !done.has(t) && loaded(t));
+  for (const t of first) if (t.hp > 0 && ctx.state.entities[t.id] === t) updateTruck(ctx, t, claimed, dv, reserve);
+  for (const t of first) done.add(t);
   for (const t of trucks) if (!done.has(t) && t.hp > 0 && ctx.state.entities[t.id] === t) updateTruck(ctx, t, claimed, dv, reserve);
 }
 
@@ -1034,7 +1474,7 @@ function constructionReserve(ctx: SimContext): Reserve {
     if (demand) {
       for (const t of Object.values(ctx.state.entities)) {
         if (set.size >= n) break;
-        if (t.side === side && t.hp > 0 && isSupply(ctx, t)) set.add(t.id);
+        if (t.side === side && t.hp > 0 && isSupply(ctx, t) && !outOfPool23(ctx, t)) set.add(t.id);
       }
     }
     cache.set(side, set);
@@ -1367,6 +1807,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
   const speed = entityStat(ctx, truck, 'speed');
   switch (truck.state) {
     case 'loading': {
+      if (truck.deliverToId === truck.id) { loadForGroup(ctx, truck, claimed, dv); return; } // phase 23: attached refill
       const target = alive(ctx, truck.deliverToId);
       const src = alive(ctx, truck.goalId);
       if (!target || !src || !isConsumer(ctx, target)) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
@@ -1380,7 +1821,8 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         }
       }
       const room = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
-      const need = needs(ctx, target, true).find((n) => availFor(ctx, src, n) > 0);
+      const bulk = bulkOnly(ctx, truck); // phase 23: a heavy truck loads only for a stock request
+      const need = needs(ctx, target, true).find((n) => (!bulk || n.into === 'stock') && availFor(ctx, src, n) > 0);
       if (need) transfer(src.ammo, truck.ammo, loadFor(ctx, src, need, room));
       const route = accepts(ctx, target, truck.ammo) ? routeTo(ctx, truck, target) : null;
       if (!route || unsafe(ctx, dv, truck, route, 0, starving(ctx, target))) {
@@ -1404,7 +1846,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         if (!dispatchConsumer(ctx, truck, claimed, false, dv)) startReturn(ctx, truck);
         return;
       }
-      if (near(truck, target)) { startUnload(ctx, truck); return; }
+      if (near(ctx, truck, target)) { startUnload(ctx, truck); return; }
       // Moving consumers: refresh the route periodically; static ones when the grid changed.
       const moving = target.kind === 'unit';
       if ((moving && ctx.state.time >= (truck.repathAt ?? 0)) ||
@@ -1426,11 +1868,11 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         startReturn(ctx, truck);
         return;
       }
-      if (moveAlongPath(ctx, truck, speed) && !near(truck, target)) {
+      if (moveAlongPath(ctx, truck, speed) && !near(ctx, truck, target)) {
         // Arrived but out of reach (a moving target drove off): force a re-path next tick.
         delete truck.path;
       }
-      if (near(truck, target)) startUnload(ctx, truck);
+      if (near(ctx, truck, target)) startUnload(ctx, truck);
       return;
     }
     case 'unloading': {
@@ -1441,7 +1883,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         return;
       }
       if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
-      if (!near(truck, target)) { truck.state = 'delivering'; delete truck.path; return; }
+      if (!near(ctx, truck, target)) { truck.state = 'delivering'; delete truck.path; return; }
       let n = 0;
       if (isStore(ctx, target)) {
         // Phase 17: materials the store itself needs (timed upgrade / repair) go into entity.materials first.
@@ -1526,8 +1968,16 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
     default: {
       // idle (or freshly spawned)
       if (truck.state !== 'idle') goIdle(truck);
+      const grp = groupOf(ctx, truck); // phase 23: an attached truck follows its group between jobs
+      if (grp && truck.path && moveAlongPath(ctx, truck, speed)) delete truck.path;
       if (ctx.state.time + EPS < (truck.repathAt ?? 0)) return;
       truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
+      if (grp) {
+        if (dispatchConsumer(ctx, truck, claimed, true, dv)) return;
+        if (refillAttached(ctx, truck, grp, dv)) return;
+        followGroup(ctx, truck, grp, dv);
+        return;
+      }
       if (reserve(truck)) {
         // Phase 16: a construction truck — only construction materials while a site / plan needs them.
         if (dispatchConsumer(ctx, truck, claimed, true, dv, 'construct')) return;
@@ -1537,7 +1987,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       }
       if (dispatchConsumer(ctx, truck, claimed, true, dv)) return;
       if (dispatchDepot(ctx, truck, claimed, dv)) return;
-      if (ctx.world.rules.logistics.topUpStructures && dispatchTopUp(ctx, truck, claimed, dv)) return;
+      if (ctx.world.rules.logistics.topUpStructures && !bulkOnly(ctx, truck) && dispatchTopUp(ctx, truck, claimed, dv)) return;
       const park = parkSpot(ctx, truck);
       if (park && !atHome(ctx, truck, park)) startReturn(ctx, truck);
     }
@@ -1579,6 +2029,8 @@ function parkSpot(ctx: SimContext, truck: Entity): Entity | null {
 
 function startReturn(ctx: SimContext, truck: Entity): void {
   truck.deliverToId = null;
+  // phase 23: an attached truck doesn't drive back to park — it rejoins its group (keeps its cargo as the group's reserve)
+  if (groupOf(ctx, truck)) { goIdle(truck); truck.repathAt = ctx.state.time; return; }
   const home = parkSpot(ctx, truck);
   if (!home) { goIdle(truck); return; }
   truck.state = 'returning';
@@ -1599,6 +2051,7 @@ function preempt(ctx: SimContext, truck: Entity, target: Entity, claimed: Set<En
   if (ctx.state.time + EPS < (truck.repathAt ?? 0) || total(truck.ammo) > 0) return false;
   truck.repathAt = ctx.state.time + DISPATCH_INTERVAL;
   if (target.kind === 'unit' && urgent(ctx, target)) return false;
+  if (bulkOnly(ctx, truck)) return false; // phase 23: a heavy truck never serves units
   let open = false;
   for (const e of Object.values(ctx.state.entities)) {
     if (e.side !== truck.side || e.kind !== 'unit' || claimed.has(e.id) || !urgent(ctx, e)) continue;
@@ -1681,7 +2134,7 @@ function inServiceRange(ctx: SimContext, truck: Entity, c: Entity): boolean {
   const mv = movementOf(ctx, truck);
   if (max <= 0 || mv === 'air') return true;
   if (c.kind === 'unit' && inOwnZone(ctx, c.side, c.x, c.y)) return true;
-  const p = servicePoint(ctx, mv, c);
+  const p = servicePoint(ctx, mv, c, reachOf(ctx, truck, c));
   if (!p) return false;
   const srcs: Entity[] = [];
   const home = alive(ctx, truck.homeId);
@@ -1715,7 +2168,7 @@ function materialsJobs(ctx: SimContext, side: Side): { trucks: number; mat: numb
   if (!c) {
     c = { trucks: 0, mat: 0 };
     for (const t of Object.values(ctx.state.entities)) {
-      if (t.side !== side || t.hp <= 0 || !isSupply(ctx, t)) continue;
+      if (t.side !== side || t.hp <= 0 || !isSupply(ctx, t) || outOfPool23(ctx, t)) continue;
       c.trucks++;
       if (servesMaterials(ctx, t)) c.mat++;
     }
@@ -1743,18 +2196,29 @@ function dispatchConsumer(
   ctx: SimContext, truck: Entity, claimed: Set<EntityId>, allowLoad: boolean, dv: DangerViews, mode?: DispatchMode,
 ): boolean {
   const capMat = allowLoad && mode !== 'construct' && materialsCapped(ctx, truck.side);
-  const cands: { e: Entity; d: number; ns: Need[]; tier: number }[] = [];
+  // phase 23: an attached truck serves only its group; a heavy truck only stock requests (storage → storage)
+  const grp = groupOf(ctx, truck);
+  const grpIds = grp ? new Set(grp.map((u) => u.id)) : null;
+  const bulk = bulkOnly(ctx, truck);
+  const cands: { e: Entity; d: number; ns: Need[]; tier: number; pr: number }[] = [];
   for (const e of Object.values(ctx.state.entities)) {
     if (e.side !== truck.side || !chaseable(ctx, truck, e)) continue;
+    if (grpIds && !grpIds.has(e.id)) continue;
     let ns = openNeeds(ctx, e, truck, claimed);
     if (mode === 'construct') ns = ns.filter((n) => n.into === 'materials' && n.tier === CONSTRUCT_TIER); // phase 16
     else if (mode === 'urgent') ns = ns.filter((n) => n.tier >= URGENT_TIER);
     if (capMat) ns = ns.filter((n) => n.into !== 'materials');
+    if (bulk) ns = ns.filter((n) => n.into === 'stock');
+    // phase 23: a unit with an attached truck is the pool's job only when urgent (its own trucks go first, see updateLogistics)
+    if (!grpIds && e.kind === 'unit' && hasAttached(ctx, e)) ns = ns.filter((n) => n.tier >= URGENT_TIER);
     if (!ns.length) continue;
-    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier });
+    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier, pr: prioRank(ctx, e) });
   }
   if (!cands.length) return false;
-  cands.sort((a, b) => b.tier - a.tier || a.d - b.d || a.e.id - b.e.id);
+  // 18a: tier, then distance. Phase 23: urgent > supply priority (high / normal / low) > tier; a heavy truck takes the
+  // farthest request first (long legs pay off its cargo).
+  const urg = (t: number) => (t >= URGENT_TIER ? 1 : 0);
+  cands.sort((a, b) => urg(b.tier) - urg(a.tier) || b.pr - a.pr || b.tier - a.tier || (bulk ? b.d - a.d : a.d - b.d) || a.e.id - b.e.id);
   const srcs = allowLoad ? sources(ctx, truck) : [];
   const pending = allowLoad ? pendingLoads(ctx, truck) : [];
   const cargoRoom = Math.floor(entityStat(ctx, truck, 'cargo') - total(truck.ammo) + EPS);
@@ -1789,12 +2253,17 @@ function tryNeed(
   // 14a.2: depot stock is only loaded fresh from a source (no leftovers carried from depot to depot).
   if (stock && !allowLoad) return 'skip';
   const onBoard = compatible(truck.ammo, lists);
-  const minLoad = Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), need.room);
+  // phase 23: a heavy truck never hauls a small load (its whole point is bulk)
+  const minLoad = bulkOnly(ctx, truck) ? MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo')
+    : Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), need.room);
   let src: Entity | null = null, srcAvail = 0;
-  if (cargoRoom > 0) {
+  // phase 23 (supplyLinks): the chain's sources first (preferredSources), the rest only if none of them can fill a load
+  const pref = cargoRoom > 0 && allowLoad ? preferredSources(ctx, c, need, srcs) : null;
+  for (const list of pref ? [pref, srcs] : [srcs]) {
+    if (src || cargoRoom <= 0) break;
     const want = Math.max(1, Math.min(need.room, cargoRoom));
     let best = Infinity;
-    for (const s of srcs) {
+    for (const s of list) {
       if (s === c) continue;
       const a = Math.min(cargoRoom, availFor(ctx, s, need) - pendingFor(pending, s, need));
       if (a <= 0 || (allowLoad && onBoard + a < minLoad - EPS)) continue;
@@ -1852,7 +2321,8 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
     if (dc <= 0 || total(e.ammo) >= DEPOT_PUSH_DEPOT_FILL * dc - EPS) continue;
     depots.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y) });
   }
-  depots.sort((a, b) => a.d - b.d || a.e.id - b.e.id);
+  // phase 23: supply priority first (a low store gets the leftovers)
+  depots.sort((a, b) => prioRank(ctx, b.e) - prioRank(ctx, a.e) || a.d - b.d || a.e.id - b.e.id);
   for (const { e: depot } of depots) {
     const route = routeTo(ctx, truck, depot);
     if (!route || routeDangerous(dv(truck.side), truck.layer, truck, route)) continue;

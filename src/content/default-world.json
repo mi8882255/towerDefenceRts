@@ -43,7 +43,10 @@
       "avoidVisibleThreats": true,
       "topUpStructures": true,
       "constructionTrucks": 1,
-      "maxConstructionShare": 0.5
+      "maxConstructionShare": 0.5,
+      "attachments": true,
+      "supplyLinks": true,
+      "priorities": true
     },
     "fuel": {
       "enabled": true,
@@ -1326,6 +1329,39 @@
         "uk": {
           "name": "Спостерігач",
           "description": "Беззбройний розвідник із гострим зором: бачить замаскованих здалеку та коригує артилерію. Окопується й ховається; тримайте його поза боєм."
+        }
+      }
+    },
+    {
+      "id": "heavy_truck",
+      "name": "Heavy Truck",
+      "cost": 180,
+      "hp": 140,
+      "armorClass": "light",
+      "turnRate": 90,
+      "detectionRange": 3,
+      "detectionAccuracy": 0.4,
+      "movement": "road",
+      "mobility": "wheeled",
+      "speed": 0.9,
+      "roadSpeedMul": 1.2,
+      "roadOnly": true,
+      "bulkOnly": true,
+      "behavior": "supply",
+      "cargo": 250,
+      "bounty": 30,
+      "radius": 0.5,
+      "color": "#8c7a3c",
+      "produceTime": 20,
+      "description": "Big slow truck for the rear: carries two and a half supply-truck loads, but only along roads and only between storages (factory to depot, depot to depot or airfield). Never drives up to units or construction sites. Bought at a factory.",
+      "loc": {
+        "ru": {
+          "name": "Тяжёлый грузовик",
+          "description": "Большой медленный грузовик для тыла: везёт в два с половиной раза больше обычного, но только по дорогам и только между хранилищами (завод → склад, склад → склад или аэродром). К юнитам и стройкам не ездит. Покупается на заводе."
+        },
+        "uk": {
+          "name": "Важка вантажівка",
+          "description": "Велика повільна вантажівка для тилу: везе у два з половиною рази більше за звичайну, але лише дорогами й лише між сховищами (завод → склад, склад → склад або аеродром). До юнітів і будов не їздить. Купується на заводі."
         }
       }
     },

@@ -258,6 +258,29 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
     case 'disembark':
       if (!mineId(c.transportId)) return { err: `transport ${c.transportId} is not mine` };
       break;
+    // phase 23 supply tools (costOf 0; the sim rejects them when the world's rule is off)
+    case 'attachTrucks': { // {truckIds, unitIds|null} — unitIds null / [] detaches
+      if (!Array.isArray(c.truckIds) || !c.truckIds.length) return { err: 'truckIds must be a non-empty array' };
+      c.truckIds = (c.truckIds as unknown[]).filter((id) => mineId(id));
+      if (!(c.truckIds as unknown[]).length) return { err: 'no truckIds mine/alive' };
+      if (c.unitIds === undefined) c.unitIds = null;
+      if (c.unitIds !== null) {
+        if (!Array.isArray(c.unitIds)) return { err: 'unitIds must be an array or null' };
+        c.unitIds = (c.unitIds as unknown[]).filter((id) => mineId(id));
+      }
+      break;
+    }
+    case 'setSupplyLink': // {fromId, toId|null}: storage fromId feeds storage toId
+      if (!mineId(c.fromId)) return { err: `fromId ${c.fromId} is not mine` };
+      c.toId ??= null;
+      if (c.toId !== null && !mineId(c.toId)) return { err: `toId ${c.toId} is not mine` };
+      break;
+    case 'setSupplyPriority': // {entityIds, priority: high|normal|low}
+      if (!Array.isArray(c.entityIds) || !c.entityIds.length) return { err: 'entityIds must be a non-empty array' };
+      c.entityIds = (c.entityIds as unknown[]).filter((id) => mineId(id));
+      if (!(c.entityIds as unknown[]).length) return { err: 'no entityIds mine/alive' };
+      if (!['high', 'normal', 'low'].includes(String(c.priority))) return { err: 'priority must be high/normal/low' };
+      break;
     default:
       return { err: `unknown command type ${c.type}` };
   }
@@ -306,6 +329,8 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
     }
     const guards = ents.filter((u) => u.guardOf === e.id).length; if (guards) s += ` g${guards}`;
     if (e.upgrades.length) s += ` +${e.upgrades.join('+')}`;
+    if (e.supplyLink !== undefined) s += ` feeds#${e.supplyLink}`; // phase 23
+    if (e.supplyPriority) s += ` prio:${e.supplyPriority}`;
     return s;
   };
   const myS = ents.filter((e) => e.side === me && e.kind !== 'unit');
@@ -325,6 +350,7 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
     if (e.guardOf) s += ` guard#${e.guardOf}`;
     if (e.speedLimit) s += ` v${e.speedLimit.toFixed(2)}`;
     if (e.retreatReason) s += ` ret:${e.retreatReason}`;
+    if (e.supplyPriority) s += ` prio:${e.supplyPriority}`; // phase 23
     return s;
   };
   if (combat.length <= 14 || full) lines.push(`MY UNITS(${combat.length}): ` + (combat.map(udesc).join('; ') || '-'));
@@ -339,6 +365,16 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
     }).join('; '));
   }
   lines.push(`trucks ${supply.length}: ${fmtCounts(Object.fromEntries(Object.entries(supply.reduce((o, e) => { inc(o, e.state ?? '?'); return o; }, {} as Record<string, number>))))}`);
+  // phase 23: heavy trucks, attached trucks, supply links
+  const heavy = supply.filter((e) => sim.defs.units.get(e.defId)?.bulkOnly);
+  if (heavy.length) lines.push(`HEAVY: ` + heavy.map((e) => `#${e.id}@${r0(e.x)},${r0(e.y)} ${e.state ?? ''}${e.deliverToId != null ? '→#' + e.deliverToId : ''}`).join('; '));
+  const att = supply.filter((e) => e.attachedTo?.length);
+  if (att.length) lines.push(`ATTACHED: ` + att.map((e) => {
+    let cargo = 0; for (const k in e.ammo) cargo += e.ammo[k];
+    return `${e.defId}#${e.id}@${r0(e.x)},${r0(e.y)} ${e.state ?? ''} cargo${r0(cargo)} → [${e.attachedTo!.join(',')}]`;
+  }).join('; '));
+  const links = myS.filter((e) => e.supplyLink !== undefined);
+  if (links.length) lines.push(`LINKS: ` + links.map((e) => `${e.defId}#${e.id} → ${sim.state.entities[e.supplyLink!]?.defId ?? '?'}#${e.supplyLink}`).join('; '));
 
   // enemy
   const eS = ents.filter((e) => e.side === opp && e.kind !== 'unit' && visible(e));

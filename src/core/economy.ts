@@ -18,7 +18,7 @@ import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
 import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
 import { disembarkCommand, embarkCommand, killPassengers } from './transport';
-import { stockableTypes } from './logistics';
+import { attachTrucksCommand, stockableTypes, supplyLinkCommand, supplyPriorityCommand } from './logistics';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -625,6 +625,9 @@ function check(ctx: SimContext, cmd: Command): string | null {
       return null;
     }
     case 'setFireTarget': return fireTargetCommand(ctx, cmd); // phase 15 (orders.ts)
+    case 'attachTrucks': return attachTrucksCommand(ctx, cmd); // phase 23 (logistics.ts)
+    case 'setSupplyLink': return supplyLinkCommand(ctx, cmd);
+    case 'setSupplyPriority': return supplyPriorityCommand(ctx, cmd);
     case 'setProduction': {
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side) return 'not your entity';

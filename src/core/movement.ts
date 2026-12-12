@@ -68,6 +68,8 @@ export function moveAlongPath(ctx: SimContext, e: Entity, speed: number): boolea
   // 20a: def.roadSpeedMul — on road tiles the time cost is c / roadMul, the fuel cost stays c (fuel per tile unchanged).
   // roadMul 1 runs exactly the old arithmetic (fuelLeft stays Infinity, the budget is capped by fuel as before).
   const roadMul = scaled ? unitRoadMul(ctx, e) : 1;
+  // Phase 23: a roadOnly unit moves in the legacy 'road' mode (every tile a road) — its roadSpeedMul applies everywhere.
+  if (!scaled && mode === 'road' && ctx.defs.units.get(e.defId)?.roadOnly) budget *= unitRoadMul(ctx, e);
   let fuelLeft = Infinity;
   if (burn > 0) {
     if (roadMul === 1) budget = Math.min(budget, e.fuel! / burn);

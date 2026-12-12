@@ -93,6 +93,20 @@ export const RTS_FLAK = { ammoCapacity: 120, reloadTime: 0.6, accuracy: 0.65 };
 /** Phase 20a: the supply truck carries 4 foot units, is faster on roads and more fragile */
 export const RTS_TRUCK = { passengers: 4, roadSpeedMul: 1.5, hp: 90 };
 
+/**
+ * Phase 23: heavy truck of RTS worlds — 2.5x the cargo of a supply truck, slow, roads only (roadOnly), hauls only between storages
+ * (bulkOnly: factory / depot → depot / airfield restock, supply-link shuttles). Bought at any own factory (spawnUnit fromId: the
+ * munitions plant, the refinery, the ammo factory — the existing "truck from a factory" path), which becomes its home.
+ */
+export const HEAVY_TRUCK = {
+  id: 'heavy_truck', name: 'Heavy Truck', cost: 180, hp: 140, armorClass: 'light', turnRate: 90, detectionRange: 3, detectionAccuracy: 0.4,
+  movement: 'road', mobility: 'wheeled', speed: 0.9, roadSpeedMul: 1.2, roadOnly: true, bulkOnly: true, behavior: 'supply', cargo: 250,
+  bounty: 30, radius: 0.5, color: '#8c7a3c', produceTime: 20,
+  description: 'Big slow truck for the rear: carries two and a half supply-truck loads, but only along roads and only between storages (factory to depot, depot to depot or airfield). Never drives up to units or construction sites. Bought at a factory.',
+  loc: { ru: { name: 'Тяжёлый грузовик', description: 'Большой медленный грузовик для тыла: везёт в два с половиной раза больше обычного, но только по дорогам и только между хранилищами (завод → склад, склад → склад или аэродром). К юнитам и стройкам не ездит. Покупается на заводе.' },
+    uk: { name: 'Важка вантажівка', description: 'Велика повільна вантажівка для тилу: везе у два з половиною рази більше за звичайну, але лише дорогами й лише між сховищами (завод → склад, склад → склад або аеродром). До юнітів і будов не їздить. Купується на заводі.' } },
+};
+
 /** Adds the RTS terrain palette changes (camo multipliers, sand) to a terrainTypes list; returns a new list. Idempotent. */
 export function rtsTerrainTypes(types) {
   const out = structuredClone(types);
@@ -105,6 +119,10 @@ export function rtsTerrainTypes(types) {
 export function rtsExtraDefs(defs) {
   for (const w of TERRAIN_WORKS) if (!defs.buildings.some((b) => b.id === w.id)) defs.buildings.push(structuredClone(w));
   if (defs.buildings.some((b) => b.kind === 'barracks') && !defs.units.some((u) => u.id === 'observer')) defs.units.push(structuredClone(OBSERVER_UNIT));
+  // phase 23: the heavy truck, wherever supply trucks and a factory exist
+  if (defs.units.some((u) => u.id === 'supply_truck') && defs.buildings.some((b) => b.kind === 'factory') && !defs.units.some((u) => u.id === HEAVY_TRUCK.id)) {
+    defs.units.push(structuredClone(HEAVY_TRUCK));
+  }
   // phase 20a: mobile AA (barracks + its ammo made by a factory of the world); weapons travel with them
   if (defs.weapons && defs.buildings.some((b) => b.kind === 'barracks')) {
     const made = (a) => defs.ammoTypes.some((t) => t.id === a) && defs.buildings.some((b) => (b.produces ?? []).includes(a));
@@ -178,7 +196,8 @@ export function rtsRules(rules) {
   // phase 16c: terrain camouflage, field construction, trucks for building materials, artillery friendly fire
   rules.construction.camoDenyRadius = 3;
   rules.construction.guardMaxNonCombat = 1;
-  rules.logistics = { ...(rules.logistics ?? {}), constructionTrucks: 1, maxConstructionShare: 0.5 };
+  // phase 23: the player's supply tools are on (sim-probe --rules-off switches them off for A/B runs)
+  rules.logistics = { ...(rules.logistics ?? {}), constructionTrucks: 1, maxConstructionShare: 0.5, attachments: true, supplyLinks: true, priorities: true };
   rules.artillery = { ...(rules.artillery ?? {}), spotterScatterMul: 1.2, friendlyDugInMul: 0.3, autoTargetClearance: 3, clearanceIgnoresDugIn: true };
   if (rules.retreat) rules.retreat.resumeFuelFraction = 0.7;
   rules.production = { enabled: true, maxQueue: 20 };
