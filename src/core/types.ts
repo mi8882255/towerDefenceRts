@@ -53,6 +53,8 @@ export interface Entity {
   upgrading?: { upgradeId: string; remaining: number; materialsNeeded: number };
   /** phase 17: depot stock target as a fraction 0..1 of storage (setStockTarget); trucks fill it only up to this level; missing = default fill level */
   stockTarget?: number;
+  /** phase 22: ammo types (fuel type included) this storage keeps; missing/null = every used type (demand-weighted) */
+  stockTypes?: string[];
   /** phase 17: extra trucks bought for this building (addTruck), on top of def.truckCount */
   extraTrucks?: number;
   /** local upgrades bought for this entity */
@@ -174,6 +176,13 @@ export interface Entity {
   crewHitAt?: number;
   /** 21a: sites — where the crew waits while the site is under fire (set when the pause starts, dropped when it ends) */
   crewFallback?: Vec2;
+
+  // ---- phase 22a
+  /** 22a (RTS, ground): where a retreat with an attack / attack-move order started — after rearming, an attack too far to
+   *  resume (sustain.RESUME_ATTACK_MAX) becomes a move back here (the unit holds at the regroup point) */
+  regroupAt?: Vec2;
+  /** 22a (RTS): structures — state.time of the last `structureAttacked` event (throttled, combat.ATTACKED_EVENT_GAP) */
+  attackedAt?: number;
 }
 
 /** Which enemies spring an ambush: matching visible enemies in weapon range >= minCount. Empty filters = any enemy. */
@@ -292,6 +301,8 @@ export type Command =
   | { type: 'addTruck'; side: Side; entityId: EntityId }
   /** phase 17: set how full an own depot is kept (fraction 0..1 of storage; null = default) */
   | { type: 'setStockTarget'; side: Side; entityId: EntityId; fraction: number | null }
+  /** phase 22: choose which ammo types a depot / airfield keeps (null = automatic) */
+  | { type: 'setStockTypes'; side: Side; entityId: EntityId; types: string[] | null }
   /** phase 20: foot units walk to the transport and board it (up to def.passengers) */
   | { type: 'embark'; side: Side; unitIds: EntityId[]; transportId: EntityId }
   /** phase 20: everyone aboard gets off around the transport (it must be stopped on a passable tile) */
@@ -360,6 +371,8 @@ export type GameEvent =
   /** phase 14: a plan became a real construction site (rules.construction.plans) */
   | { type: 'constructionStarted'; entityId: EntityId }
   | { type: 'retreat'; entityId: EntityId; reason: 'ammo' | 'fuel' | 'hp' }
+  /** 22a (RTS): an own structure took enemy damage — at most once per structure per combat.ATTACKED_EVENT_GAP s (UI: "HQ under attack") */
+  | { type: 'structureAttacked'; entityId: EntityId; defId: string; side: Side; x: number; y: number }
   | { type: 'rearmed'; entityId: EntityId }
   | { type: 'departed'; entityId: EntityId; defId: string; side: Side }
   | { type: 'outOfFuel'; entityId: EntityId }

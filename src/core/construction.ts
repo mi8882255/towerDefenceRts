@@ -600,6 +600,13 @@ function recruitCrews(ctx: SimContext): void {
     return !routeDangerous(v, e.layer, e, [{ x: site.x, y: site.y }]);
   };
   let free: Entity[] | null = null;
+  // 22a (RTS; playtest I: uneven crews): sites short of builders now; a free builder goes to the nearest of them — another site
+  // skips it when one of these is CREW_SWAP_MARGIN tiles closer to it (and within recruitRadius)
+  const rts = rtsRules(ctx.world.rules);
+  const needy = rts ? sites.filter((x) => !underFire(ctx, x) && Math.max(1, structureDef(ctx, x)?.crew ?? 1) > (crewOf.get(x.id)?.length ?? 0)) : [];
+  const closerNeed = (b: Entity, site: Entity, d: number): boolean =>
+    needy.some((x) => x !== site && x.side === b.side && crewOf.get(x.id)?.length !== Math.max(1, structureDef(ctx, x)?.crew ?? 1) &&
+      Math.hypot(b.x - x.x, b.y - x.y) + CREW_SWAP_MARGIN <= Math.min(d, radius) + EPS && safe(b, x));
   for (const site of sites) {
     const crew = crewOf.get(site.id) ?? [];
     if (underFire(ctx, site)) continue; // 21a: no new builders into a site under fire
@@ -613,7 +620,11 @@ function recruitCrews(ctx: SimContext): void {
       .sort((a, b) => a.d - b.d || a.e.id - b.e.id);
     let i = 0;
     const next = (maxD = Infinity): Entity | null => {
-      while (i < cands.length && cands[i].d <= maxD + EPS) { const c = cands[i++].e; if (safe(c, site)) return c; }
+      while (i < cands.length && cands[i].d <= maxD + EPS) {
+        const { e: c, d } = cands[i++];
+        if (rts && closerNeed(c, site, d)) continue; // 22a
+        if (safe(c, site)) return c;
+      }
       return null;
     };
     let got = 0;
@@ -626,7 +637,9 @@ function recruitCrews(ctx: SimContext): void {
     }
     // 19a (playtest C: a first depot far from the base sat at 10 % for ~120 s): an empty crew with no free builder within
     // recruitRadius for CREW_FAR_WAIT s takes the nearest free (safe) builder at any distance.
-    if (radius < Infinity && want > 0 && !crew.length && !got) {
+    // 22a (RTS; playtest I: a 2-builder site worked with 1 for minutes while idle builders stood just beyond the radius): a
+    // short crew (not only an empty one) waits CREW_FAR_WAIT s, then takes the nearest free builder within CREW_FAR_MUL ×.
+    if (radius < Infinity && want > 0 && (!crew.length || rtsRules(ctx.world.rules)) && !got) {
       site.crewWaitSince ??= ctx.state.time;
       if (ctx.state.time - site.crewWaitSince + EPS >= CREW_FAR_WAIT) {
         // 21a (playtest G: builders walked 160 tiles alone through contested ground and died): at most CREW_FAR_MUL ×
@@ -650,6 +663,8 @@ function recruitCrews(ctx: SimContext): void {
       if (!rearming(m)) holdHere(m, true);
       joinCrew(c, site.id);
       c.crewAuto = true;
+      // 22a (RTS; playtest H: bumped builders stood on a system hold mid-route): free for the next sites at once (this pass)
+      if (rtsRules(ctx.world.rules) && !rearming(m)) free.push(m);
     }
   }
 }

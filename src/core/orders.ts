@@ -61,10 +61,10 @@ import type { Side, UnitDef } from './schema';
 import type { AmbushTrigger, Command, Entity, EntityId, GameState, SimContext, UnitOrder, Vec2 } from './types';
 import type { SpatialHash } from './spatial';
 import { camoTerrainMul, entityAbilities, effectiveStealth, entityStat, hasAbility, isTerrainWork, rtsRules, unitCamoCandidate, weaponStat, weaponTargets } from './stats';
-import { bombardReach, canEngage, canShoot, distTo, engageableTarget, entityDist, hasIndirect, pointSight, resetSpotting } from './combat';
+import { bombardReach, canEngage, canShoot, distTo, engageableTarget, entityDist, hasIndirect, pointSight, resetSpotting, weaponHasAmmo } from './combat';
 import { computePath, moveAlongPath, unitPathMode } from './movement';
 import { nearestPassableTile, terrainCost } from './terrain';
-import { airParking, beginResupply, refillParked } from './sustain';
+import { airParking, beginResupply, keepFilling, refillParked } from './sustain';
 import { isBuilder, joinCrew } from './construction';
 import { entityInVision } from './visibility';
 
@@ -129,6 +129,29 @@ function snapTarget(ctx: SimContext, e: Entity, x: number, y: number): Vec2 {
   return nearestPassableTile(ctx.grid, ctx.defs, mode, { x, y }) ?? { x, y };
 }
 
+/**
+ * 22a: where artillery e drives to bombard (x, y) from: on the line from the point towards e, 1 tile inside its longest indirect
+ * reach (not under its minRange), snapped to a passable tile; null if no indirect weapon / the snapped spot is out of reach.
+ */
+function approachPoint(ctx: SimContext, e: Entity, x: number, y: number): Vec2 | null {
+  let best: { range: number; min: number } | null = null;
+  for (const ws of e.weapons) {
+    const w = ctx.defs.weapons.get(ws.weaponId);
+    if (w?.indirect !== true) continue;
+    const range = weaponStat(ctx, e, ws.weaponId, 'range');
+    if (!best || range > best.range) best = { range, min: w.minRange };
+  }
+  if (!best) return null;
+  const d = Math.hypot(e.x - x, e.y - y);
+  if (d <= EPS) return null;
+  const r = Math.max(best.min + 0.5, best.range - 1);
+  const px = Math.min(ctx.grid.width - 0.5, Math.max(0.5, x + ((e.x - x) / d) * r));
+  const py = Math.min(ctx.grid.height - 0.5, Math.max(0.5, y + ((e.y - y) / d) * r));
+  const p = snapTarget(ctx, e, px, py);
+  const pd = Math.hypot(p.x - x, p.y - y);
+  return pd >= best.min && pd <= best.range + EPS ? p : null;
+}
+
 /** 19a: spacing of formation spots of a group order (tiles). */
 export const FORMATION_SPACING = 1;
 
@@ -185,6 +208,7 @@ const NOT_MOVABLE = 'out of fuel';
  */
 export function endRetreat(e: Entity): void {
   delete e.strandedFuel;
+  delete e.regroupAt; // 22a
   if (e.retreatReason === 'order') { endResupply(e); return; }
   if (e.state !== 'retreating' && e.state !== 'rearming') return;
   delete e.rearmAtId;
@@ -227,6 +251,17 @@ function setStandingOrder(e: Entity, order: UnitOrder): void {
   delete e.entrenchIdle;
   e.state = order.type === 'hold' ? 'idle' : 'moving';
   clearNav(e);
+}
+
+/** 22a: an aircraft filling up at an airfield (sustain.keepFilling) takes the order but stays 'rearming' until full. */
+function setOrderWhileFilling(e: Entity, order: UnitOrder): void {
+  e.order = order;
+  delete e.guardOf;
+  delete e.buildingAt;
+  delete e.crewAuto;
+  delete e.boarding;
+  delete e.revealed;
+  delete e.entrenchIdle;
 }
 
 /**
@@ -343,6 +378,7 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
         const q = spot(e);
         const p = snapTarget(ctx, e, q.x, q.y); // 18a: an impassable tile (mountain...) → the nearest passable one
         const crew = poolBuilder(ctx, e); // 19a: before setStandingOrder drops the crew / order
+        if (keepFilling(ctx, e)) { setOrderWhileFilling(e, { type: 'move', x: p.x, y: p.y, attack: !!o.attack, arrived: false }); continue; } // 22a
         setStandingOrder(e, { type: 'move', x: p.x, y: p.y, attack: !!o.attack, arrived: false });
         if (crew && e.order?.type === 'move') e.order.crew = true;
       }
@@ -356,7 +392,10 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       if (!movers.length) return NOT_MOVABLE;
       const able = movers.filter((e) => canHitLayer(ctx, e, t));
       if (!able.length) return 'cannot attack this target';
-      for (const e of able) setStandingOrder(e, { type: 'attack', targetId: t.id });
+      for (const e of able) {
+        if (keepFilling(ctx, e)) setOrderWhileFilling(e, { type: 'attack', targetId: t.id }); // 22a
+        else setStandingOrder(e, { type: 'attack', targetId: t.id });
+      }
       return null;
     }
     case 'hold': {
@@ -391,12 +430,28 @@ export function applyOrderCommand(ctx: SimContext, cmd: OrderCommand): string | 
       const art = units.filter((e) => canShoot(ctx, e) && hasIndirect(ctx, e));
       if (!art.length) return 'no artillery';
       const movers = art; // 19a: bombard / watch don't move — a dry unit may fire from where it waits
-      const reach = movers.filter((e) => bombardReach(ctx, e, o.x, o.y));
+      // 22a (RTS; playtests I / sp-2: a group bombard was refused because its howitzers stood a few tiles out of range): members
+      // out of range that can drive (not retreating / rearming, fuel left) get an approach point within range (order.at) —
+      // they drive there first; the rest of those out of range are dropped; refused only if nobody is left.
+      const approach = new Map<Entity, Vec2>();
+      if (rtsRules(ctx.world.rules)) {
+        for (const e of movers) {
+          if (bombardReach(ctx, e, o.x, o.y) || e.state === 'retreating' || e.state === 'rearming' || !movable(e)) continue;
+          if (e.layer !== 'air' && e.fuel !== undefined && e.fuel <= EPS) continue;
+          const p = approachPoint(ctx, e, o.x, o.y);
+          if (p) approach.set(e, p);
+        }
+      }
+      const reach = movers.filter((e) => bombardReach(ctx, e, o.x, o.y) || approach.has(e));
       if (!reach.length) return 'point is out of range';
       resetSpotting(ctx);
       const able = reach.filter((e) => pointSight(ctx, e, o.x, o.y) !== 'blind' || hasAbility(ctx, e, 'blindFire'));
       if (!able.length) return 'no spotter sees the target';
-      for (const e of able) setStandingOrder(e, { type: 'bombard', x: o.x, y: o.y });
+      for (const e of able) {
+        setStandingOrder(e, { type: 'bombard', x: o.x, y: o.y });
+        const at = approach.get(e);
+        if (at && e.order?.type === 'bombard') { e.order.at = at; e.state = 'moving'; }
+      }
       return null;
     }
     case 'watch': {
@@ -479,12 +534,24 @@ function validWatchRadius(ctx: SimContext, r: unknown): r is number {
 export function updateOrderedUnit(ctx: SimContext, e: Entity, spatial?: SpatialHash): void {
   const o = e.order!;
   if (o.type === 'move') { updateMove(ctx, e, o, spatial); return; }
-  if (o.type === 'hold') { updateHold(ctx, e, o); return; }
+  if (o.type === 'hold') {
+    if (spatial && assistStep(ctx, spatial, e, o, o.system === true)) return; // 22a
+    updateHold(ctx, e, o);
+    return;
+  }
   if (o.type === 'attack') { updateAttack(ctx, e, o); return; }
   // Phase 15: bombard / watch — stand where it is (air circles), combat fires the indirect weapons at the point / zone.
   if (o.type === 'bombard' || o.type === 'watch') {
     // 19a: back from a retreat — drive to where it stood first (unreachable / road end: stays where the path ends).
     if (o.at) {
+      // 22a (RTS): back in reach of the bombard point on the way (from a retreat / to an approach point) — stop and fire
+      if (o.type === 'bombard' && rtsRules(ctx.world.rules) && bombardReach(ctx, e, o.x, o.y) &&
+          Math.hypot(o.at.x - e.x, o.at.y - e.y) > EPS && e.layer !== 'air') {
+        delete o.at;
+        clearNav(e);
+        updateHold(ctx, e, { type: 'hold', x: e.x, y: e.y });
+        return;
+      }
       const r = travel(ctx, e, o.at);
       if (r === 'moving') { e.state = 'moving'; return; }
       delete o.at;
@@ -621,6 +688,8 @@ function updateMove(ctx: SimContext, e: Entity, o: MoveOrder, spatial: SpatialHa
   const air = e.layer === 'air';
   if (o.arrived) {
     if (air) { const ab = parkAirfield(ctx, e, o); if (ab) parkAt(ctx, e, ab); else circle(ctx, e, o); }
+    else if (spatial && assistStep(ctx, spatial, e, o, false)) { /* 22a: helping nearby allies */ }
+    else if (e.goalId === ASSIST_DONE) { e.goalId = null; o.arrived = false; } // 22a: back to its spot (attack-move)
     else e.state = 'idle';
     return;
   }
@@ -664,6 +733,83 @@ function updateHold(ctx: SimContext, e: Entity, o: HoldOrder): void {
     return;
   }
   e.state = 'idle';
+}
+
+// ---------------------------------------------------------------- 22a: idle units assist nearby allies
+
+/** 22a: a holding / arrived unit helps against enemies within this distance (tiles) of it that attack own units / structures... */
+export const ASSIST_RADIUS = 8;
+/** ...and not farther than ASSIST_RADIUS + this from its spot (it doesn't wander off). */
+export const ASSIST_LEASH = 2;
+/** 22a: holding units look for allies to help every this many ticks (staggered by id). */
+const ASSIST_SCAN_TICKS = 10;
+/** 22a: goalId marker — an assist just ended; an arrived move drives back to its spot. */
+const ASSIST_DONE = -1;
+
+/**
+ * 22a (RTS; sp-1: 25 units idled at an attack-move destination while allies fought 6 tiles away; playtest H: two tanks 0.6
+ * tiles out of range watched the HQ die): a ground combat unit holding (hold order, or a move that arrived) with ammo and fuel
+ * — not on a give-up / stranded system hold (`blocked`: system hold with a retreat reason), not a guard — that has nothing in
+ * range drives toward the nearest visible enemy within ASSIST_RADIUS (and ASSIST_RADIUS + ASSIST_LEASH of its spot) that is
+ * shooting at an own unit / structure, until it can engage; afterwards it goes back (hold: path back; move: re-travels).
+ * goalId = the enemy it helps against. True = this tick handled here.
+ */
+function assistStep(ctx: SimContext, spatial: SpatialHash, e: Entity, anchor: Vec2, system: boolean): boolean {
+  if (!rtsRules(ctx.world.rules) || e.layer === 'air' || e.guardOf !== undefined || !canShoot(ctx, e)) return false;
+  if (system && e.retreatReason !== undefined) return false;
+  if (e.fuel !== undefined && e.fuel <= EPS) return false;
+  if (!e.weapons.some((ws) => ctx.defs.weapons.get(ws.weaponId)?.indirect !== true && weaponHasAmmo(ctx, e, ws.weaponId))) return false;
+  const helping = e.goalId != null && e.goalId > 0 ? ctx.state.entities[e.goalId] : undefined;
+  if (engageableTarget(ctx, spatial, e)) {
+    if (helping) { clearNav(e); e.goalId = ASSIST_DONE; }
+    if (e.goalId === ASSIST_DONE) { e.state = 'engaging'; return true; }
+    return false; // standing fire as usual
+  }
+  let t = helping && assistable(ctx, e, helping, anchor) ? helping : undefined;
+  if (!t && (ctx.state.tick + e.id) % ASSIST_SCAN_TICKS === 0) t = findAssist(ctx, spatial, e, anchor);
+  if (!t) {
+    if (helping || e.goalId === ASSIST_DONE) {
+      // done: a hold paths back to its spot (updateHold re-paths when pathVersion is unset); a move re-travels (updateMove)
+      clearNav(e);
+      e.goalId = ASSIST_DONE;
+      if (e.order?.type === 'hold') { e.goalId = null; return false; }
+      return false;
+    }
+    return false;
+  }
+  if (!e.path || e.goalId !== t.id || ctx.state.time >= (e.repathAt ?? 0) - EPS) {
+    e.path = computePath(ctx, e, { x: t.x, y: t.y }) ?? undefined;
+    e.pathIndex = 0;
+    e.pathVersion = ctx.grid.version;
+    e.repathAt = ctx.state.time + REPATH_RETRY;
+  }
+  e.goalId = t.id;
+  if (!e.path) { e.state = 'idle'; return true; }
+  e.state = 'moving';
+  moveAlongPath(ctx, e, entityStat(ctx, e, 'speed'));
+  return true;
+}
+
+/** 22a: enemy t is worth helping against: alive, visible, hittable, shooting at an own entity, within the assist leash. */
+function assistable(ctx: SimContext, e: Entity, t: Entity, anchor: Vec2): boolean {
+  if (t.side === e.side || t.hp <= 0 || ctx.state.entities[t.id] !== t || t.planned) return false;
+  if (Math.hypot(t.x - e.x, t.y - e.y) > ASSIST_RADIUS + EPS || Math.hypot(t.x - anchor.x, t.y - anchor.y) > ASSIST_RADIUS + ASSIST_LEASH + EPS) return false;
+  if (!canHitLayer(ctx, e, t) || !attackVisible(ctx, e.side, t)) return false;
+  return t.weapons.some((ws) => {
+    if (ws.targetId == null || !weaponHasAmmo(ctx, t, ws.weaponId)) return false;
+    const v = ctx.state.entities[ws.targetId];
+    return !!v && v.side === e.side;
+  });
+}
+
+function findAssist(ctx: SimContext, spatial: SpatialHash, e: Entity, anchor: Vec2): Entity | undefined {
+  let best: Entity | undefined, bd = Infinity;
+  for (const t of spatial.queryRadius(e.x, e.y, ASSIST_RADIUS)) {
+    if (!assistable(ctx, e, t, anchor)) continue;
+    const d = Math.hypot(t.x - e.x, t.y - e.y);
+    if (d < bd - EPS || (Math.abs(d - bd) <= EPS && best && t.id < best.id)) { best = t; bd = d; }
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------- attack a target (13d)

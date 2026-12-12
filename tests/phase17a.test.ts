@@ -459,7 +459,8 @@ describe('17a.7 playtest #5 fixes', () => {
     expect(u.retreatReason).toBe('fuel');
   });
 
-  it('c: an item at an unfinished site moves to a completed one of that def; alone it waits and starts when finished', () => {
+  // 22a.10: an explicit fromId at an own unfinished site keeps the item there (was: moved to a completed one of that def)
+  it('c: an item at an unfinished site waits for it (22a: not moved to a completed one); alone it starts when finished', () => {
     const sim = new Simulation(world17((w) => { w.rules!.production = { enabled: true }; }));
     const ctx = ctxOf(sim);
     const site = placeStructure(ctx, 'player', 'barracks', 10, 6, false);
@@ -467,12 +468,11 @@ describe('17a.7 playtest #5 fixes', () => {
     sim.run(3);
     expect(sim.state.sides.player.production).toHaveLength(1); // waits: no other barracks
     expect(byDef(sim, 'trooper')).toHaveLength(0);
-    const done = placeStructure(ctxOf(sim), 'player', 'barracks', 4, 6, true);
+    placeStructure(ctxOf(sim), 'player', 'barracks', 4, 6, true);
     sim.step();
-    expect(sim.state.sides.player.production![0]).toMatchObject({ fromId: done.id, site: String(done.id) });
+    expect(sim.state.sides.player.production![0]).toMatchObject({ fromId: site.id, site: String(site.id) });
     sim.run(2.1);
-    expect(byDef(sim, 'trooper')).toHaveLength(1);
-    expect(byDef(sim, 'trooper')[0].x).toBe(done.x);
+    expect(byDef(sim, 'trooper')).toHaveLength(0);
 
     // alone: waits, then starts once its site completes (construction without crews: 4 s)
     const s2 = new Simulation(world17((w) => { w.rules!.production = { enabled: true }; }));

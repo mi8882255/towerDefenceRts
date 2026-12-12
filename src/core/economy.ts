@@ -18,6 +18,7 @@ import { startingHp } from './construction';
 import { nearestRoadTile } from './pathfinding';
 import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
 import { disembarkCommand, embarkCommand, killPassengers } from './transport';
+import { stockableTypes } from './logistics';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -480,6 +481,24 @@ function check(ctx: SimContext, cmd: Command): string | null {
       e.stockTarget = Math.min(1, Math.max(0, cmd.fraction));
       return null;
     }
+    case 'setStockTypes': {
+      // 22a: which ammo types (fuel included) an own depot / airfield keeps — the same storages as setStockTarget (plans /
+      // sites too); null (or an empty list) = automatic. Stock requests / shares / deliveries then cover only those types.
+      const e = st.entities[cmd.entityId];
+      if (!e || e.side !== cmd.side || (e.hp <= 0 && !e.planned)) return 'not your entity';
+      const sk = e.kind === 'building' ? ctx.defs.buildings.get(e.defId)?.kind : undefined;
+      if (!(sk === 'depot' || (sk === 'airfield' && rtsRules(ctx.world.rules))) || entityStat(ctx, e, 'storage') <= 0) return 'not a depot';
+      if (cmd.types === null || (Array.isArray(cmd.types) && cmd.types.length === 0)) { delete e.stockTypes; return null; }
+      if (!Array.isArray(cmd.types)) return 'unknown ammo type';
+      const ok = stockableTypes(ctx, e);
+      const types: string[] = [];
+      for (const t of cmd.types) {
+        if (typeof t !== 'string' || !ctx.defs.ammoTypes.has(t) || !ok.has(t)) return 'unknown ammo type';
+        if (!types.includes(t)) types.push(t);
+      }
+      e.stockTypes = types;
+      return null;
+    }
     case 'research': {
       const up = ctx.defs.upgrades.get(cmd.upgradeId);
       if (!up) return 'unknown upgrade';
@@ -695,7 +714,10 @@ export function updateProduction(ctx: SimContext, s: Side): void {
     let b = it.fromId !== undefined ? itemBuilding(ctx, s, it) : null;
     // Phase 17 (playtest #5): the launch building is gone, or still unfinished / a plan while a completed one of the same
     // def exists — the item moves there (keeps its time left); gone with no other → refund; unfinished with no other → waits.
-    if (def && it.fromId !== undefined && (!b || b.buildRemaining > 0 || b.planned)) {
+    // 22a (RTS; playtest H / sp-1: an item ordered from an own barracks under construction was moved to another one): an
+    // unfinished launch site is only ever an explicit fromId (an implicit choice is a completed building) — the item waits
+    // for it; it moves only when its building is gone.
+    if (def && it.fromId !== undefined && (!b || ((b.buildRemaining > 0 || b.planned) && !rtsRules(ctx.world.rules)))) {
       const alt = altLauncher(ctx, s, it, b);
       if (alt) { b = alt; it.fromId = alt.id; it.site = String(alt.id); }
     }
@@ -743,6 +765,7 @@ export function updateQueue(ctx: SimContext, s: Side): void {
     if (reason === 'requires a lab' && labSite(ctx, s)) break;
     // 14a: a build waits while the side is at its plan limit (plans start, the slot frees up).
     if (reason?.startsWith('too many plans')) break;
+    if (waitsForResearch(ctx, s, c, reason)) break; // 22a
     q.shift();
     if (!reason) break;
     ctx.events.push({ type: 'commandRejected', command: c, reason });
@@ -763,12 +786,40 @@ function runAffordable(ctx: SimContext, s: Side, q: Command[]): void {
     const cost = queuedCost(ctx, c);
     if (cost === null || cost > side.money + EPS) continue;
     const reason = role && !roleAllows(c, role) ? 'role' : check(ctx, c);
-    if (reason === 'not enough money' || reason?.startsWith('too many plans') || (reason === 'requires a lab' && labSite(ctx, s))) continue;
+    if (reason === 'not enough money' || reason?.startsWith('too many plans') || (reason === 'requires a lab' && labSite(ctx, s)) ||
+        waitsForResearch(ctx, s, c, reason)) continue;
     q.splice(i, 1);
     if (!reason) return;
     ctx.events.push({ type: 'commandRejected', command: c, reason });
     i--;
   }
+}
+
+/**
+ * 22a (RTS; sp-1: `queue build airfield` was dropped 'locked' and `queue research aviation` 'requirements not met' while the
+ * research they needed was running): a queued item rejected only because of research the side is doing right now waits —
+ * a locked build / unit that a running research unlocks, a research / local upgrade whose missing requirements are all
+ * being researched.
+ */
+function waitsForResearch(ctx: SimContext, s: Side, c: Command, reason: string | null): boolean {
+  if (!rtsRules(ctx.world.rules) || (reason !== 'locked' && reason !== 'requirements not met')) return false;
+  const side = ctx.state.sides[s];
+  const running = new Set(side.researching.map((r) => r.upgradeId));
+  if (!running.size) return false;
+  if (reason === 'locked') {
+    const defId = c.type === 'build' ? c.defId : c.type === 'spawnUnit' ? c.unitId : null;
+    if (!defId) return false;
+    for (const id of running) {
+      if (ctx.defs.upgrades.get(id)?.effects.some((fx) => fx.type === 'unlock' && fx.defId === defId)) return true;
+    }
+    return false;
+  }
+  if (c.type !== 'research' && c.type !== 'upgradeEntity') return false;
+  const up = ctx.defs.upgrades.get(c.upgradeId);
+  if (!up) return false;
+  const e = c.type === 'upgradeEntity' ? ctx.state.entities[c.entityId] : undefined;
+  const have = (r: string) => side.researched.includes(r) || running.has(r) || !!e?.upgrades.includes(r);
+  return up.requires.every(have) && up.requires.some((r) => running.has(r));
 }
 
 /** 21a: list price of a queueable command (build / research / spawnUnit / upgradeEntity), null = unknown. */

@@ -21,6 +21,8 @@ const HIT_MIN = 0.05;
 const HIT_MAX = 0.98;
 /** Phase 15: an indirect shell whose ammo has no splash hits the nearest entity within this distance of where it lands. */
 const SHELL_DIRECT = 0.5;
+/** 22a: a structure reports 'structureAttacked' at most once per this many seconds. */
+export const ATTACKED_EVENT_GAP = 15;
 
 /** Pure cache derived from defs (never affects outcomes, so it may live outside GameState). */
 const halfDiagCache = new WeakMap<DefIndex, number>();
@@ -404,6 +406,7 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
       const t = point ? null : acquireTarget(ctx, spatial, e, ws);
       ws.targetId = t ? t.id : null;
       if (point && !canBombard(ctx, e, ws.weaponId, point)) continue;
+      if (point && wdef.friendlyFire && rtsRules(ctx.world.rules) && ownAtImpact(ctx, spatial, e, ws.weaponId, point)) continue; // 22a
       const at = t ?? point;
       if (!at) continue;
       const diff = angleDiff(ws.angle, bearing(e, at));
@@ -491,6 +494,24 @@ function fire(ctx: SimContext, e: Entity, ws: WeaponState, t: Entity, ammoId: st
   };
   if (proj.speed <= 0) later.hits.push(proj); // hitscan: lands at the end of the pass (simultaneous fire)
   else ctx.state.projectiles.push(proj);
+}
+
+/**
+ * 22a (RTS; playtests I / sp-2: a standing bombard shelled the player's own tanks advancing through the point, killed a truck):
+ * an own living ground unit that is not dug in (not e itself) is within the shells' reach of point p — scatter × the current
+ * sight multiplier + the splash radius + 1 tile — so a friendlyFire weapon holds its bombard fire. Dug-in own units don't stop it
+ * (they still take friendly fire × friendlyDugInMul: artillery can't freely cover its own trenches).
+ */
+function ownAtImpact(ctx: SimContext, spatial: SpatialHash, e: Entity, weaponId: string, p: Vec2): boolean {
+  const art = ctx.world.rules.artillery;
+  const s = pointSight(ctx, e, p.x, p.y);
+  const mul = s === 'own' ? art.ownSightScatterMul : s === 'spotter' ? art.spotterScatterMul : art.blindScatterMul;
+  const r = weaponStat(ctx, e, weaponId, 'scatter') * mul + weaponSplash(ctx, e, weaponId) + 1;
+  for (const v of spatial.queryRadius(p.x, p.y, r)) {
+    if (v === e || v.side !== e.side || v.kind !== 'unit' || v.layer !== 'ground' || !isAlive(ctx, v) || dugIn(v)) continue;
+    if (Math.hypot(v.x - p.x, v.y - p.y) <= r + 1e-9) return true;
+  }
+  return false;
 }
 
 /**
@@ -643,6 +664,13 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   if (sourceSide !== target.side && ctx.world.rules.construction.crews.enabled && rtsRules(ctx.world.rules) &&
       (target.kind === 'unit' ? target.buildingAt !== undefined : target.buildRemaining > 0)) target.crewHitAt = ctx.state.time;
   ctx.events.push({ type: 'damage', entityId: target.id, amount });
+  // 22a (RTS; playtest H: the HQ fell in ~15 s with no warning): an own structure under enemy fire — 'structureAttacked',
+  // at most once per structure per ATTACKED_EVENT_GAP s (Entity.attackedAt)
+  if (sourceSide !== target.side && target.kind !== 'unit' && !target.planned && rtsRules(ctx.world.rules) && !isTerrainWork(ctx, target) &&
+      (target.attackedAt === undefined || ctx.state.time - target.attackedAt + 1e-9 >= ATTACKED_EVENT_GAP)) {
+    target.attackedAt = ctx.state.time;
+    ctx.events.push({ type: 'structureAttacked', entityId: target.id, defId: target.defId, side: target.side, x: target.x, y: target.y });
+  }
   // A supply unit destroyed or badly hit by a ground / structure shooter: its side remembers the
   // spot (logistics routes around it). Aircraft move on, so the road spot says little about them.
   if (target.kind === 'unit' && sourceSide !== target.side &&

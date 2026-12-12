@@ -244,6 +244,10 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
       c.fraction ??= null;
       break;
+    case 'setStockTypes': // phase 22a: which ammo types a depot / airfield keeps (null = automatic)
+      if (!mineId(c.entityId)) return { err: `entity ${c.entityId} is not mine` };
+      c.types ??= null;
+      break;
     case 'embark': { // phase 20a: foot units board an own transport (costOf 0)
       if (!mineId(c.transportId)) return { err: `transport ${c.transportId} is not mine` };
       if (!Array.isArray(c.unitIds) || !c.unitIds.length) return { err: 'unitIds must be a non-empty array' };

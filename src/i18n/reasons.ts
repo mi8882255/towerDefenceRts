@@ -20,6 +20,7 @@ const STATIC: Record<string, Tr> = {
   'cannot add trucks here': { en: 'this building cannot get extra trucks', ru: 'здесь нельзя купить грузовик', uk: 'тут не можна купити вантажівку' },
   'truck limit reached': { en: 'truck limit reached', ru: 'достигнут лимит грузовиков', uk: 'досягнуто ліміту вантажівок' },
   'not a depot': { en: 'not a depot', ru: 'это не склад', uk: 'це не склад' },
+  'unknown ammo type': { en: 'unknown ammo type', ru: 'неизвестный тип боеприпасов', uk: 'невідомий тип боєприпасів' },
   'invalid stock target': { en: 'invalid stock target', ru: 'неверный уровень запаса', uk: 'неправильний рівень запасу' },
   'terrain not buildable': { en: 'terrain cannot be built on', ru: 'на этой местности строить нельзя', uk: 'на цій місцевості будувати не можна' },
   'occupied': { en: 'the place is occupied', ru: 'место занято', uk: 'місце зайняте' },

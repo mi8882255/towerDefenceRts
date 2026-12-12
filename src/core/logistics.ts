@@ -53,7 +53,7 @@
  * All bookkeeping lives on entities (deliverToId, goalId, repathAt, path, pathVersion): no
  * module-level state, so saves are exact.
  */
-import type { Side } from './schema';
+import type { Side, UnitDef } from './schema';
 import type { Entity, EntityId, SimContext, Vec2 } from './types';
 import { findPath, nearestRoadTile } from './pathfinding';
 import { distTo } from './combat';
@@ -330,9 +330,15 @@ function fuelCapacity(ctx: SimContext, e: Entity): number {
  * 13d (fix 2): ammo types a store takes from surplus pushes. A depot: any (null). An airfield: only
  * what the side's aircraft use — weapon ammo of its living air units and of the air units launched
  * from this airfield's def (requiresBuilding) — plus fuel (rules.fuel).
+ * 22a: a store with stockTypes (setStockTypes) takes only those. RTS airfield: fuel + the preferred (first) type of each
+ * weapon of the side's living aircraft and of aircraft in production (playtest H: airfields filled with HE while planes
+ * waited for missiles — their full HE magazines made them ask for nothing).
  */
 function storeTypes(ctx: SimContext, store: Entity): Set<string> | null {
+  const kept = keptTypes(store);
+  if (kept) return new Set(kept);
   if (buildingKind(ctx, store) !== 'airfield') return null;
+  if (rtsRules(ctx.world.rules)) return airTypes(ctx, store.side);
   const out = new Set<string>();
   const ft = fuelType(ctx);
   if (ft) out.add(ft);
@@ -345,6 +351,59 @@ function storeTypes(ctx: SimContext, store: Entity): Set<string> | null {
     for (const list of needLists(ctx, e)) for (const t of list) out.add(t);
   }
   return out;
+}
+
+/** 22a: the types a store keeps by the player's choice (setStockTypes), sorted; null = automatic. */
+function keptTypes(store: Entity): string[] | null {
+  return store.stockTypes && store.stockTypes.length ? [...store.stockTypes].sort() : null;
+}
+
+/** Pure per-tick memo of airTypes / airDemandExists (side → result). Never affects outcomes. */
+const airMemo = new WeakMap<object, { tick: number; types: Map<Side, Set<string>>; any: Map<Side, boolean> }>();
+
+function airMemoOf(ctx: SimContext) {
+  let m = airMemo.get(ctx.state);
+  if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, types: new Map(), any: new Map() }; airMemo.set(ctx.state, m); }
+  return m;
+}
+
+/** 22a (RTS): air unit defs of the side — its living aircraft and those in production. */
+function sideAircraft(ctx: SimContext, side: Side): { e: Entity | null; def: UnitDef }[] {
+  const out: { e: Entity | null; def: UnitDef }[] = [];
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== side || e.kind !== 'unit' || e.hp <= 0) continue;
+    const def = ctx.defs.units.get(e.defId);
+    if (def?.movement === 'air' && def.behavior !== 'supply') out.push({ e, def });
+  }
+  for (const it of ctx.state.sides[side]?.production ?? []) {
+    const def = ctx.defs.units.get(it.unitId);
+    if (def?.movement === 'air' && def.behavior !== 'supply') out.push({ e: null, def });
+  }
+  return out;
+}
+
+/** 22a (RTS): fuel + the preferred ammo type of every weapon of the side's aircraft (living / in production). */
+function airTypes(ctx: SimContext, side: Side): Set<string> {
+  const m = airMemoOf(ctx);
+  const hit = m.types.get(side);
+  if (hit) return hit;
+  const out = new Set<string>();
+  const ft = fuelType(ctx);
+  if (ft) out.add(ft);
+  for (const { e, def } of sideAircraft(ctx, side)) {
+    if (e) { for (const list of needLists(ctx, e)) out.add(list[0]); continue; }
+    for (const w of def.weapons) { const t = ctx.defs.weapons.get(w)?.ammoTypes?.[0]; if (t) out.add(t); }
+  }
+  m.types.set(side, out);
+  return out;
+}
+
+/** 22a (RTS): the side has aircraft (living or in production). */
+function hasAircraft(ctx: SimContext, side: Side): boolean {
+  const m = airMemoOf(ctx);
+  let v = m.any.get(side);
+  if (v === undefined) { v = sideAircraft(ctx, side).length > 0; m.any.set(side, v); }
+  return v;
 }
 
 /** Tower/unit that holds weapon ammo a truck may top up. */
@@ -452,80 +511,89 @@ export const DEPOT_NEED_RADIUS = 12;
 export const DEPOT_REQUEST_FILL = 0.6;
 
 /** Pure per-tick memo of depotDemand (depot id → type → weight). Never affects outcomes. */
-const depotMemo = new WeakMap<object, { tick: number; demand: Map<EntityId, Map<string, number>> }>();
+const depotMemo = new WeakMap<object, { tick: number; demand: Map<EntityId, Demand> }>();
 
 /** A completed living depot (field depot / cache included; not an airfield, not a plan). */
 function liveDepot(ctx: SimContext, d: Entity): boolean {
   return buildingKind(ctx, d) === 'depot' && d.buildRemaining <= 0 && d.hp > 0 && !d.planned;
 }
 
-/** 21a (RTS): a completed living airfield with storage and a stock target (setStockTarget) asks for stock like a depot. */
+/**
+ * 21a (RTS): a completed living airfield with storage and a stock target (setStockTarget) asks for stock like a depot.
+ * 22a: without a stock target too, once the side has aircraft (living / in production) or the player chose its types.
+ */
 function stockAirfield(ctx: SimContext, d: Entity): boolean {
-  return d.stockTarget !== undefined && buildingKind(ctx, d) === 'airfield' && d.buildRemaining <= 0 && d.hp > 0 && !d.planned &&
-    entityStat(ctx, d, 'storage') > 0 && rtsRules(ctx.world.rules);
+  return buildingKind(ctx, d) === 'airfield' && d.buildRemaining <= 0 && d.hp > 0 && !d.planned &&
+    entityStat(ctx, d, 'storage') > 0 && rtsRules(ctx.world.rules) &&
+    (d.stockTarget !== undefined || keptTypes(d) !== null || hasAircraft(ctx, d.side));
 }
 
 /** 21a (RTS): base weight of a full consumer's capacity in demand shares; the rest of the weight is what it lacks now. */
 const DEMAND_BASE = 0.25;
+/** 22a (RTS): fuel weighs this many times an ammo refill in storage shares (a dry tank strands the unit; no ammo only silences it). */
+export const FUEL_WEIGHT = 2;
+/** 22a (RTS): a type's storage share is at most this many full refills of the consumers counted for it (excess → other types). */
+export const REFILL_CAP = 2;
+
+/** 22a: demand per type — weight (RTS: unit refills; classic: capacity) and the capacity of the consumers counted (REFILL_CAP). */
+interface Demand { w: Map<string, number>; cap: Map<string, number> }
 
 /**
- * 21a: demand weight of entity e per type into w — RTS: what it lacks now + DEMAND_BASE × capacity (ammo split between its
- * weapons' type lists, each list's part to its first type; fuel: tank − fuel + DEMAND_BASE × tank); classic: capacity / tank.
+ * 21a: demand weight of entity e per type into dem — classic: capacity / tank (ammo split between its weapons' type lists,
+ * each list's part to its first type). 22a (RTS; playtests H/I: rifle rounds — 200 a buggy — crowded fuel out of field
+ * depots): in unit refills — (what it lacks / capacity + DEMAND_BASE), each list's part to its first type, fuel × FUEL_WEIGHT.
  */
-function addDemand(ctx: SimContext, e: Entity, w: Map<string, number>, types: Set<string> | null): void {
+function addDemand(ctx: SimContext, e: Entity, dem: Demand, types: Set<string> | null): void {
   const rts = rtsRules(ctx.world.rules);
-  const put = (t: string, v: number) => { if (v > EPS && (!types || types.has(t))) w.set(t, (w.get(t) ?? 0) + v); };
+  const put = (t: string, v: number, cap: number) => {
+    if (v <= EPS || (types && !types.has(t))) return;
+    dem.w.set(t, (dem.w.get(t) ?? 0) + v);
+    dem.cap.set(t, (dem.cap.get(t) ?? 0) + cap);
+  };
   if (holdsAmmo(ctx, e)) {
     const lists = needLists(ctx, e);
     const cap = capacityOf(ctx, e);
-    const lack = rts ? Math.max(0, cap - total(e.ammo)) : 0;
-    const v = rts ? DEMAND_BASE * cap + lack : cap;
-    for (const list of lists) put(list[0], v / lists.length);
+    const v = rts ? (cap > 0 ? DEMAND_BASE + Math.max(0, cap - total(e.ammo)) / cap : 0) : cap;
+    for (const list of lists) put(list[0], v / lists.length, cap / lists.length);
   }
   const ft = fuelType(ctx);
   const fc = ft ? fuelCapacity(ctx, e) : 0;
-  if (fc > 0 && !departing(e)) put(ft!, rts ? DEMAND_BASE * fc + Math.max(0, fc - e.fuel!) : fc);
+  if (fc > 0 && !departing(e)) put(ft!, rts ? FUEL_WEIGHT * (DEMAND_BASE + Math.max(0, fc - e.fuel!) / fc) : fc, fc);
 }
 
 /**
- * 18a: demand near depot d (≤ DEPOT_NEED_RADIUS from its edge) per type, sorted by type: each own entity that holds weapon
- * ammo adds its ammo capacity, split evenly between its weapons' type lists (each list's part to its preferred = first
- * type); each own unit with a fuel tank (rules.fuel) adds its tank size to fuel. Construction materials are not stocked
- * (phase 14a counted them while a site was near; a depot's own upgrade / repair materials go to entity.materials, 17a).
+ * 18a: demand near depot d (≤ DEPOT_NEED_RADIUS from its edge) per type, sorted by type (addDemand of each own entity there).
+ * Construction materials are not stocked (phase 14a counted them while a site was near; a depot's own upgrade / repair
+ * materials go to entity.materials, 17a).
  */
-function depotDemand(ctx: SimContext, d: Entity): Map<string, number> {
+function depotDemand(ctx: SimContext, d: Entity): Demand {
   let m = depotMemo.get(ctx.state);
   if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, demand: new Map() }; depotMemo.set(ctx.state, m); }
   const hit = m.demand.get(d.id);
   if (hit) return hit;
-  const w = new Map<string, number>();
+  const dem: Demand = { w: new Map(), cap: new Map() };
   for (const e of Object.values(ctx.state.entities)) {
     if (e === d || e.side !== d.side || e.hp <= 0 || distTo(e.x, e.y, d) > DEPOT_NEED_RADIUS + EPS) continue;
-    addDemand(ctx, e, w, null); // 21a: RTS — weighted by what the units lack (playtest G: 50 fuel for 4 tanks short of 300)
+    addDemand(ctx, e, dem, null); // 21a: RTS — weighted by what the units lack (playtest G: 50 fuel for 4 tanks short of 300)
   }
-  const out = new Map([...w].filter(([, v]) => v > EPS).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const out: Demand = { w: new Map([...dem.w].filter(([, v]) => v > EPS).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))), cap: dem.cap };
   m.demand.set(d.id, out);
   return out;
 }
 
 /** 14a.2: types used near depot d, sorted (18a: the types with demand, depotDemand — no materials). */
 export function depotUsedTypes(ctx: SimContext, d: Entity): string[] {
-  return [...depotDemand(ctx, d).keys()];
+  return [...depotDemand(ctx, d).w.keys()];
 }
 
 /**
  * 18a: per used type, its share of depot d's storage at the normal fill (stockTarget 1): storage × the type's part of the
- * nearby demand (depotDemand). stockTarget scales it (depotNeed). For UI: requesting = stock < DEPOT_REQUEST_FILL ×
- * (stockTarget ?? 1) × share.
+ * nearby demand (depotDemand; 22a RTS: refill-capped, splitShares). stockTarget scales it (depotNeed). For UI: requesting =
+ * stock < DEPOT_REQUEST_FILL × (stockTarget ?? 1) × share.
  */
 export function depotShares(ctx: SimContext, d: Entity): Record<string, number> {
   const dem = depotDemand(ctx, d);
-  let sum = 0;
-  for (const v of dem.values()) sum += v;
-  const cap = capacityOf(ctx, d);
-  const out: Record<string, number> = {};
-  for (const [t, v] of dem) out[t] = sum > 0 ? (cap * v) / sum : 0;
-  return out;
+  return splitShares(ctx, capacityOf(ctx, d), [...dem.w.keys()], dem);
 }
 
 /**
@@ -535,52 +603,89 @@ export function depotShares(ctx: SimContext, d: Entity): Record<string, number> 
 function evenShares(ctx: SimContext, d: Entity): Record<string, number> {
   const mat = materialsType(ctx);
   const types = [...usedTypes(ctx, d.side)].filter((t) => t !== mat).sort();
-  return weightedShares(capacityOf(ctx, d), types, sideWeights(ctx, d.side, new Set(types)));
+  return splitShares(ctx, capacityOf(ctx, d), types, sideWeights(ctx, d.side, new Set(types)));
 }
 
-/** 21a: cap split between types by weights (sum > 0), else evenly. */
-function weightedShares(cap: number, types: string[], w: Map<string, number>): Record<string, number> {
-  let sum = 0;
-  for (const t of types) sum += w.get(t) ?? 0;
+/**
+ * 21a: cap split between types by weights (sum > 0), else evenly. 22a (RTS): a type's share is at most REFILL_CAP × the
+ * capacity of the consumers counted for it (a few SPAA don't get a third of a depot); the excess goes to the other types by
+ * their weights (water-filling), and is left empty when every type is capped.
+ */
+function splitShares(ctx: SimContext, cap: number, types: string[], dem: Demand): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const t of types) out[t] = sum > EPS ? (cap * (w.get(t) ?? 0)) / sum : cap / types.length;
+  let sum = 0;
+  for (const t of types) sum += dem.w.get(t) ?? 0;
+  if (sum <= EPS || !rtsRules(ctx.world.rules)) {
+    for (const t of types) out[t] = sum > EPS ? (cap * (dem.w.get(t) ?? 0)) / sum : cap / types.length;
+    return out;
+  }
+  const limit = (t: string): number => { const c = dem.cap.get(t) ?? 0; return c > EPS ? REFILL_CAP * c : Infinity; };
+  let open = types.filter((t) => (dem.w.get(t) ?? 0) > EPS);
+  for (const t of types) out[t] = 0;
+  let left = cap;
+  for (let guard = 0; guard <= types.length && open.length && left > EPS; guard++) {
+    let ws = 0;
+    for (const t of open) ws += dem.w.get(t)!;
+    const capped = open.filter((t) => out[t] + (left * dem.w.get(t)!) / ws > limit(t) + EPS);
+    if (!capped.length) { for (const t of open) out[t] += (left * dem.w.get(t)!) / ws; left = 0; break; }
+    for (const t of capped) { left -= limit(t) - out[t]; out[t] = limit(t); }
+    open = open.filter((t) => !capped.includes(t));
+  }
   return out;
 }
 
 /** Pure per-tick memo of sideWeights (key side|types). Never affects outcomes. */
-const sideMemo = new WeakMap<object, { tick: number; w: Map<string, Map<string, number>> }>();
+const sideMemo = new WeakMap<object, { tick: number; w: Map<string, Demand> }>();
 
-/** 21a: demand weights (addDemand) of all of the side's units / towers (air: only aircraft when `air`), restricted to types. */
-function sideWeights(ctx: SimContext, side: Side, types: Set<string>, air = false): Map<string, number> {
+/** 21a: demand (addDemand) of all of the side's units / towers (air: only aircraft when `air`), restricted to types. */
+function sideWeights(ctx: SimContext, side: Side, types: Set<string>, air = false): Demand {
   let m = sideMemo.get(ctx.state);
   if (!m || m.tick !== ctx.state.tick) { m = { tick: ctx.state.tick, w: new Map() }; sideMemo.set(ctx.state, m); }
   const key = `${side}|${air ? 1 : 0}|${[...types].sort().join(',')}`;
   const hit = m.w.get(key);
   if (hit) return hit;
-  const w = new Map<string, number>();
+  const dem: Demand = { w: new Map(), cap: new Map() };
   for (const e of Object.values(ctx.state.entities)) {
     if (e.side !== side || e.hp <= 0 || (air && (e.kind !== 'unit' || ctx.defs.units.get(e.defId)?.movement !== 'air'))) continue;
-    addDemand(ctx, e, w, types);
+    addDemand(ctx, e, dem, types);
   }
-  m.w.set(key, w);
-  return w;
+  m.w.set(key, dem);
+  return dem;
 }
 
-/** 21a: stock shares of an airfield with a stock target: its store types (fuel + aircraft ammo) by the side's aircraft demand. */
+/**
+ * 21a: stock shares of a stock airfield: its store types (fuel + aircraft ammo; 22a: or its stockTypes) by the side's
+ * aircraft demand (22a: none → by the whole side's demand for those types).
+ */
 function airfieldShares(ctx: SimContext, d: Entity): Record<string, number> {
   const st = storeTypes(ctx, d);
   const types = [...(st ?? [])].sort();
   if (!types.length) return {};
-  return weightedShares(capacityOf(ctx, d), types, sideWeights(ctx, d.side, new Set(types), true));
+  const set = new Set(types);
+  let dem = sideWeights(ctx, d.side, set, true);
+  if (keptTypes(d) && ![...dem.w.values()].some((v) => v > EPS)) dem = sideWeights(ctx, d.side, set);
+  return splitShares(ctx, capacityOf(ctx, d), types, dem);
+}
+
+/**
+ * 22a: shares of a store with stockTypes (setStockTypes): its whole storage split between those types by the nearby demand
+ * for them, or (none near) by the whole side's demand, evenly if none at all.
+ */
+function keptShares(ctx: SimContext, d: Entity, kept: string[]): Record<string, number> {
+  const near = depotDemand(ctx, d);
+  const dem = kept.some((t) => (near.w.get(t) ?? 0) > EPS) ? near : sideWeights(ctx, d.side, new Set(kept));
+  return splitShares(ctx, capacityOf(ctx, d), kept, dem);
 }
 
 /**
  * 19a: shares depot d asks / keeps stock for: by nearby demand (depotShares); RTS worlds, no demand near and the player
  * set a stock target (setStockTarget) — evenly between the side's used types, so a depot built ahead of the army is
- * stocked before it arrives.
+ * stocked before it arrives. 22a: stockTypes — only those (keptShares; it asks even with no stock target).
  */
 function requestShares(ctx: SimContext, d: Entity): Record<string, number> {
   if (stockAirfield(ctx, d)) return airfieldShares(ctx, d); // 21a
+  const kept = keptTypes(d);
+  if (kept) return keptShares(ctx, d, kept);
   const sh = depotShares(ctx, d);
   if (d.stockTarget === undefined || Object.keys(sh).length || !rtsRules(ctx.world.rules)) return sh;
   return evenShares(ctx, d);
@@ -589,12 +694,20 @@ function requestShares(ctx: SimContext, d: Entity): Record<string, number> {
 /**
  * 19a: per-type limits of what deliveries / pushes / leftovers may put into depot d (× stockTarget): its demand shares;
  * RTS worlds with no demand near — an even split (playtests D/E: depots filled up with 250 AP shells or 100 materials,
- * no room left for fuel). Empty = no limit (classic).
+ * no room left for fuel). Empty = no limit (classic). 22a: stockTypes — only those; a stock airfield — its shares.
  */
 function limitShares(ctx: SimContext, d: Entity): Record<string, number> {
+  if (stockAirfield(ctx, d)) return airfieldShares(ctx, d);
+  const kept = keptTypes(d);
+  if (kept) return keptShares(ctx, d, kept);
   const sh = depotShares(ctx, d);
   if (Object.keys(sh).length || !rtsRules(ctx.world.rules)) return sh;
   return evenShares(ctx, d);
+}
+
+/** 22a: per-type delivery limits of store e ({} = none): a depot (limitShares), a stock airfield, a store with stockTypes. */
+function storeLimits(ctx: SimContext, e: Entity): Record<string, number> {
+  return liveDepot(ctx, e) || stockAirfield(ctx, e) || (keptTypes(e) && isStore(ctx, e)) ? limitShares(ctx, e) : {};
 }
 
 /**
@@ -675,7 +788,9 @@ function stockNewDepots(ctx: SimContext): void {
     const d = ctx.state.entities[ev.entityId];
     if (!d || !liveDepot(ctx, d)) continue;
     const frac = ctx.world.rules.startAmmo.builtStructures;
-    let parts: [string, number][] = Object.entries(depotShares(ctx, d)).map(([t, sh]) => [t, frac * sh]);
+    // 22a (RTS): its delivery limits (near demand, stockTypes, else the side's demand — not an even split of every type)
+    const shares = rtsRules(ctx.world.rules) ? limitShares(ctx, d) : depotShares(ctx, d);
+    let parts: [string, number][] = Object.entries(shares).map(([t, sh]) => [t, frac * sh]);
     if (!parts.length) {
       const mat = materialsType(ctx);
       const types = [...usedTypes(ctx, d.side)].filter((t) => t !== mat).sort();
@@ -686,6 +801,39 @@ function stockNewDepots(ctx: SimContext): void {
       const k = Math.min(Math.floor(n + EPS), free);
       if (k > 0) { add(d.ammo, t, k); free -= k; }
     }
+  }
+}
+
+/** 22a (RTS): a store short of room for the types it keeps scraps other types at this rate (rounds / s, cost refunded). */
+export const STORE_SCRAP_RATE = 2;
+
+/**
+ * 22a (RTS; playtest I: a field depot sat on 127 rifle rounds next to 6 tanks, no room for fuel; airfields full of HE): a
+ * store (depot, stock airfield, store with stockTypes) whose free space can't take what its kept types still lack (shares ×
+ * stockTarget − stock) scraps the type it holds most of that has no share, STORE_SCRAP_RATE / s, refunding the cost — like a
+ * full factory recycling (19a). Trucks may still take such stock away first (spareFor gives all of it).
+ */
+function scrapJunk(ctx: SimContext): void {
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.kind !== 'building' || !isStore(ctx, e) || e.hp <= 0 || total(e.ammo) <= EPS) continue;
+    const lim = storeLimits(ctx, e);
+    const types = Object.keys(lim);
+    if (!types.length) continue;
+    const tgt = e.stockTarget ?? 1;
+    let lack = 0;
+    for (const t of types) lack += Math.max(0, lim[t] * tgt - (e.ammo[t] ?? 0));
+    const short = lack - (capacityOf(ctx, e) - total(e.ammo));
+    if (short < 1 - EPS) continue;
+    let junk: string | null = null;
+    for (const t of Object.keys(e.ammo).sort()) {
+      if (lim[t] !== undefined || (e.ammo[t] ?? 0) <= EPS) continue;
+      if (!junk || e.ammo[t] > e.ammo[junk] + EPS) junk = t;
+    }
+    if (!junk) continue;
+    const k = Math.min(e.ammo[junk], STORE_SCRAP_RATE * ctx.dt, short);
+    take(e.ammo, junk, k);
+    const side = ctx.state.sides[e.side];
+    if (side) side.money += k * (ctx.defs.ammoTypes.get(junk)?.cost ?? 0);
   }
 }
 
@@ -727,11 +875,38 @@ function materialsInTransit(ctx: SimContext, targetId: EntityId, except: Entity)
 function openNeeds(ctx: SimContext, e: Entity, truck: Entity, claimed: Set<EntityId>): Need[] {
   const out: Need[] = [];
   for (const n of needs(ctx, e, true)) {
+    if (n.into === 'stock' && n.caps && rtsRules(ctx.world.rules)) {
+      // 22a (RTS; playtest H: an airfield claimed by a fuel truck got nothing else for minutes): a stock request takes more
+      // than one truck — reduced by what other trucks already bring there.
+      const r = stockOpen(ctx, e, truck, n);
+      if (r) out.push(r);
+      continue;
+    }
     if (n.into !== 'materials') { if (!claimed.has(e.id)) out.push(n); continue; }
     const room = n.room - materialsInTransit(ctx, e.id, truck);
     if (room > 0) out.push({ ...n, room });
   }
   return out;
+}
+
+/**
+ * 22a: stock request n of store e minus what the side's other trucks bring there: cargo of those driving / unloading there
+ * per type, and the free cargo room of those still loading for it (types unknown yet: taken off the total). Null = covered.
+ */
+function stockOpen(ctx: SimContext, e: Entity, truck: Entity, n: Need): Need | null {
+  const caps = { ...n.caps! };
+  let loadingRoom = 0;
+  for (const t of Object.values(ctx.state.entities)) {
+    if (t === truck || t.deliverToId !== e.id || t.side !== e.side || t.hp <= 0 || !isSupply(ctx, t)) continue;
+    if (t.state === 'loading') { loadingRoom += Math.max(0, Math.floor(entityStat(ctx, t, 'cargo') - total(t.ammo) + EPS)); continue; }
+    for (const k in t.ammo) if (caps[k] !== undefined) caps[k] = Math.max(0, caps[k] - Math.floor(t.ammo[k] + EPS));
+  }
+  const lists: string[][] = [];
+  let room = 0;
+  for (const [t] of n.lists) if (caps[t] > 0) { lists.push([t]); room += caps[t]; }
+  room -= loadingRoom;
+  if (room <= 0 || !lists.length) return null;
+  return { ...n, lists, room, caps };
 }
 
 function isConsumer(ctx: SimContext, e: Entity): boolean {
@@ -794,6 +969,7 @@ export function updateLogistics(ctx: SimContext): void {
     return u;
   };
   stockNewDepots(ctx);
+  if (rtsRules(ctx.world.rules)) scrapJunk(ctx); // 22a
   for (const f of ents) {
     if (f.buildRemaining > 0 || f.kind !== 'building') continue;
     if (buildingKind(ctx, f) === 'factory') {
@@ -895,6 +1071,25 @@ function usedTypes(ctx: SimContext, side: Side): Set<string> {
 }
 
 /**
+ * 22a (setStockTypes): ammo types store e may be told to keep — the side's used types (weapons of its ammo holders + fuel),
+ * the preferred types of its aircraft (also in production), and for an airfield the weapon types of the aircraft it
+ * launches; never construction materials.
+ */
+export function stockableTypes(ctx: SimContext, e: Entity): Set<string> {
+  const out = new Set(usedTypes(ctx, e.side));
+  for (const t of airTypes(ctx, e.side)) out.add(t);
+  if (buildingKind(ctx, e) === 'airfield') {
+    for (const u of ctx.defs.units.values()) {
+      if (u.movement !== 'air' || u.requiresBuilding !== e.defId) continue;
+      for (const w of u.weapons) for (const t of ctx.defs.weapons.get(w)?.ammoTypes ?? []) out.add(t);
+    }
+  }
+  const mat = materialsType(ctx);
+  if (mat) out.delete(mat);
+  return out;
+}
+
+/**
  * Auto production targets for factory f (phase 9a), per type of `produces`: the side's open requests
  * this factory can serve plus a base share storage / number of used types (phase 12: only types the
  * side uses, see usedTypes, get a base share). A need's room is split evenly between its type lists;
@@ -941,7 +1136,10 @@ function autoTargets19(ctx: SimContext, f: Entity, types: string[], demand: Need
   let sum = 0;
   for (const r of req) sum += r;
   const basePart = sum > EPS ? AUTO_BASE_PART : 1;
-  const target = types.map((t, i) => (used.has(t) && n ? (basePart * cap) / n : 0) + (sum > EPS ? ((1 - basePart) * cap * req[i]) / sum : 0));
+  // 22a (playtest I: an ammo factory held 276 aa_flak for 2–3 SPAA): the base part follows the side's consumers' capacity
+  // per type (AUTO_FLOOR of it still evenly), not an even split per type.
+  const base = baseWeights(ctx, f.side, types, used);
+  const target = types.map((t, i) => (used.has(t) && n ? basePart * cap * base[i] : 0) + (sum > EPS ? ((1 - basePart) * cap * req[i]) / sum : 0));
   const mi = types.indexOf(materialsType(ctx) ?? '');
   const max = AUTO_MATERIALS_MAX * cap;
   if (mi >= 0 && target[mi] > max + EPS && types.length > 1) {
@@ -953,6 +1151,45 @@ function autoTargets19(ctx: SimContext, f: Entity, types: string[], demand: Need
     if (rest > EPS) types.forEach((_, i) => { if (i !== mi) target[i] += (extra * target[i]) / rest; });
   }
   return target;
+}
+
+/** 22a: part of auto production's base share split evenly between the used types (the rest by consumers' capacity). */
+export const AUTO_FLOOR = 0.25;
+
+/**
+ * 22a: fractions (sum 1 over the used types of `types`) of a factory's base share: AUTO_FLOOR evenly, the rest by the side's
+ * capacity for each type — each ammo holder's capacity split between its weapons' lists, a list's part to its first type
+ * this factory makes; fuel: tank sizes; construction materials (no holders) as the mean of the others. No capacity → evenly.
+ */
+function baseWeights(ctx: SimContext, side: Side, types: string[], used: Set<string>): number[] {
+  const idx = types.map((t, i) => (used.has(t) ? i : -1)).filter((i) => i >= 0);
+  const out = types.map(() => 0);
+  if (!idx.length) return out;
+  const w = types.map(() => 0);
+  const ft = fuelType(ctx);
+  const fi = ft ? types.indexOf(ft) : -1;
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.side !== side || e.hp <= 0) continue;
+    if (holdsAmmo(ctx, e)) {
+      const lists = needLists(ctx, e);
+      const cap = capacityOf(ctx, e);
+      for (const list of lists) {
+        const t = list.find((x) => types.includes(x));
+        if (t !== undefined) w[types.indexOf(t)] += cap / lists.length;
+      }
+    }
+    if (fi >= 0) w[fi] += fuelCapacity(ctx, e);
+  }
+  const mi = types.indexOf(materialsType(ctx) ?? '');
+  if (mi >= 0 && used.has(types[mi])) {
+    let s = 0, k = 0;
+    for (const i of idx) if (i !== mi && w[i] > EPS) { s += w[i]; k++; }
+    w[mi] = k ? s / k : 0;
+  }
+  let sum = 0;
+  for (const i of idx) sum += w[i];
+  for (const i of idx) out[i] = AUTO_FLOOR / idx.length + (sum > EPS ? ((1 - AUTO_FLOOR) * w[i]) / sum : (1 - AUTO_FLOOR) / idx.length);
+  return out;
 }
 
 /**
@@ -1218,7 +1455,7 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         const ok = storeTypes(ctx, target);
         // 18a: a depot with demand near it takes only the types it uses, each up to its share (a push loaded before the
         // demand appeared must not fill it with junk); the rest stays on the truck.
-        const shares = liveDepot(ctx, target) ? limitShares(ctx, target) : {}; // 19a: even split with no demand (RTS)
+        const shares = storeLimits(ctx, target); // 19a: even split with no demand (RTS); 22a: airfields, stockTypes
         const used = Object.keys(shares).length > 0;
         const target1 = target.stockTarget ?? 1;
         for (const [t, k] of Object.entries(truck.ammo)) {
@@ -1627,7 +1864,7 @@ function dispatchDepot(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, d
     // 18a: a depot with demand near it only the types it uses, each up to its share (no filling it with junk that
     // leaves no room for fuel — playtest B1: a 2×2 depot full of artillery shells beside dry tanks).
     const ok = storeTypes(ctx, depot);
-    const shares = liveDepot(ctx, depot) ? limitShares(ctx, depot) : {}; // 19a: even split with no demand (RTS)
+    const shares = storeLimits(ctx, depot); // 19a: even split with no demand (RTS); 22a: airfields, stockTypes
     const used = Object.keys(shares).length > 0;
     const target = depot.stockTarget ?? 1;
     const types = Object.keys(home.ammo).filter((t) => (!ok || ok.has(t)) && (!used || shares[t] !== undefined))
