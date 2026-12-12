@@ -265,6 +265,7 @@ export class Renderer {
     for (const e of ents) if (e.kind === 'unit' && e.layer === 'air') this.drawUnit(defs, cam, e, pos(e), false);
     for (const e of ents) if (e.kind === 'unit' && (localSide === null || e.side === localSide)) this.drawOrderMarks(cam, e, pos(e), defs, opt.now, world.rules.orders.digInTime);
 
+    this.drawTransports(src, cam, pos, localSide);
     if (fog) this.drawFog(src, cam, fog);
     // overlays (bars) on top of all bodies
     for (const e of ents) this.drawBars(src, cam, e, pos(e), opt.now, e.id === opt.selectedId || e.id === opt.hoverId, localSide === null || e.side === localSide);
@@ -1007,6 +1008,49 @@ export class Renderer {
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
+  }
+
+  /** 20b: passenger count badge on own loaded transports; dashed line from boarding walkers to their transport. */
+  private drawTransports(src: RenderSource, cam: Camera, pos: (e: Entity) => { x: number; y: number }, side: Side | null): void {
+    if (side === null) return;
+    const ctx = this.ctx;
+    const s = cam.scale;
+    for (const k in src.state.entities) {
+      const e = src.state.entities[k];
+      if (e.kind !== 'unit' || e.side !== side) continue;
+      if (e.boarding !== undefined) {
+        const tr = src.state.entities[e.boarding];
+        if (!tr) continue;
+        const a = cam.worldToScreen(pos(e).x, pos(e).y), b = cam.worldToScreen(pos(tr).x, pos(tr).y);
+        ctx.strokeStyle = 'rgba(120,200,255,0.8)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const n = e.carrying?.length ?? 0;
+      if (n > 0) {
+        const p = cam.worldToScreen(pos(e).x, pos(e).y);
+        const r = Math.max(3, (src.defs.units.get(e.defId)?.radius ?? 0.3) * s);
+        const fs = Math.max(9, Math.min(13, s * 0.4));
+        ctx.font = `700 ${fs}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const bx = p.x + r * 0.9, by = p.y - r * 0.9, br = fs * 0.62;
+        ctx.fillStyle = 'rgba(10,12,16,0.9)';
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#78c8ff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = '#e8f4ff';
+        ctx.fillText(String(n), bx, by + 0.5);
+      }
+    }
   }
 
   /** Small markers of a unit's order: dig-in progress / dug-in sandbags, ambush, guard, speed limit. */

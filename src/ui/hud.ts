@@ -24,6 +24,7 @@ import {
 import { planQuota, productionEntries, truckUnits } from './site';
 import { entityStat } from '../core/stats';
 import type { TruckStats } from './ui18';
+import { isOwnTransport, nearestTransport, boardableIds, passengerCounts, seatInfo } from './ui20';
 import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
 export interface HudCallbacks {
@@ -32,6 +33,8 @@ export interface HudCallbacks {
   setBuild(defId: string | null, queue?: boolean): void;
   getBuildQueue(): boolean;
   select(id: number | null): void;
+  /** 20b: current selection ids */
+  getSelection(): readonly number[];
   getSpeed(): number;
   setSpeed(speed: number): void;
   exit(): void;
@@ -149,6 +152,8 @@ export class Hud {
   private fuelBadge!: HTMLElement;
   private ammoBadge!: HTMLElement;
   private truckEl!: HTMLElement;
+  /** 20b: transport whose disembarked units become the selection */
+  private unloadFor: number | null = null;
   private alerts: { fuel: number; ammo: number; trucks: TruckStats } = { fuel: 0, ammo: 0, trucks: { total: 0, busy: 0, returning: 0, idle: 0, saturated: false } };
   private timeEl: HTMLElement;
   private speedBtns = new Map<number, HTMLButtonElement>();
@@ -388,6 +393,16 @@ export class Hud {
         if (e?.side === me) this.feedback('outOfFuel', t('ev.outOfFuel', { name: this.defName(e) }));
       } else if (ev.type === 'ambushSprung' && ev.side === me) {
         this.feedback('ambush', t('ev.ambushSprung'));
+      } else if (ev.type === 'embarked') {
+        const p = state.embarked?.[ev.entityId] ?? state.entities[ev.entityId], tr = state.entities[ev.transportId];
+        if (p?.side === me && tr) this.feedback('embarked', t('ev.embarked', { name: this.defName(p), transport: this.defName(tr) }), false, 2);
+      } else if (ev.type === 'disembarked') {
+        const tr = state.entities[ev.transportId];
+        if (tr?.side === me) this.feedback('disembarked', t('ev.disembarked', { n: ev.unitIds.length, transport: this.defName(tr) }), true);
+        if (this.unloadFor === ev.transportId) { this.unloadFor = null; this.cb.selectMany([...ev.unitIds]); }
+      } else if (ev.type === 'destroyed' && ev.cause === 'transport') {
+        const d = defs.units.get(ev.defId);
+        if (ev.side === me) this.feedback('paxLost', t('ev.passengersLost', { name: d ? locName(d) : ev.defId }), false, 2);
       } else if (ev.type === 'destroyed' && ev.cause === 'fuel') {
         const d = defs.units.get(ev.defId);
         const name = d ? locName(d) : ev.defId;
@@ -596,6 +611,45 @@ export class Hud {
     this.unitsEl.replaceChildren(...children.filter((c): c is Node => c !== null));
   }
 
+  /** 20b: aboard n/cap, passenger list, disembark button, manual-control note */
+  private transportPanel(e: Entity): Node[] {
+    const { defs, state } = this.sim;
+    const info = seatInfo(defs, state, e);
+    const out: Node[] = [h('h4', { text: t('tr20.title') })];
+    out.push(h('div', { class: 'row wrap' },
+      h('span', { class: 'tag', text: t('tr20.aboard', { n: info.seated, cap: info.cap }) }),
+      info.walking > 0 && h('span', { class: 'muted small-text', text: t('tr20.walking', { n: info.walking }) }) || null,
+      btn(t('tr20.disembark'), () => this.disembark(e.id), { class: 'small', disabled: info.seated === 0, title: t('tr20.disembarkTip') })));
+    const pax = passengerCounts(state, e);
+    out.push(h('div', { class: 'muted small-text', text: pax.length ? pax.map((p) => { const d = defs.units.get(p.defId); return `${d ? locName(d) : p.defId} ×${p.n}`; }).join(', ') : t('tr20.empty') }));
+    if (e.carrying !== undefined) out.push(h('div', { class: 'muted small-text', text: t('tr20.manual') }));
+    return out;
+  }
+
+  /** 20b: disembark a transport; if it is selected, the unloaded units become the selection */
+  disembark(id: number): void {
+    const side = this.side;
+    if (!side) return;
+    const e = this.sim.state.entities[id];
+    this.unloadFor = e && this.cb.getSelection().includes(id) ? id : null;
+    this.cb.issue({ type: 'disembark', side, transportId: id });
+  }
+
+  private boardButton(): Node {
+    return h('div', { class: 'row wrap' }, btn(t('tr20.board'), () => this.boardNearest(), { class: 'small', title: t('tr20.boardTip') }));
+  }
+
+  /** 20b: selected foot units walk to the nearest own transport with a free seat */
+  boardNearest(): void {
+    const side = this.side;
+    if (!side) return;
+    const { defs, state } = this.sim;
+    const ids = boardableIds(defs, state, side, this.cb.getSelection());
+    const tr = nearestTransport(defs, state, side, ids);
+    if (!tr) { this.toast(t('tr20.noTransport'), 'warn'); return; }
+    this.cb.issue({ type: 'embark', side, unitIds: ids, transportId: tr.id });
+  }
+
   // ---------------------------------------------------------------- research
 
   private renderResearch(me: SideState, side: Side): void {
@@ -682,10 +736,11 @@ export class Hud {
         this.keys.sel = infoKey;
         this.selInfo.replaceChildren(...groupInfo(this.ordersUi, live, () => this.cb.select(null)));
       }
-      const ctrlKey = `g|${ordersKey(this.ordersUi, live)}`;
+      const foot = this.role() === 'structures' ? 0 : boardableIds(this.sim.defs, state, this.side, live).length;
+      const ctrlKey = `g|${ordersKey(this.ordersUi, live)}|${foot}`;
       if (ctrlKey !== this.keys.ctrl) {
         this.keys.ctrl = ctrlKey;
-        this.selCtrl.replaceChildren(...(this.role() === 'structures' ? [] : ordersPanel(this.ordersUi, live)));
+        this.selCtrl.replaceChildren(...(this.role() === 'structures' ? [] : ordersPanel(this.ordersUi, live)), ...(foot ? [this.boardButton()] : []));
       }
       return;
     }
@@ -701,7 +756,7 @@ export class Hud {
       e.id, Math.ceil(e.hp), ammoKey, e.buildRemaining > 0 ? Math.ceil(e.buildRemaining * 4) : 0, e.state, e.producing,
       e.upgrades.join('+'),
       e.weapons.map((w) => `${Math.round(w.angle / 5)}:${w.targetId}`).join(','), e.trucks?.length,
-      e.fuel !== undefined ? Math.floor(e.fuel) : '', e.retreatReason, e.rearmAtId,
+      e.fuel !== undefined ? Math.floor(e.fuel) : '', e.retreatReason, e.rearmAtId, e.carrying ? e.carrying.join('+') : '-',
       e.kind === 'unit' ? orderSig(e) : structureInfoKey(this.sim, e),
     ].join('|');
     this.selEl.classList.remove('hidden');
@@ -813,6 +868,7 @@ export class Hud {
     const key = [
       e.upgrading ? `${e.upgrading.upgradeId}:${Math.ceil(e.upgrading.remaining)}:${e.upgrading.materialsNeeded}` : '', e.extraTrucks ?? 0, bDef?.maxExtraTrucks ? trucksOwned(state, e.id) : '',
       e.stockTarget ?? '', bDef?.kind === 'depot' ? Math.floor(Object.values(e.ammo).reduce((a, b) => a + b, 0) / 10) : '',
+      e.carrying ? e.carrying.length : '-', e.kind === 'unit' && own ? seatInfo(defs, state, e).walking : '',
       e.id, own, e.upgrades.join('+'), e.buildRemaining > 0, !!e.planned, costs.filter((c) => me.money >= c).length, me.researched.length, this.holdAtExit,
       e.kind === 'unit' ? ordersKey(this.ordersUi, [e.id]) : structureCtrlKey(this.ordersUi, e),
       e.kind === 'tower' ? artilleryKey(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])) : '',
@@ -823,6 +879,8 @@ export class Hud {
     const children: Node[] = [];
     const sendsUnits = this.role() !== 'structures'; // phase 10b: no orders / launch / guard requests for role structures
     if (own && sendsUnits && e.kind === 'unit') children.push(...ordersPanel(this.ordersUi, [e.id]));
+    if (own && sendsUnits && boardableIds(defs, state, side, [e.id]).length) children.push(this.boardButton());
+    if (own && sendsUnits && isOwnTransport(defs, e, side)) children.push(...this.transportPanel(e));
     if (own && e.kind === 'tower') children.push(...artilleryControl(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])));
     if (own && bDef?.kind === 'factory') children.push(...productionControl(this.ordersUi, e));
     if (own && side && sendsUnits && hasBuildingRally(defs, e, side)) {

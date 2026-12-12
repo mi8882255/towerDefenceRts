@@ -135,6 +135,8 @@ export interface AiUnitInfo {
   pt?: number;
   /** phase 15: indirect-fire (artillery) weapon: [range, minRange, scatter] (fires at spotted targets / orderUnits bombard) */
   ind?: [number, number, number];
+  /** phase 20c (RTS): a foot unit (infantry; rides trucks, digs in) */
+  foot?: true;
 }
 
 /** rules.fuel summary for my side (present only when fuel is on). */
@@ -166,6 +168,9 @@ export interface AiLocalUpgradeInfo {
   for: string[];
 }
 
+/** phase 20c: my supply truck. idle = no delivery and not moving; res = reserved as a transport (carrying set); riders = boarded ids; cargo = rounds in the bed */
+export interface AiTruck { id: number; x: number; y: number; idle: boolean; res: boolean; riders: number[]; cargo: number; seats: number }
+
 export interface AiView {
   side: Side;
   /** game time, s */
@@ -186,6 +191,9 @@ export interface AiView {
     squads: AiSquad[];
     /** every ground combat unit of mine that is not retreating (scripted AI only; left out of LLM prompts), up to 60 */
     army?: AiArmyUnit[];
+    /** phase 20c (transports enabled): my ground supply trucks [up to 24]; aboard = ids of my units riding in a transport */
+    trucks?: AiTruck[];
+    aboard?: number[];
   };
   enemy: {
     /** visible opponent units by def id (supply excluded; undetected stealth units are hidden) */

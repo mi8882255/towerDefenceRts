@@ -5,6 +5,7 @@
 import type { Layer, Side } from '../core/schema';
 import type { Command, Entity, EntityKind, SimContext } from '../core/types';
 import { canPlace } from '../core/grid';
+import { unitMobility } from '../core/terrain';
 import { findPath, nearestRoadTile } from '../core/pathfinding';
 import { computeVisibility } from '../core/visibility';
 import { distTo, entityDist } from '../core/combat';
@@ -15,7 +16,7 @@ import {
 } from '../core/stats';
 import type {
   AiArmyUnit, AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiSquad, AiStructure,
-  AiTowerInfo, AiUnitInfo, AiView, Dps,
+  AiTowerInfo, AiTruck, AiUnitInfo, AiView, Dps,
 } from './types';
 
 /** A tower must be this close (tiles, centre to road tile centre) to a road for trucks to resupply it. */
@@ -417,6 +418,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       if (prodOn && u.produceTime > 0) info.pt = u.produceTime;
       const ind = indirectInfo(ctx, p);
       if (ind) info.ind = ind;
+      if (prodOn && unitMobility(u) === 'foot' && airArmor.some((ac) => (info.dps[ac] ?? 0) > 0)) info.foot = true; // (anti-air kind only: tells the AI which AA rides with infantry)
       return info;
     });
   const launch: Record<string, number[]> = {};
@@ -651,6 +653,23 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       }
     }
   }
+  // ---- phase 20c: my supply trucks (transport reservation, riders) and my units riding in a transport
+  let myTrucks: AiTruck[] | undefined;
+  let aboard: number[] | undefined;
+  if (state.embarked) {
+    const ids = Object.values(state.embarked).filter((e) => e.side === side).map((e) => e.id).sort((a, b) => a - b);
+    if (ids.length) aboard = ids;
+  }
+  const seatsOf = (e: Entity) => defs.units.get(e.defId)?.passengers ?? 0;
+  // (listed only while it matters: an open site / plan to ferry builders to, or a truck already reserved — keeps the view small)
+  const trucksMatter = !!aboard || structures.some((q) => q.plan || q.crew) || mineAll.some((e) => e.carrying !== undefined);
+  if (trucksMatter && mineAll.some((e) => e.kind === 'unit' && seatsOf(e) > 0)) {
+    myTrucks = mineAll.filter((e) => e.kind === 'unit' && e.hp > 0 && e.layer === 'ground' && seatsOf(e) > 0 && defs.units.get(e.defId)?.behavior === 'supply').slice(0, 24).map((e) => {
+      let cargo = 0;
+      for (const k in e.ammo) cargo += e.ammo[k];
+      return { id: e.id, x: r0(e.x), y: r0(e.y), idle: e.state === 'idle' && e.deliverToId == null && !e.order, res: e.carrying !== undefined, riders: [...(e.carrying ?? [])], cargo: r0(cargo), seats: seatsOf(e) };
+    });
+  }
   return {
     side,
     time: r0(state.time),
@@ -659,7 +678,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     hq: hq ? { x: r1(hq.x), y: r1(hq.y) } : null,
     enemyHq: enemyHq ? { x: r1(enemyHq.x), y: r1(enemyHq.y) } : null,
     airArmor,
-    mine: { structures, units: myUnits, squads, army },
+    mine: { structures, units: myUnits, squads, army, ...(myTrucks?.length ? { trucks: myTrucks } : {}), ...(aboard ? { aboard } : {}) },
     enemy: {
       units: eUnits, byArmor, air, groups, towers: eTowers, antiAir, structs: eStructs,
       ...(trucks.length ? { trucks: trucks.slice(0, 6), truckDefs: [...truckDefs] } : {}),

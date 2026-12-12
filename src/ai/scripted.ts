@@ -76,6 +76,16 @@ const DEPOT_FOE_PAD = 12; // phase 19b: a depot keeps this far outside a (rememb
 const DEPOT_FOE_R = 30; // ... and this far from a standing opponent group
 const AA_FWD_R = 14; // phase 19b: a forward site has flak within this many tiles
 const AA_FWD_MAX = 4;
+const AA_PER_AIR = 2; // phase 20c: mobile AA units wanted per enemy aircraft seen
+const AA_UNITS_MAX = 10;
+/** phase 20c: builders ride a supply truck to a far plan (long routes only) */
+const FERRY_ROUTE = 150; // route length from which builders are ferried
+const FERRY_DIST = 60; // the plan is this far from the nearest free builder
+const FERRY_KEEP = 4; // trucks left for logistics (not reserved) after one is taken
+const FERRY_TRUCK_R = 120; // the truck is at most this far from the builders
+const FERRY_BOARD = 40; // s to board (then it goes with whoever sat in)
+const FERRY_DRIVE = 360; // s of driving before the builders are dropped wherever the truck is
+const FERRY_COOL = 90; // s pause after a failed trip
 const FWD_MIN_ROUTE = 200; // phase 18c: forward base only on routes this long (route tiles)
 const FWD_FROM = 0.2; // ... once my last supply point is this share of the way
 const FWD_BAND = 25; // ... within this many route tiles behind it
@@ -209,6 +219,9 @@ export class ScriptedAi implements AiController {
   private launchIdx = 0;
   /** phase 13: builders I bought (kept out of the army plan), purchases waiting to be claimed, ambushers / hunters (kept out of the reserve) */
   private builders = new Set<number>();
+  /** phase 20c: the one builder trip in progress (truck, riders / boarders, the plan, phase) */
+  private ferry: { truck: number; ids: number[]; site: number; phase: 'board' | 'drive' | 'drop'; since: number; phaseAt: number; orderAt: number; dest: [number, number] } | null = null;
+  private ferryNext = 0;
   private pendingB = new Map<string, Claim>();
   private pendingP = new Map<string, Claim>();
   private special = new Set<number>();
@@ -234,7 +247,7 @@ export class ScriptedAi implements AiController {
   private lastFortifyAt = -Infinity;
   private foeNearDepot = new Map<number, number>();
   /** counters (diagnostics / tests) */
-  stats = { lostSites: 0, aaFwd: 0, fwdBases: 0, fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0 };
+  stats = { aaBuilt: 0, aaHave: 0, ferries: 0, ferryFails: 0, ferryTrips: 0, lostSites: 0, aaFwd: 0, fwdBases: 0, fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0 };
   /** phase 14c: route geometry and the arc of my last supply point (finished depot / factory), refreshed every think; plans seen (id -> first seen) */
   private g: Geo | null = null;
   private supply = 0;
@@ -971,12 +984,25 @@ export class ScriptedAi implements AiController {
     // escorts keep up with the strikers (a column moves at its slowest member's speed)
     const escort = [...ground].filter((u) => u !== strike && (!strike || u.speed >= 0.75 * strike.speed))
       .sort((a, b) => (fieldDps(b) * b.hp) / b.cost ** 2 - (fieldDps(a) * a.hp) / a.cost ** 2 || a.cost - b.cost)[0] ?? strike;
-    const aa = this.seenAir > 0.5 ? [...ground].filter((u) => airDps(u) > 0).sort((a, b) => airDps(b) / b.cost - airDps(a) / a.cost)[0] : undefined;
+    // phase 20c: mobile anti-air only once enemy air was seen, sized to the aircraft count (AA_PER_AIR per aircraft, at most AA_UNITS_MAX),
+    // split between a tracked escort for the armour columns (spaa) and a foot one for infantry / depots (manpads): the cheap one no longer floods the army
+    const airOf = (u: AiUnitInfo) => airDps(u) / u.cost;
+    const aaCands = this.seenAir > 0.5 ? [...ground].filter((u) => airDps(u) > 0) : [];
+    const aaTrk = aaCands.filter((u) => !v.rts || !u.foot).sort((a, b) => airOf(b) - airOf(a))[0];
+    const aaFoot = !v.rts ? undefined : aaCands.filter((u) => !!u.foot).sort((a, b) => airOf(b) - airOf(a))[0];
+    const aaWant = !v.rts ? Infinity : this.seenAir > 0.5 ? Math.min(AA_UNITS_MAX, Math.ceil(AA_PER_AIR * this.seenAir)) : 0;
+    const aaIds = new Set([aaTrk?.id, aaFoot?.id].filter((x): x is string => !!x));
+    let aaHave = army.filter((a) => aaIds.has(a.def)).length;
+    for (const [d, c] of pi.byDef) if (aaIds.has(d)) aaHave += Math.round(c / (unitDef.get(d)?.cost ?? 1));
+    this.stats.aaHave = Math.max(this.stats.aaHave ?? 0, aaHave);
     const unitCanDig = (u: AiUnitInfo) => !!u.ab?.includes('entrench');
     let spent = 0;
     let bought = false;
-    const aaShare = this.seenAir > 3 ? 0.25 : 0.15; // phase 19b: more anti-air units while many aircraft are seen
-    const fracs: [AiUnitInfo | undefined, number][] = aa ? [[strike, 0.7 - aaShare], [escort, 0.3], [aa, aaShare]] : [[strike, 0.65], [escort, 0.35]];
+    const aaShare = aaHave < aaWant ? (this.seenAir > 3 ? 0.25 : 0.15) : 0; // phase 19b: more anti-air units while many aircraft are seen
+    const nAA = [aaTrk, aaFoot].filter((u) => !!u).length;
+    const fracs: [AiUnitInfo | undefined, number][] = aaShare > 0 && nAA > 0
+      ? [[strike, 0.7 - aaShare], [escort, 0.3], ...[aaTrk, aaFoot].filter((u) => !!u).map((u): [AiUnitInfo | undefined, number] => [u, aaShare / nAA])]
+      : [[strike, 0.65], [escort, 0.35]];
     const staged = new Map<string, number>();
     for (const a of reserve) staged.set(a.def, (staged.get(a.def) ?? 0) + costOf(a));
     for (const [d, c] of pi.byDef) staged.set(d, (staged.get(d) ?? 0) + c);
@@ -984,7 +1010,7 @@ export class ScriptedAi implements AiController {
     if (v.time < 30 || (this.emergency && v.rts?.prod)) return { spent, bought };
     for (let n = 0; n < 8 && left > 0 && !full(); n++) {
       // the unit type furthest behind its share of the mix goes first
-      const pick = fracs.filter(([u]) => !!u).sort((a, b) => ((staged.get(a[0]!.id) ?? 0) / a[1]) - ((staged.get(b[0]!.id) ?? 0) / b[1]))[0]?.[0];
+      const pick = fracs.filter(([u]) => !!u && !(aaIds.has(u.id) && aaHave >= aaWant)).sort((a, b) => ((staged.get(a[0]!.id) ?? 0) / a[1]) - ((staged.get(b[0]!.id) ?? 0) / b[1]))[0]?.[0];
       if (!pick || budget - spent < pick.cost) break;
       const src = this.source(v, pick, pi.load);
       if (!src) { if (pick.needs && budget - spent >= pick.cost + 150) this.needSite = pick.needs; break; } // every launch site already has its queue: no overqueueing
@@ -992,6 +1018,7 @@ export class ScriptedAi implements AiController {
       pi.load.set(src.site, (pi.load.get(src.site) ?? 0) + 1);
       spent += pick.cost;
       left -= pick.cost;
+      if (aaIds.has(pick.id)) { aaHave++; this.stats.aaBuilt++; }
       staged.set(pick.id, (staged.get(pick.id) ?? 0) + pick.cost);
       if (v.rts?.prod) {
         const c = this.pendingP.get(pick.id);
@@ -1034,6 +1061,7 @@ export class ScriptedAi implements AiController {
   /** Diagnostics (phase 17d): route length, arc of my last supply point, the furthest staging arc of the waves, route index. */
   progress(): { L: number; supply: number; stage: number; waves: number; route: number } {
     if (process.env.AI_DBG) console.log(`    dbg ${this.dbg}`);
+    if (process.env.AI_STATS) console.log(`    aistats aaBuilt=${this.stats.aaBuilt} aaHave=${this.stats.aaHave} ferryTrips=${this.stats.ferryTrips} ferries=${this.stats.ferries} ferryFails=${this.stats.ferryFails}`);
     return { L: this.g?.L ?? 0, supply: this.supply, stage: Math.max(0, ...this.waves.filter((w) => w.sp && w.ids.size).map((w) => w.sp!.arc)), waves: this.waves.filter((w) => w.ids.size).length, route: this.routeIdx };
   }
 
@@ -1262,6 +1290,97 @@ export class ScriptedAi implements AiController {
     this.heat = this.heat.filter((h) => h.n >= 0.3).sort((a, b) => b.n - a.n).slice(0, 8);
   }
 
+  // ------------------------------------------------------------------ phase 20c: builders by truck
+
+  /** A spot to drop the builders: on the route a few tiles home-side of the plan, outside known threats; null = none found. */
+  private dropSpot(v: AiView, site: { x: number; y: number }, safe: (x: number, y: number, pad: number) => boolean): [number, number] | null {
+    if (!this.g) return null;
+    const arc = this.project(site.x + 0.5, site.y + 0.5).arc;
+    for (const k of [3, 8, 14, 22, 32]) {
+      const [x, y] = this.pointAt(arc - k).map(Math.round) as [number, number];
+      if (safe(x, y, 4) && this.depotSafe(x, y, v.time)) return [x, y];
+    }
+    return null;
+  }
+
+  private ferryEnd(fail: boolean, time: number): void {
+    if (fail) { this.stats.ferryFails++; this.ferryNext = time + FERRY_COOL; }
+    this.ferry = null;
+  }
+
+  /** Advances the trip (board -> drive -> drop); returns the builder ids it holds (kept out of the pool meanwhile). */
+  private ferryTick(v: AiView, cmds: Command[], full: () => boolean, safe: (x: number, y: number, pad: number) => boolean): Set<number> {
+    const f = this.ferry;
+    const held = new Set<number>();
+    if (!f) return held;
+    const side = v.side;
+    const t = v.mine.trucks?.find((q) => q.id === f.truck);
+    const aboard = new Set(v.mine.aboard ?? []);
+    const walking = new Map((v.mine.army ?? []).map((a) => [a.id, a]));
+    const alive = f.ids.filter((id) => aboard.has(id) || walking.has(id));
+    const site = v.mine.structures.find((q) => q.id === f.site);
+    for (const id of alive) held.add(id);
+    // release: hold on the spot (also ends the boarding walk); the truck returns to logistics by itself once empty
+    const release = (fail: boolean) => {
+      const foot = alive.filter((id) => walking.has(id));
+      if (foot.length && !full()) cmds.push({ type: 'orderUnits', side, ids: foot, order: { type: 'hold' } });
+      if (t && t.riders.length && !full()) cmds.push({ type: 'disembark', side, transportId: t.id as EntityId });
+      for (const id of foot) held.delete(id);
+      this.ferryEnd(fail, v.time);
+    };
+    if (!t || !alive.length) { release(true); return new Set(); }
+    const riders = alive.filter((id) => t.riders.includes(id));
+    if (f.phase === 'board') {
+      if (!t.res && v.time - f.since > 4) { release(true); return new Set(); } // the embark was refused
+      const foot = alive.filter((id) => walking.has(id));
+      if (riders.length === alive.length || (riders.length > 0 && v.time - f.since > FERRY_BOARD)) {
+        f.phase = 'drive'; f.phaseAt = v.time; f.orderAt = -Infinity;
+        for (const id of foot) held.delete(id);
+        if (foot.length && !full()) cmds.push({ type: 'orderUnits', side, ids: foot, order: { type: 'hold' } });
+      } else if (v.time - f.since > FERRY_BOARD) { release(true); return new Set(); }
+      else if (t.res && v.time - f.orderAt >= 4 && foot.length && !full()) {
+        const cx = Math.round(foot.reduce((a, id) => a + walking.get(id)!.x, 0) / foot.length), cy = Math.round(foot.reduce((a, id) => a + walking.get(id)!.y, 0) / foot.length);
+        if (Math.hypot(t.x - cx, t.y - cy) > 2) cmds.push({ type: 'orderUnits', side, ids: [t.id as EntityId], order: { type: 'move', x: cx, y: cy, attack: false } });
+        f.orderAt = v.time;
+      }
+      return held;
+    }
+    if (f.phase === 'drive') {
+      const here = Math.hypot(t.x - f.dest[0], t.y - f.dest[1]);
+      const drop = here <= 3 || !site || v.time - f.phaseAt > FERRY_DRIVE || !safe(t.x, t.y, 0);
+      if (drop) {
+        if (!full()) cmds.push({ type: 'disembark', side, transportId: t.id as EntityId });
+        f.phase = 'drop'; f.phaseAt = v.time;
+      } else if (v.time - f.orderAt >= 6 && !full()) {
+        cmds.push({ type: 'orderUnits', side, ids: [t.id as EntityId], order: { type: 'move', x: f.dest[0], y: f.dest[1], attack: false } });
+        f.orderAt = v.time;
+      }
+      return held;
+    }
+    // drop: done once nobody rides any more (the builders stand around the truck: the pool takes them from the next think)
+    if (!t.riders.length) { if (riders.length || alive.some((id) => walking.has(id))) this.stats.ferries++; this.ferryEnd(false, v.time); return new Set(); }
+    if (v.time - f.phaseAt >= 8 && !full()) { cmds.push({ type: 'disembark', side, transportId: t.id as EntityId }); f.phaseAt = v.time; }
+    if (v.time - f.since > 900) { this.ferryEnd(true, v.time); return new Set(); }
+    return held;
+  }
+
+  /** Starts a trip for `take` (free builders far from plan `s`): a free, empty truck, enough others left in logistics. */
+  private ferryStart(v: AiView, s: { id: number; x: number; y: number }, take: { id: number; x: number; y: number }[], cmds: Command[], safe: (x: number, y: number, pad: number) => boolean): boolean {
+    const trucks = v.mine.trucks;
+    if (this.ferry || !trucks || !this.g || this.g.L <= FERRY_ROUTE || v.time < this.ferryNext || !take.length) return false;
+    if (trucks.filter((q) => !q.res).length < FERRY_KEEP + 1) return false;
+    const cx = take.reduce((a, b) => a + b.x, 0) / take.length, cy = take.reduce((a, b) => a + b.y, 0) / take.length;
+    const t = trucks.filter((q) => q.idle && !q.res && !q.riders.length && Math.hypot(q.x - cx, q.y - cy) <= FERRY_TRUCK_R)
+      .sort((a, b) => a.cargo - b.cargo || Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy) || a.id - b.id)[0];
+    if (!t) return false;
+    const dest = this.dropSpot(v, s, safe);
+    if (!dest) return false;
+    const ids = take.slice(0, t.seats).map((b) => b.id);
+    cmds.push({ type: 'embark', side: v.side, unitIds: ids as EntityId[], transportId: t.id as EntityId });
+    this.ferry = { truck: t.id, ids, site: s.id, phase: 'board', since: v.time, phaseAt: v.time, orderAt: v.time, dest };
+    return true;
+  }
+
   /** Builder pool, construct orders, a forward field depot behind the advancing army, an ambush nest on the opponent's supply route. */
   private rtsStep(
     v: AiView, cmds: Command[], full: () => boolean, spend: (c: number, keep?: number) => boolean,
@@ -1276,6 +1395,7 @@ export class ScriptedAi implements AiController {
     const alive = new Set(army.map((a) => a.id));
     // a builder that became a guard (guardAfter) is a garrison now, not a pool member
     for (const a of army) if (a.o === 'g') this.builders.delete(a.id);
+    for (const id of v.mine.aboard ?? []) alive.add(id); // phase 20c: riders are not in `army`
     for (const id of this.builders) if (!alive.has(id)) this.builders.delete(id);
     if (!v.rts?.crews) return;
     const hq = v.hq;
@@ -1295,9 +1415,17 @@ export class ScriptedAi implements AiController {
       return { s, need: c - Math.max(n, walking) };
     }).filter((x) => x.need > 0 && this.covered(v, x.s.x, x.s.y)).sort((a, b) => Number(buildingInfo.get(b.s.def)?.kind === 'depot') - Number(buildingInfo.get(a.s.def)?.kind === 'depot') || (hq ? Math.hypot(a.s.x - hq.x, a.s.y - hq.y) - Math.hypot(b.s.x - hq.x, b.s.y - hq.y) : 0) || a.s.id - b.s.id);
     let deficit = 0;
+    // phase 20c: builders on a truck trip are not free (their pool spot stays theirs)
+    const held = this.ferryTick(v, cmds, full, safe);
+    for (let i = free.length - 1; i >= 0; i--) if (held.has(free[i].id)) free.splice(i, 1);
     for (const { s, need } of sites) {
       free.sort((a, b) => Math.hypot(a.x - s.x, a.y - s.y) - Math.hypot(b.x - s.x, b.y - s.y) || a.id - b.id);
       const take = free.splice(0, need);
+      if (take.length && !this.ferry && !full() && Math.hypot(take[0].x - s.x, take[0].y - s.y) > FERRY_DIST && this.ferryStart(v, s, take, cmds, safe)) {
+        this.stats.ferryTrips++;
+        deficit += need - take.length;
+        continue;
+      }
       if (take.length && !full()) {
         cmds.push({ type: 'orderUnits', side, ids: take.map((a) => a.id), order: { type: 'construct', siteId: s.id } });
         this.stats.constructs += take.length;
@@ -1404,7 +1532,7 @@ export class ScriptedAi implements AiController {
     let coming = 0;
     for (const c of this.pendingB.values()) coming += c.n;
     const want = Math.max(2, deficit + crewNew);
-    let buy = Math.min(want - free.length - coming, POOL_MAX - pool.length - coming, 3);
+    let buy = Math.min(want - free.length - coming, POOL_MAX - pool.length - (v.mine.aboard?.length ?? 0) - coming, 3);
     const unitDef = new Map(v.units.map((u) => [u.id, u]));
     const pi = this.prodInfo(v, unitDef);
     while (buy-- > 0 && !full()) {

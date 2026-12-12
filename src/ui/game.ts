@@ -29,6 +29,7 @@ import { Minimap } from './minimap';
 import { centroid, ControlGroups, keyPanSpeed, minZoomFor } from './ui17';
 import { formatCost, MOBILITIES, terrainIndexAt, terrainInfo } from './terrain-info';
 import { makeStatContext } from '../core/stats';
+import { boardHint, boardableIds, isOwnTransport, seatInfo, unloadable } from './ui20';
 import { FUEL_RGB, cycleNext, groupVerdict, placeBlockReason, rallyVerdict, reachRing, spawnVerdict, strandedUnits, truckStats, type FuelVerdict, type Stranded } from './ui18';
 import { localizeReason } from '../i18n/reasons';
 import { FogOfWar, fogControls } from './fog';
@@ -252,6 +253,7 @@ export class Game {
       getBuildQueue: () => this.buildQueue,
       setBuild: (id, queue) => this.setBuild(id, queue),
       select: (id) => { this.selection = id == null ? [] : [id]; this.orderPick = null; },
+      getSelection: () => this.selection,
       selectMany: (ids) => { this.selection = [...ids]; this.orderPick = null; },
       getOrderPick: () => this.orderPick,
       setOrderPick: (p) => {
@@ -862,6 +864,8 @@ export class Game {
           this.issue({ type: 'sell', side: this.localSide, entityId: s.id });
           this.selection = [];
         }
+      } else if (e.code === 'KeyU' && !e.ctrlKey && !e.metaKey && !e.altKey && this.localSide && unloadable(this.sim.defs, this.sim.state, this.localSide, this.selection).length) {
+        for (const id of unloadable(this.sim.defs, this.sim.state, this.localSide, this.selection)) this.hud.disembark(id);
       } else if (e.code === 'KeyF') {
         this.cam.fit(this.sim.grid.width, this.sim.grid.height, HUD_INSET);
       } else if (e.code === 'KeyH') {
@@ -937,6 +941,7 @@ export class Game {
       if (target.side === side && target.kind !== 'unit' && target.buildRemaining > 0) {
         if (this.orderConstruct(target)) return;
       }
+      if (isOwnTransport(this.sim.defs, target, side) && this.orderEmbark(target)) return;
     }
     const m = this.cam.screenToWorld(p.x, p.y);
     const { width, height } = this.sim.grid;
@@ -995,6 +1000,17 @@ export class Game {
     this.pings.push({ x: target.x, y: target.y, at: performance.now() / 1000, attack: true });
   }
 
+  /** 20b: selected own foot units board an own transport; false when none of the selection can (the click falls through to move) */
+  private orderEmbark(tr: Entity): boolean {
+    const side = this.localSide;
+    if (!side) return false;
+    const ids = boardableIds(this.sim.defs, this.sim.state, side, this.orderableSelection(), tr.id);
+    if (!ids.length) return false;
+    this.issue({ type: 'embark', side, unitIds: ids, transportId: tr.id });
+    this.pings.push({ x: tr.x, y: tr.y, at: performance.now() / 1000, attack: false });
+    return true;
+  }
+
   /** 13e: builders among the selection join the crew of an own unfinished site; false when there are none */
   private orderConstruct(site: Entity): boolean {
     const side = this.localSide;
@@ -1040,6 +1056,26 @@ export class Game {
 
   /** Terrain name + move cost per mobility under the cursor (when no entity / mode is in the way). */
   private updateTerrainTip(): void {
+    // 20b: hovering an own transport with foot units selected shows "Board (n/cap)"
+    const hov = this.hoverId != null ? this.sim.state.entities[this.hoverId] : undefined;
+    if (hov && this.mouse.inside && !this.buildDef && isOwnTransport(this.sim.defs, hov, this.localSide)) {
+      const cand = boardableIds(this.sim.defs, this.sim.state, this.localSide, this.orderableSelection(), hov.id).length;
+      if (cand) {
+        const bh = boardHint(seatInfo(this.sim.defs, this.sim.state, hov), cand);
+        const key = `board|${bh.n}|${bh.cap}|${bh.full}`;
+        if (key !== this.tipKey) {
+          this.tipKey = key;
+          const d = document.createElement('div');
+          d.className = 'terrain-name';
+          d.textContent = t(bh.full ? 'tr20.hintFull' : 'tr20.hint', { n: bh.n, cap: bh.cap });
+          this.tip.replaceChildren(d);
+          this.tip.classList.remove('hidden');
+        }
+        const x = Math.min(this.mouse.x + 16, this.cam.viewW - this.tip.offsetWidth - 4), y = Math.min(this.mouse.y + 16, this.cam.viewH - this.tip.offsetHeight - 4);
+        this.tip.style.transform = `translate(${Math.max(0, x)}px, ${Math.max(0, y)}px)`;
+        return;
+      }
+    }
     const show = this.mouse.inside && !this.drag?.moved && !this.box?.moved && this.hoverId == null && !this.buildDef && !this.closeModal;
     const wp = this.cam.screenToWorld(this.mouse.x, this.mouse.y);
     const idx = show ? terrainIndexAt(this.sim.grid, wp.x, wp.y) : null;
