@@ -47,6 +47,10 @@ export interface AiStructure {
   xt?: number;
   upg?: true;
   tgt?: number;
+  /** phase 23c: supply link target id (setSupplyLink), supply priority (h high / l low), distance to the nearest road (storages, heavy trucks in the world) */
+  ln?: number;
+  pr?: 'h' | 'l';
+  rd?: number;
 }
 
 /** A cluster of visible opponent units. */
@@ -175,6 +179,9 @@ export interface AiLocalUpgradeInfo {
 /** phase 20c: my supply truck. idle = no delivery and not moving; res = reserved as a transport (carrying set); riders = boarded ids; cargo = rounds in the bed */
 export interface AiTruck { id: number; x: number; y: number; idle: boolean; res: boolean; riders: number[]; cargo: number; seats: number }
 
+/** phase 23c: my ground supply truck for the supply tools. h = heavy (bulkOnly, roadOnly); a = attached to this many units; res = carries passengers; c = cargo, % of its bed */
+export interface AiLogiTruck { id: number; x: number; y: number; c: number; h?: true; a?: number; res?: true }
+
 export interface AiView {
   side: Side;
   /** game time, s */
@@ -276,6 +283,8 @@ export interface AiView {
   rally?: { max: number; set: boolean };
   /** rules.fuel on: my fuel situation */
   fuel?: AiFuelInfo;
+  /** phase 23c (RTS, scripted AI only): which supply tools the rules allow, the heavy truck def (n = mine alive), my ground trucks */
+  logi?: { att?: true; links?: true; prio?: true; heavy?: { id: string; cost: number; n: number }; trucks: AiLogiTruck[] };
   /** phase 10b rules.roles (absent = full): structures = never spawnUnit / orderUnits; units = never build */
   role?: 'structures' | 'units';
   /** phase 10b rules.infiniteAmmo: ammo and fuel never run out (ammoNeed / fuel / factories don't matter) */

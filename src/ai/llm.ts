@@ -382,7 +382,7 @@ export function buildSystemPrompt(opts: { side: Side; personality: string; langu
 
 /** The view without the parts only the scripted army plan uses (keeps prompts small). */
 function promptView(view: AiView): unknown {
-  const { rally: _r, ...rest } = view;
+  const { rally: _r, logi: _l, ...rest } = view;
   const { army: _a, ...mine } = view.mine;
   return { ...rest, mine };
 }

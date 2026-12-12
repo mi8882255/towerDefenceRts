@@ -16,7 +16,7 @@ import {
 } from '../core/stats';
 import type {
   AiArmyUnit, AiBuildingInfo, AiEnemyGroup, AiFuelInfo, AiLocalUpgradeInfo, AiResearchInfo, AiSimRef, AiSpot, AiSquad, AiStructure,
-  AiTowerInfo, AiTruck, AiUnitInfo, AiView, Dps,
+  AiLogiTruck, AiTowerInfo, AiTruck, AiUnitInfo, AiView, Dps,
 } from './types';
 
 /** A tower must be this close (tiles, centre to road tile centre) to a road for trucks to resupply it. */
@@ -223,6 +223,8 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   const attacked = new Set<number>();
   for (const e of theirsAll) for (const w of e.weapons) if (w.targetId != null) attacked.add(w.targetId);
 
+  // phase 23c: the heavy (bulkOnly, roadOnly) truck of the world, if any
+  const heavyDef = world.units.find((u) => u.behavior === 'supply' && u.bulkOnly && u.movement !== 'air' && isUnlocked(ctx, side, u.id));
   // ---- my structures
   const structures: AiStructure[] = [];
   const myUnits: Record<string, number> = {};
@@ -295,6 +297,13 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     if (e.extraTrucks) s.xt = e.extraTrucks;
     if (e.upgrading) s.upg = true;
     if (e.stockTarget !== undefined) s.tgt = e.stockTarget;
+    // phase 23c: supply link / priority, and (heavy trucks in the world) how far a storage is from a road
+    if (e.supplyLink !== undefined) s.ln = e.supplyLink;
+    if (e.supplyPriority) s.pr = e.supplyPriority === 'high' ? 'h' : 'l';
+    if (heavyDef && !e.planned && (b?.kind === 'depot' || b?.kind === 'factory' || b?.kind === 'airfield')) {
+      const rt = nearestRoadTile(grid, defs, { x: e.x, y: e.y }, 12);
+      s.rd = rt ? r1(Math.max(0, distTo(rt.x + 0.5, rt.y + 0.5, e))) : 99;
+    }
     structures.push(s);
   }
   // when trimming keep buildings (HQ, factories, launch buildings: the AI acts on them), then attacked / damaged towers
@@ -429,9 +438,10 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
   for (const u of units) if (u.needs) launch[u.needs] = [...(launchFrom.get(u.needs) ?? [])];
 
   // ---- phase 14c: my supply trucks (the AI scales them with its armour) and the one to buy
-  const truckDefs2 = world.units.filter((u) => u.behavior === 'supply' && u.movement !== 'air' && !u.requiresBuilding && isUnlocked(ctx, side, u.id)).sort((a, b) => a.cost - b.cost);
+  // (phase 23c: heavy trucks are neither the truck to buy nor counted with the regular ones)
+  const truckDefs2 = world.units.filter((u) => u.behavior === 'supply' && u.movement !== 'air' && !u.requiresBuilding && !u.bulkOnly && isUnlocked(ctx, side, u.id)).sort((a, b) => a.cost - b.cost);
   let truckN = 0;
-  for (const e of mineAll) if (e.kind === 'unit' && e.hp > 0 && defs.units.get(e.defId)?.behavior === 'supply') truckN++;
+  for (const e of mineAll) if (e.kind === 'unit' && e.hp > 0 && defs.units.get(e.defId)?.behavior === 'supply' && !defs.units.get(e.defId)?.bulkOnly) truckN++;
   const truck = truckDefs2[0] ? { id: truckDefs2[0].id, cost: truckDefs2[0].cost, n: truckN } : undefined;
 
   const needsLab = world.buildings.some((b) => b.kind === 'lab');
@@ -674,6 +684,32 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
       return { id: e.id, x: r0(e.x), y: r0(e.y), idle: e.state === 'idle' && e.deliverToId == null && !e.order, res: e.carrying !== undefined, riders: [...(e.carrying ?? [])], cargo: r0(cargo), seats: seatsOf(e) };
     });
   }
+  // ---- phase 23c: supply tools (rules.logistics attachments / supplyLinks / priorities, heavy trucks); scripted AI only
+  let logi: AiView['logi'];
+  const lr = world.rules.logistics;
+  if (rtsView && (lr.attachments || lr.supplyLinks || lr.priorities || heavyDef)) {
+    const lt: AiLogiTruck[] = [];
+    let hn = 0;
+    for (const e of mineAll) {
+      if (e.kind !== 'unit' || e.hp <= 0 || e.layer !== 'ground') continue;
+      const u = defs.units.get(e.defId);
+      if (u?.behavior !== 'supply') continue;
+      if (u.bulkOnly) hn++;
+      if (lt.length >= 80) continue;
+      let cargo = 0;
+      for (const k in e.ammo) cargo += e.ammo[k];
+      const t: AiLogiTruck = { id: e.id, x: r0(e.x), y: r0(e.y), c: r0((100 * cargo) / Math.max(1, u.cargo)) };
+      if (u.bulkOnly) t.h = true;
+      if (e.attachedTo?.length) t.a = e.attachedTo.length;
+      if (e.carrying !== undefined) t.res = true;
+      lt.push(t);
+    }
+    logi = {
+      ...(lr.attachments ? { att: true as const } : {}), ...(lr.supplyLinks ? { links: true as const } : {}), ...(lr.priorities ? { prio: true as const } : {}),
+      ...(heavyDef ? { heavy: { id: heavyDef.id, cost: heavyDef.cost, n: hn } } : {}),
+      trucks: lt,
+    };
+  }
   return {
     side,
     time: r0(state.time),
@@ -705,6 +741,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     ...(me.production?.length ? { production: me.production.map((p) => `${p.unitId}@${p.site}:${Math.ceil(p.left - 1e-9)}`) } : {}),
     ...(world.rules.squads.enabled ? { rally: { max: world.rules.squads.maxHolding, set: !!me.rally } } : {}),
     ...(fuel ? { fuel } : {}),
+    ...(logi ? { logi } : {}),
     ...(world.rules.roles[side] !== 'full' ? { role: world.rules.roles[side] as 'structures' | 'units' } : {}),
     ...(world.rules.infiniteAmmo ? { infiniteAmmo: true as const } : {}),
   };

@@ -31,6 +31,9 @@
  *         'units' = the assault bot (columns of units, aircraft, research; never builds). Rejected 'role' commands are
  *         counted in RESULT (roleRej=, both sides) — it should stay 0.
  * --rules-off a,b  phase 23 A/B: switch off supply tools of the world (attachments, supplyLinks, priorities; heavy = remove heavy_truck).
+ * --no-tools player|enemy|both  phase 23c A/B: that side's ScriptedAi never uses the supply tools (ScriptedAiOptions.noSupplyTools);
+ *         prints an `M23` line per side (deliveries, dry / out-of-fuel / out-of-ammo events, stranded unit-s, trucks lost,
+ *         kills / losses, furthest front (share of the HQ-HQ distance: peak / end), opponent HQ damage).
  * Debug env: TRACE=from-to dumps entities every 2 s in that window; BOTDBG=1 prints bot decisions; DUMP=1 prints the enemy units left.
  *
  * A map without a player factory stays without one (the bot only rebuilds a factory it lost):
@@ -59,7 +62,7 @@ const opt = (name: string, def: number): number => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] !== undefined ? Number(args[i + 1]) : def;
 };
-const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order', '--rules-off'].includes(args[i - 1] ?? ''));
+const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order', '--rules-off', '--no-tools'].includes(args[i - 1] ?? ''));
 const worldPath = positional.find((a) => a.endsWith('.json')) ?? resolve(here, '../src/content/default-world.json');
 const seconds = Number(positional.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 600);
 const air = flags.has('--air'); // bot variant: lean defence, then lab → airfield/aviation research → air strikes
@@ -162,6 +165,7 @@ function record(ev: GameEvent[]): void {
           if (e.side === ME) truckLosses.push(sim.state.time);
         }
         if (e.side === 'enemy' && e.kind === 'unit') inc(stats.kills, e.defId);
+        if (e.kind === 'unit' && sim.defs.units.get(e.defId)?.behavior !== 'supply') m23.lost[e.side]++;
         if (e.side === ME) inc(stats.losses, e.defId);
         if (e.cause === 'fuel') inc(stats.sustain, `${e.side[0]}:crashed:${e.defId}`);
         if (log && (e.kind !== 'unit' || e.side === ME || sim.defs.units.get(e.defId)?.behavior === 'supply'))
@@ -949,8 +953,25 @@ const printEvery = Math.max(1, Math.round(every * tickRate));
 // world.ai.enemy 'scripted' / 'llm': the enemy is run by the ScriptedAi (the LLM falls back to it too), as in the game.
 let rs = seed >>> 0 || 1;
 const enemyAi = (world.ai.enemy !== 'none' || flags.has('--ai')) && !flags.has('--no-ai')
-  ? new ScriptedAi({ random: () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296), tauntChance: 0 }) : null;
-const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0 }) : null;
+  ? new ScriptedAi({ random: () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296), tauntChance: 0, noSupplyTools: ['enemy', 'both'].includes(strOpt('--no-tools') ?? '') }) : null;
+const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0, noSupplyTools: ['player', 'both'].includes(strOpt('--no-tools') ?? '') }) : null;
+// phase 23c metrics: stranded (dry tank) unit-seconds, unit losses by side, furthest front (share of the HQ-HQ distance)
+const m23 = { stranded: { player: 0, enemy: 0 }, lost: { player: 0, enemy: 0 }, front: { player: 0, enemy: 0 } };
+const hqAt = (side: Side) => Object.values(sim.state.entities).find((e) => e.side === side && sim.defs.buildings.get(e.defId)?.kind === 'hq');
+const hq0 = { player: hqAt('player'), enemy: hqAt('enemy') };
+const hqMax = { player: hq0.player?.hp ?? 0, enemy: hq0.enemy?.hp ?? 0 };
+const frontNow = (side: Side): number => {
+  const foe = hq0[side === 'player' ? 'enemy' : 'player'], own = hq0[side];
+  if (!foe || !own) return 0;
+  const D = Math.hypot(foe.x - own.x, foe.y - own.y) || 1;
+  let best = 0;
+  for (const e of Object.values(sim.state.entities)) {
+    if (e.side !== side || e.hp <= 0) continue;
+    const ok = e.kind === 'unit' ? e.layer === 'ground' && sim.defs.units.get(e.defId)?.behavior !== 'supply' : sim.defs.buildings.get(e.defId)?.kind === 'depot';
+    if (ok) best = Math.max(best, 1 - Math.hypot(foe.x - e.x, foe.y - e.y) / D);
+  }
+  return best;
+};
 const aiEvery = Math.max(1, Math.round(world.ai.thinkInterval * tickRate));
 let aiCmds = 0;
 for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
@@ -979,6 +1000,8 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   if (enemyFirst) { thinkEnemy(); thinkPlayer(); } else { thinkPlayer(); thinkEnemy(); }
   record(sim.step());
   if (i % tickRate === 0) trackHeat();
+  if (i % tickRate === 0) for (const e of Object.values(sim.state.entities)) if (e.kind === 'unit' && e.fuel !== undefined && e.fuel <= 0 && e.hp > 0 && e.layer === 'ground') m23.stranded[e.side]++;
+  if (i % (30 * tickRate) === 0) for (const s2 of ['player', 'enemy'] as Side[]) m23.front[s2] = Math.max(m23.front[s2], frontNow(s2));
   if ((i + 1) % printEvery === 0) timeline();
   if (trace && (i + 1) % (2 * tickRate) === 0 && sim.state.time >= trace[0] && sim.state.time <= trace[1]) {
     console.log(`  [${sim.state.time.toFixed(0)}] ` + Object.values(sim.state.entities).filter((e) => e.kind !== 'building' || e.side === ME)
@@ -1007,6 +1030,15 @@ if (enemyAi || playerAi) {
   // phase 14c: trucks bought, staging legs reached, stale plans sold, defenders sent to a hit HQ / key building
   console.log(`ai 14c (trucks bought/stages/plan cancels/defenders): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.trucks ?? 0}/${t.stages ?? 0}/${t.planCancels ?? 0}/${t.defends ?? 0}`; }).join('  '));
   console.log(`ai 17d (addTrucks/fortifies/stockTargets/routeSwitches/spreads): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.addTrucks ?? 0}/${t.fortifies ?? 0}/${t.stockTargets ?? 0}/${t.routeSwitches ?? 0}/${t.spreads ?? 0}`; }).join('  '));
+}
+if (enemyAi || playerAi) {
+  console.log(`ai 23c (attaches/detaches/links/prios/heavies): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.attaches ?? 0}/${t.detaches ?? 0}/${t.links ?? 0}/${t.prios ?? 0}/${t.heavies ?? 0}`; }).join('  '));
+  for (const s2 of ['player', 'enemy'] as Side[]) {
+    const o2: Side = s2 === 'player' ? 'enemy' : 'player';
+    const sus = (k: string) => [...stats.sustain].filter(([key]) => key.startsWith(`${s2[0]}:${k}`)).reduce((a, [, v2]) => a + v2, 0);
+    const foeHq = hqAt(o2);
+    console.log(`M23 ${s2} deliv=${stats.deliveries[s2]} pushes=${stats.depotPushes[s2]} ooa=${stats.outOfAmmo[s2]} oof=${sus('outOfFuel')} crashed=${sus('crashed')} stranded=${m23.stranded[s2]} trucksLost=${stats.trucksLost[s2]} kills=${m23.lost[o2]} losses=${m23.lost[s2]} front=${m23.front[s2].toFixed(2)}/${frontNow(s2).toFixed(2)} foeHqDmg=${(hqMax[o2] - (foeHq?.hp ?? 0)).toFixed(0)}/${hqMax[o2].toFixed(0)}`);
+  }
 }
 console.log(`trucks lost: player ${stats.trucksLost.player}  enemy ${stats.trucksLost.enemy}`);
 console.log(`out-of-ammo events: player ${stats.outOfAmmo.player}  enemy ${stats.outOfAmmo.enemy}`);

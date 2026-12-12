@@ -130,6 +130,26 @@ const SLOT_SPREAD = 3.5; // tiles between the holding slots of a staged group (a
 const FORTIFY_CALM = 40; // s without an enemy group near a depot before it is fortified
 const FRONT_STOCK = 0.5; // stock target of depots near the front / under threat
 const FORTIFY_MIN_MONEY = 150;
+// phase 23c: the supply tools (each only when its rule is on / the heavy truck exists; RTS worlds, long routes)
+const TOOLS_MAX = 4; // supply-tool commands per think (free; on top of MAX_COMMANDS)
+const TOOL_RESEND = 120; // s before the same (silently rejected?) link / priority command is sent again
+const ATT_ROUTE = 150; // trucks are attached to groups only on routes this long (route tiles)
+const ATT_FAR = 25; // ... to a group standing this far from my nearest storage (or committed / staged past my supply)
+const ATT_PER = 8; // one attached truck per this many units of the group
+const ATT_MAX = 3; // per group
+const ATT_SHARE = 0.35; // at most this share of my regular trucks attached ...
+const ATT_POOL = 6; // ... and always this many left in the pool
+const ATT_REDO = 30; // s between re-attachments of a group whose members changed
+const ATT_HYST = 10; // a far group counts as back only this much nearer than ATT_FAR (no attach / detach flapping)
+const LINK_D = 18; // a storage within this many tiles of the route is on it (chained)
+const LINK_AHEAD = 5; // the next link target is at least this far further along the route
+const PRIO_REAR = 60; // depots this far (route tiles) behind my front depot get a low priority
+const HEAVY_ROUTE = 150; // heavy trucks only on routes this long
+const HEAVY_FROM = 60; // the first one once a road-reachable depot stands this far along the route
+const HEAVY_PER = 70; // one more per this many route tiles of such a chain
+const HEAVY_MAX = 4;
+const HEAVY_GAP = 40; // s between heavy truck purchases
+const HEAVY_ROAD = 6; // a storage a heavy truck serves is within this distance of a road (core ROAD_ONLY_REACH)
 
 /** A pending purchase of one def: how many units still to claim when they show up, and until when. */
 interface Claim { n: number; until: number }
@@ -143,6 +163,10 @@ interface Wave {
   committed?: boolean;
   /** phase 22c: since when a dug-in group is under fire (a share of it targeted) without a break; lastHit = last think with fire */
   hitSince?: number; lastHit?: number;
+  /** phase 23c: trucks I attached to it, the member key they were attached with and when */
+  trucks?: number[]; attKey?: string; attAt?: number;
+  /** phase 23c: out past my storages (hysteresis: set past ATT_FAR, cleared within ATT_FAR - ATT_HYST) — trucks attached, priority high */
+  far?: boolean;
 }
 
 /** My route to the opponent HQ as a polyline (HQ, route points, opponent HQ) with cumulative arc lengths. */
@@ -182,6 +206,8 @@ export interface ScriptedAiOptions {
   /** chance to taunt after a notable action (default 0.25), at most once per `tauntCooldown` s */
   tauntChance?: number;
   tauntCooldown?: number;
+  /** phase 23c: never use the supply tools (attachTrucks, setSupplyLink, setSupplyPriority, heavy trucks) — the A/B baseline side */
+  noSupplyTools?: boolean;
 }
 
 const sum = (d: Dps, keys: Iterable<string>) => { let s = 0; for (const k of keys) s += d[k] ?? 0; return s; };
@@ -267,8 +293,12 @@ export class ScriptedAi implements AiController {
   private truckBuys: number[] = [];
   private lastFortifyAt = -Infinity;
   private foeNearDepot = new Map<number, number>();
+  /** phase 23c: last link / priority command per entity (key, time): a rejected one is not repeated every think */
+  private toolSent = new Map<string, number>();
+  private prioUnits = new Set<number>();
+  private lastHeavyAt = -Infinity;
   /** counters (diagnostics / tests) */
-  stats = { aaBuilt: 0, aaHave: 0, ferries: 0, ferryFails: 0, ferryTrips: 0, lostSites: 0, aaFwd: 0, fwdBases: 0, fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0, fireAttacks: 0, pullbacks: 0, laneSwaps: 0, stockTypes: 0 };
+  stats = { aaBuilt: 0, aaHave: 0, ferries: 0, ferryFails: 0, ferryTrips: 0, lostSites: 0, aaFwd: 0, fwdBases: 0, fortifies: 0, stockTargets: 0, addTrucks: 0, routeSwitches: 0, spreads: 0, depots: 0, nests: 0, ambushers: 0, hunts: 0, attacks: 0, cancels: 0, builders: 0, constructs: 0, trucks: 0, stages: 0, planCancels: 0, defends: 0, fireAttacks: 0, pullbacks: 0, laneSwaps: 0, stockTypes: 0, attaches: 0, detaches: 0, links: 0, prios: 0, heavies: 0 };
   /** phase 14c: route geometry and the arc of my last supply point (finished depot / factory), refreshed every think; plans seen (id -> first seen) */
   private g: Geo | null = null;
   private supply = 0;
@@ -554,7 +584,9 @@ export class ScriptedAi implements AiController {
       const unitDef0 = new Map(v.units.map((u) => [u.id, u]));
       const pi = this.prodInfo(v, unitDef0);
       this.truckBuys = this.truckBuys.filter((t) => v.time - t < 25);
-      let have = v.truck.n + inProd + this.truckBuys.length;
+      // phase 23c: trucks attached to groups are not in the pool: the pool keeps its size
+      const attachedN = this.opts.noSupplyTools ? 0 : (v.logi?.trucks ?? []).filter((t) => !t.h && t.a).length;
+      let have = v.truck.n + inProd + this.truckBuys.length - Math.min(attachedN, 6);
       for (let n = 0; n < 2 && have < want && (fac.length || lagging) && inProd + n < 4 && !full(); n++) {
         if (lagging && money - v.truck.cost < RESERVE + 60) break;
         // addTruck: a finished factory / depot with room left; with lag the depot nearest to the front
@@ -582,6 +614,9 @@ export class ScriptedAi implements AiController {
         this.stats.trucks++;
       }
     }
+
+    // ---- 3d1. phase 23c: heavy trucks for the long rear legs (factory → depot → depot along the road)
+    if (canSend && !saving && !full() && v.time >= 120) this.buyHeavy(v, buildingInfo, cmds, (c) => spend(c, RESERVE + 100));
 
     // ---- 3d2. phase 17d: depot care: fortify the calm one nearest the front, lower stock targets near the front / under threat
     if (canBuild && v.rts && !full()) this.depotCare(v, buildingInfo, cmds, full, spend);
@@ -657,6 +692,9 @@ export class ScriptedAi implements AiController {
         if (at && spend(nb.cost, RESERVE + 100)) { cmds.push({ type: 'build', side, defId: nb.id, x: at[0], y: at[1] }); openSites++; }
       }
     }
+
+    // ---- 7. phase 23c: supply tools (attach trucks to far groups, chain the storages along the route, priorities)
+    if (v.rts) this.supplyTools(v, buildingInfo, cmds);
 
     const d: AiDecision = { commands: cmds.filter((c) => roleAllows(c, role)), meta: { source: 'scripted' } };
     const chance = this.opts.tauntChance ?? 0.25;
@@ -1467,7 +1505,8 @@ export class ScriptedAi implements AiController {
     if (this.ferry || !trucks || !this.g || this.g.L <= FERRY_ROUTE || v.time < this.ferryNext || !take.length) return false;
     if (trucks.filter((q) => !q.res).length < FERRY_KEEP + 1) return false;
     const cx = take.reduce((a, b) => a + b.x, 0) / take.length, cy = take.reduce((a, b) => a + b.y, 0) / take.length;
-    const t = trucks.filter((q) => q.idle && !q.res && !q.riders.length && Math.hypot(q.x - cx, q.y - cy) <= FERRY_TRUCK_R)
+    const attached = new Set((v.logi?.trucks ?? []).filter((q) => q.a).map((q) => q.id)); // phase 23c: a truck following a group is not a ferry
+    const t = trucks.filter((q) => q.idle && !q.res && !q.riders.length && !attached.has(q.id) && Math.hypot(q.x - cx, q.y - cy) <= FERRY_TRUCK_R)
       .sort((a, b) => a.cargo - b.cargo || Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy) || a.id - b.id)[0];
     if (!t) return false;
     const dest = this.dropSpot(v, s, safe);
@@ -1641,6 +1680,153 @@ export class ScriptedAi implements AiController {
       const until = this.claimUntil(v, bDef, pi.load.get(src.site)! - 1);
       this.pendingB.set(bDef.id, { n: (c?.n ?? 0) + 1, until: Math.max(c?.until ?? 0, until) });
       this.stats.builders++;
+    }
+  }
+
+  // ------------------------------------------------------------------ phase 23c: supply tools
+
+  /** My finished storages (factories, depots) with their route projection and kind. */
+  private storages(v: AiView, buildingInfo: Map<string, AiView['buildings'][number]>) {
+    return v.mine.structures.filter((s) => !s.building && !s.plan && ['depot', 'factory'].includes(buildingInfo.get(s.def)?.kind ?? ''))
+      .map((s) => ({ s, k: buildingInfo.get(s.def)!.kind, p: this.project(s.x + 0.5, s.y + 0.5) }));
+  }
+
+  /** A factory in my back yard (within 30 tiles of my HQ) counts as the start of the route (arc ~0) even off the route line. */
+  private rearFactory(v: AiView, o: { s: { x: number; y: number }; k: string }): boolean {
+    return o.k === 'factory' && !!v.hq && Math.hypot(o.s.x + 0.5 - v.hq.x, o.s.y + 0.5 - v.hq.y) <= 30;
+  }
+
+  /** A link / priority command not sent with the same key lately (silent rejections are not repeated every think). */
+  private toolFresh(key: string, time: number): boolean {
+    const at = this.toolSent.get(key);
+    if (at !== undefined && time - at < TOOL_RESEND) return false;
+    this.toolSent.set(key, time);
+    if (this.toolSent.size > 400) for (const [k, t] of this.toolSent) if (time - t >= TOOL_RESEND) this.toolSent.delete(k);
+    return true;
+  }
+
+  /**
+   * Heavy trucks (bulkOnly, roadOnly): on a long route, once a depot within HEAVY_ROAD of a road stands HEAVY_FROM+ tiles along
+   * it, 1 + one per HEAVY_PER tiles more (up to HEAVY_MAX), bought at a rear factory next to a road.
+   */
+  private buyHeavy(v: AiView, buildingInfo: Map<string, AiView['buildings'][number]>, cmds: Command[], spend: (c: number) => boolean): void {
+    const hv = v.logi?.heavy, g = this.g;
+    if (!hv || this.opts.noSupplyTools || !g || g.L <= HEAVY_ROUTE || v.time - this.lastHeavyAt < HEAVY_GAP) return;
+    const st = this.storages(v, buildingInfo).filter((o) => (o.s.rd ?? 99) <= HEAVY_ROAD - 0.5 && (o.p.d <= LINK_D || this.rearFactory(v, o)));
+    const reach = Math.max(0, ...st.filter((o) => o.k === 'depot').map((o) => o.p.arc));
+    const want = reach >= HEAVY_FROM ? Math.min(HEAVY_MAX, 1 + Math.floor((reach - HEAVY_FROM) / HEAVY_PER)) : 0;
+    const inProd = (v.production ?? []).filter((p) => p.startsWith(`${hv.id}@`)).length;
+    if (hv.n + inProd >= want) return;
+    const site = st.filter((o) => o.k === 'factory').sort((a, b) => a.p.arc - b.p.arc || a.s.id - b.s.id)[0];
+    if (!site || !spend(hv.cost)) return;
+    cmds.push({ type: 'spawnUnit', side: v.side, unitId: hv.id, fromId: site.s.id });
+    this.lastHeavyAt = v.time;
+    this.stats.heavies++;
+  }
+
+  /** attachTrucks / setSupplyLink / setSupplyPriority (each only when its rule is on); at most TOOLS_MAX commands a think. */
+  private supplyTools(v: AiView, buildingInfo: Map<string, AiView['buildings'][number]>, cmds: Command[]): void {
+    const L = v.logi, g = this.g, side = v.side;
+    if (!L || this.opts.noSupplyTools || !g) return;
+    let n = 0;
+    const room = () => n < TOOLS_MAX;
+    const push = (c: Command) => { cmds.push(c); n++; };
+    const stor = this.storages(v, buildingInfo);
+    const onRoute = stor.filter((o) => o.p.d <= LINK_D);
+    const deps = onRoute.filter((o) => o.k === 'depot').sort((a, b) => a.p.arc - b.p.arc || a.s.id - b.s.id);
+    const byId = new Map((v.mine.army ?? []).map((a) => [a.id, a]));
+    const nearStor = (x: number, y: number) => Math.min(Infinity, ...stor.map((o) => Math.hypot(o.s.x + 0.5 - x, o.s.y + 0.5 - y)));
+    // which groups are out past my storages (one verdict for attachments and priorities, with hysteresis)
+    for (const w of this.waves) {
+      const mem = [...w.ids].map((id) => byId.get(id)).filter((a): a is AiArmyUnit => !!a);
+      if (mem.length < 4) { w.far = false; continue; }
+      const cx = mem.reduce((t, a) => t + a.x, 0) / mem.length, cy = mem.reduce((t, a) => t + a.y, 0) / mem.length;
+      const d = nearStor(cx, cy), ahead = !!w.committed || (!!w.sp && w.sp.arc > this.supply + 15);
+      w.far = ahead || d > ATT_FAR || (!!w.far && d > ATT_FAR - ATT_HYST);
+    }
+
+    // ---- attachments: 1-3 trucks follow each group that stands far from my storages (long routes only)
+    if (L.att && g.L > ATT_ROUTE) {
+      const reg = L.trucks.filter((t) => !t.h);
+      const regIds = new Set(reg.map((t) => t.id));
+      // (a truck that took passengers since — a builder ferry — cannot be (re)attached / detached: left out until it is free)
+      const attachedNow = new Set(reg.filter((t) => t.a && !t.res).map((t) => t.id));
+      let budget = Math.max(0, Math.min(Math.floor(ATT_SHARE * reg.length), reg.length - ATT_POOL));
+      const taken = new Set<number>();
+      const groups = this.waves.map((w) => {
+        const mem = [...w.ids].map((id) => byId.get(id)).filter((a): a is AiArmyUnit => !!a);
+        w.trucks = (w.trucks ?? []).filter((id) => regIds.has(id) && attachedNow.has(id));
+        const cx = mem.reduce((t, a) => t + a.x, 0) / Math.max(1, mem.length), cy = mem.reduce((t, a) => t + a.y, 0) / Math.max(1, mem.length);
+        const far = !!w.far;
+        return { w, mem, cx, cy, far, arc: mem.length ? this.project(cx, cy).arc : 0 };
+      }).sort((a, b) => b.arc - a.arc);
+      const detach: number[] = [];
+      for (const q of groups) {
+        const k = q.far ? Math.min(ATT_MAX, Math.max(1, Math.ceil(q.mem.length / ATT_PER)), budget + q.w.trucks!.length) : 0;
+        if (q.w.trucks!.length > k) detach.push(...q.w.trucks!.splice(k));
+        budget = Math.max(0, budget - q.w.trucks!.length);
+        for (const id of q.w.trucks!) taken.add(id);
+      }
+      for (const q of groups) {
+        if (!q.far || !room()) continue;
+        const k = Math.min(ATT_MAX, Math.max(1, Math.ceil(q.mem.length / ATT_PER)));
+        const add: number[] = [];
+        if (q.w.trucks!.length < k && budget > 0) {
+          const free = reg.filter((t) => !t.a && !t.res && !taken.has(t.id) && t.id !== this.ferry?.truck)
+            .sort((a, b) => (Math.hypot(a.x - q.cx, a.y - q.cy) - (a.c >= 50 ? 20 : 0)) - (Math.hypot(b.x - q.cx, b.y - q.cy) - (b.c >= 50 ? 20 : 0)) || a.id - b.id);
+          for (const t of free.slice(0, Math.min(k - q.w.trucks!.length, budget))) { add.push(t.id); taken.add(t.id); budget--; }
+        }
+        const ids = q.mem.map((a) => a.id).sort((a, b) => a - b);
+        const key = ids.join(',');
+        const redo = q.w.trucks!.length > 0 && key !== q.w.attKey && v.time - (q.w.attAt ?? -Infinity) >= ATT_REDO;
+        if (!add.length && !redo) continue;
+        q.w.trucks!.push(...add);
+        push({ type: 'attachTrucks', side, truckIds: [...q.w.trucks!], unitIds: ids });
+        q.w.attKey = key; q.w.attAt = v.time;
+        this.stats.attaches += add.length;
+      }
+      // trucks attached to a group that is gone (wave dissolved) or no longer far go back to the pool
+      for (const t of reg) if (t.a && !t.res && !taken.has(t.id) && !detach.includes(t.id)) detach.push(t.id);
+      if (detach.length && room()) { push({ type: 'attachTrucks', side, truckIds: detach, unitIds: null }); this.stats.detaches += detach.length; }
+    }
+
+    // ---- supply links: factory / depot on the route → the next depot further along it (a chain to the front); off-route storages unlinked
+    if (L.links) {
+      for (const o of stor) {
+        if (!room()) break;
+        const on = o.p.d <= LINK_D || this.rearFactory(v, o);
+        const nx = on ? deps.find((d) => d.s.id !== o.s.id && d.p.arc > o.p.arc + LINK_AHEAD) : undefined;
+        const want = nx?.s.id;
+        if (o.s.ln === want || (want === undefined && o.s.ln === undefined)) continue;
+        if (!this.toolFresh(`ln:${o.s.id}:${want ?? '-'}`, v.time)) continue;
+        push({ type: 'setSupplyLink', side, fromId: o.s.id as EntityId, toId: (want ?? null) as EntityId | null });
+        this.stats.links++;
+      }
+    }
+
+    // ---- priorities: the front depot high, depots far behind it low; units of a group out past my storages high
+    if (L.prio) {
+      const front = deps[deps.length - 1];
+      const farFromHq = (q: { x: number; y: number }) => !!v.hq && Math.hypot(q.x - v.hq.x, q.y - v.hq.y) > 25;
+      const want = new Map<number, 'h' | 'l' | undefined>();
+      for (const o of stor) {
+        if (o.k !== 'depot') continue;
+        want.set(o.s.id, front && o === front && farFromHq(o.s) ? 'h' : front && o.p.d <= LINK_D && o.p.arc < front.p.arc - PRIO_REAR ? 'l' : undefined);
+      }
+      for (const [pr, name] of [['h', 'high'], ['l', 'low'], [undefined, 'normal']] as const) {
+        const ids = stor.filter((o) => want.has(o.s.id) && want.get(o.s.id) === pr && o.s.pr !== pr).map((o) => o.s.id);
+        const fresh = ids.filter((id) => this.toolFresh(`pr:${id}:${name}`, v.time));
+        if (!fresh.length || !room()) continue;
+        push({ type: 'setSupplyPriority', side, entityIds: fresh as EntityId[], priority: name });
+        this.stats.prios++;
+      }
+      const hiU = new Set<number>();
+      for (const w of this.waves) if (w.far) for (const id of w.ids) if (byId.has(id)) hiU.add(id);
+      const up = [...hiU].filter((id) => !this.prioUnits.has(id)).sort((a, b) => a - b);
+      const down = [...this.prioUnits].filter((id) => !hiU.has(id) && byId.has(id)).sort((a, b) => a - b);
+      for (const id of [...this.prioUnits]) if (!byId.has(id)) this.prioUnits.delete(id);
+      if (up.length && room()) { push({ type: 'setSupplyPriority', side, entityIds: up as EntityId[], priority: 'high' }); for (const id of up) this.prioUnits.add(id); this.stats.prios++; }
+      if (down.length && room()) { push({ type: 'setSupplyPriority', side, entityIds: down as EntityId[], priority: 'normal' }); for (const id of down) this.prioUnits.delete(id); this.stats.prios++; }
     }
   }
 
