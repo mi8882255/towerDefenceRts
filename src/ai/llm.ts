@@ -21,7 +21,7 @@ const MAX_SAY = 200;
 // ---------------------------------------------------------------- parsing
 
 /** Text of the first balanced {...} (or [...]) JSON value that parses, else undefined. */
-function firstJson(text: string): unknown {
+export function firstJson(text: string): unknown {
   for (let start = 0; start < text.length; start++) {
     const open = text[start];
     if (open !== '{' && open !== '[') continue;

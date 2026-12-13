@@ -5,8 +5,12 @@
  */
 import type { RulesDef, Side } from '../core/schema';
 import type { Command, Formation, GameState } from '../core/types';
-import { getLang, t } from '../i18n';
+import { getLang, locName, t } from '../i18n';
+import { loadAiSettings } from '../ai/settings';
+import { mapCreated, planFromText, stage1, stage2, type PlanStep } from '../ai/plan-llm';
+import type { HttpTransport } from '../ai/transport';
 import { btn, h } from './dom';
+import { describeStep } from './plan25';
 import type { SimLike } from './sim-factory';
 import {
   COND_TYPES, STATUS_TONE, TASK_TYPES, aliveMembers, createCommand, defaultName, draftOfTask, formationsOf, formationsOn, membersCommand,
@@ -25,6 +29,20 @@ export interface Forms25Options {
   isPicking: () => boolean;
   centerOn: (x: number, y: number) => void;
   toast: (msg: string, kind?: 'info' | 'warn' | 'good') => void;
+  /** 25d: HTTP transport for the plan request (tests); default = app transport */
+  transport?: HttpTransport;
+}
+
+/** 25d: text -> plan state */
+interface PlanUi {
+  text: string;
+  busy: boolean;
+  error: string;
+  plan: { steps: PlanStep[]; dropped: string[]; notes: string; nameOfVirtual: (id: number) => string | undefined } | null;
+  chosen: Set<number>;
+  /** stage 1 sent, waiting for the new formations to appear */
+  applying: { before: Set<number>; chosen: Set<number>; steps: PlanStep[]; since: number } | null;
+  seq: number;
 }
 
 export class Forms25 {
@@ -39,6 +57,7 @@ export class Forms25 {
   /** map overlay of the formations (renderer) on / off */
   overlayOn = true;
   private lastSel = -1;
+  private pl: PlanUi = { text: '', busy: false, error: '', plan: null, chosen: new Set(), applying: null, seq: 0 };
 
   constructor(parent: HTMLElement, private o: Forms25Options) {
     this.root = h('div', { class: 'fm25 hidden' });
@@ -61,14 +80,15 @@ export class Forms25 {
       return;
     }
     const fs = formationsOf(state, side), ts = triggersOf(state, side);
+    this.pollApply(side);
     const sel = this.o.getSelection();
     const key = [getLang(), this.version, this.open, this.o.isPicking(), this.overlayOn, state.time >= 0 && this.trig ? 'T' : '',
-      this.open ? sel.length : '',
+      this.open ? sel.length : '', this.pl.busy, this.pl.plan ? 'P' : '', this.pl.error,
       fs.map((f) => `${f.id}:${f.name}:${f.status}:${f.unitIds.length}:${aliveMembers(state, f).length}:${f.task ? JSON.stringify(f.task) : ''}`).join(','),
       ts.map((x) => `${x.id}:${x.firedAt ?? ''}`).join(',')].join('|');
     if (key === this.key) return;
     const ae = document.activeElement;
-    if (ae && this.root.contains(ae) && (ae instanceof HTMLInputElement) && ae.type === 'text') return; // typing
+    if (ae && this.root.contains(ae) && ((ae instanceof HTMLInputElement && ae.type === 'text') || ae instanceof HTMLTextAreaElement)) return; // typing
     this.key = key;
     this.lastSel = sel.length;
     this.root.classList.remove('hidden');
@@ -112,6 +132,7 @@ export class Forms25 {
     nameIn.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') create(); });
     body.append(h('div', { class: 'row' }, nameIn, btn(t('fm25.create'), create, { class: 'primary', title: t('fm25.createTip') })));
 
+    body.append(this.planSection(side));
     if (!fs.length) body.append(h('div', { class: 'muted small-text', text: t('fm25.empty') }));
     fs.forEach((f, i) => body.append(this.formationRow(side, f, i, fs, nm)));
 
@@ -165,6 +186,100 @@ export class Forms25 {
           btn(t('fm25.cancel'), () => { this.taskEdit = null; this.o.pickPoint(null); this.bump(); }, { class: 'ghost' }))));
     }
     return row;
+  }
+
+  // ---------------------------------------------------------------- 25d: plan from text
+
+  private planSection(side: Side): HTMLElement {
+    const pl = this.pl;
+    const sec = h('div', { class: 'fm25-plan' });
+    sec.append(h('b', { class: 'small-text', text: t('fm25d.title'), title: t('fm25d.tip') }));
+    const ta = h('textarea') as HTMLTextAreaElement;
+    ta.rows = 3; ta.placeholder = t('fm25d.placeholder'); ta.value = pl.text; ta.disabled = pl.busy;
+    ta.addEventListener('input', () => { pl.text = ta.value; });
+    ta.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void this.requestPlan(side); });
+    sec.append(ta, h('div', { class: 'row' },
+      btn(t('fm25d.go'), () => { void this.requestPlan(side); }, { class: 'primary', disabled: pl.busy || !pl.text.trim() || !!pl.applying, title: t('fm25d.tip') }),
+      pl.busy ? h('span', { class: 'fm25-spin small-text', text: `${t('fm25d.busy')}…` }) : null,
+      pl.applying ? h('span', { class: 'small-text muted', text: t('fm25d.waiting') }) : null));
+    if (pl.error) sec.append(h('div', { class: 'small-text fm25-planerr', text: t('fm25d.failed', { e: pl.error }) }));
+    const plan = pl.plan;
+    if (plan) {
+      const { state } = this.o.sim();
+      const nm = nameLookup(formationsOf(state, side));
+      const nameOf = (id: number) => (id < 0 ? plan.nameOfVirtual(id) ?? `#${id}` : nm(id));
+      sec.append(h('b', { class: 'small-text', text: t('fm25d.preview') }));
+      if (!plan.steps.length) sec.append(h('div', { class: 'small-text muted', text: t('fm25d.nothing') }));
+      plan.steps.forEach((s, i) => {
+        const cb = h('input') as HTMLInputElement;
+        cb.type = 'checkbox'; cb.checked = pl.chosen.has(i);
+        cb.addEventListener('change', () => { if (cb.checked) pl.chosen.add(i); else pl.chosen.delete(i); });
+        const warn = (s.op === 'create' || s.op === 'edit') && s.warn ? ` (${s.warn})` : '';
+        sec.append(h('label', { class: 'small-text fm25-planstep' }, cb, ` ${describeStep(s, state, nameOf)}${warn}`));
+      });
+      if (plan.dropped.length) sec.append(h('div', { class: 'small-text fm25-planerr', text: `${t('fm25d.dropped')} ${plan.dropped.join(' · ')}` }));
+      if (plan.notes) sec.append(h('div', { class: 'small-text muted', text: t('fm25d.notes', { n: plan.notes }) }));
+      sec.append(h('div', { class: 'row' },
+        btn(t('fm25d.apply'), () => this.applyPlan(side), { class: 'primary', disabled: !plan.steps.length || !!pl.applying }),
+        btn(t('fm25d.discard'), () => { pl.plan = null; pl.error = ''; this.bump(); }, { class: 'ghost' })));
+    }
+    return sec;
+  }
+
+  private async requestPlan(side: Side): Promise<void> {
+    const pl = this.pl;
+    const order = pl.text.trim();
+    if (!order || pl.busy) return;
+    const sim = this.o.sim();
+    const my = ++pl.seq;
+    pl.busy = true; pl.error = ''; pl.plan = null;
+    this.bump();
+    try {
+      const settings = loadAiSettings();
+      const unitLabel = (id: string) => { const d = sim.world.units.find((u) => u.id === id); return d ? locName(d) : id; };
+      const ctx = { sim, side, selection: this.o.getSelection(), unitLabel };
+      const r = await planFromText(order, ctx, sim.world.rules, { settings, transport: this.o.transport });
+      if (my !== pl.seq) return;
+      pl.plan = r;
+      pl.chosen = new Set(r.steps.map((_, i) => i));
+    } catch (err) {
+      if (my !== pl.seq) return;
+      pl.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (my === pl.seq) { pl.busy = false; this.bump(); }
+    }
+  }
+
+  /** Stage 1: issue disband / edit / create now; stage 2 (tasks, triggers) once the new formations exist (pollApply). */
+  private applyPlan(side: Side): void {
+    const pl = this.pl;
+    const plan = pl.plan;
+    if (!plan || pl.applying) return;
+    if (!pl.chosen.size) { this.o.toast(t('fm25d.noneChosen'), 'warn'); return; }
+    const { state } = this.o.sim();
+    const before = new Set(formationsOf(state, side).map((f) => f.id));
+    const cmds = stage1(plan.steps, pl.chosen, side, state);
+    for (const c of cmds) this.o.issue(c);
+    pl.applying = { before, chosen: new Set(pl.chosen), steps: plan.steps, since: performance.now() };
+    pl.plan = null;
+    this.bump();
+    this.pollApply(side, cmds.length);
+  }
+
+  private pollApply(side: Side, stage1Count = 0): void {
+    const ap = this.pl.applying;
+    if (!ap) return;
+    const { state } = this.o.sim();
+    const { map, missing } = mapCreated(ap.steps, ap.chosen, ap.before, state, side);
+    const late = performance.now() - ap.since > 8000;
+    if (missing.length && !late) return;
+    this.pl.applying = null;
+    const { commands, skipped } = stage2(ap.steps, ap.chosen, side, map);
+    for (const c of commands) this.o.issue(c);
+    this.o.toast(t('fm25d.applied', { n: stage1Count || commands.length }), 'good');
+    const lost = [...missing, ...skipped];
+    if (lost.length) this.o.toast(t('fm25d.partial', { s: lost.join(', ') }), 'warn');
+    this.bump();
   }
 
   private ctx(self?: number): DraftCtx {
