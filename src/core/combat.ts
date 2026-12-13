@@ -15,6 +15,7 @@ import { targetPriority } from './movement';
 import { markDanger } from './danger';
 import { tallyDestroyed } from './score';
 import { guardSees, holdsFire, onFired, springAmbush, updateAmbushes } from './orders';
+import { noteContact } from './formations';
 
 const MISS_MIN = 0.5;
 const MISS_MAX = 1.5;
@@ -426,6 +427,7 @@ export function updateCombat(ctx: SimContext, spatial: SpatialHash): void {
         if (!e.outOfAmmoReported.length) delete e.outOfAmmoReported;
       }
       if (!fuelForShot(ctx, e)) continue; // phase 9a: fuelPerShot
+      if (e.formation !== undefined) noteContact(ctx, e, at.x, at.y); // phase 25: a member fired
       if (wdef.indirect) fireIndirect(ctx, e, ws, t, point!, ammoId, later);
       else fire(ctx, e, ws, t!, ammoId, later);
     }
@@ -660,6 +662,10 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   if (sourceSide !== target.side && target.order?.type === 'ambush' && !target.order.sprung && target.order.dug &&
       ctx.world.rules.orders.springOnDamage) springAmbush(ctx, target);
   target.hp -= amount;
+  if (target.formation !== undefined && sourceSide !== target.side) { // phase 25: a member hit by an enemy — contact at the shooter
+    const src = sourceId !== undefined ? ctx.state.entities[sourceId] : undefined;
+    noteContact(ctx, target, src ? src.x : target.x, src ? src.y : target.y);
+  }
   if (target.kind !== 'unit') target.lastDamagedAt = ctx.state.time; // phase 9a repair delay
   // 21a (RTS, crews): enemy fire on a site or on one of its crew — the crew pulls back for a while (construction.ts)
   if (sourceSide !== target.side && ctx.world.rules.construction.crews.enabled && rtsRules(ctx.world.rules) &&

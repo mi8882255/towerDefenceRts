@@ -40,6 +40,8 @@ import { Plan24 } from './hud24';
 import { openDisconnectDialog } from './dialog24';
 import { downloadSave, makeSave, resumePause, storeSave, type Save24 } from './save24';
 import { verdictOf } from './ui24';
+import { Forms25 } from './hud25';
+import { eventToast, formationByIndex, formationOverlay, formationsOf, formationsOn } from './ui25';
 
 const MAX_STEPS_PER_FRAME = 40;
 const KEY_PAN_SPEED = 900; // px/s
@@ -164,6 +166,10 @@ export class Game {
   private outcomeReported = false;
   /** phase 24b: planning pause / limit / Enough panel (a child of the HUD root) */
   private plan24: Plan24 | null = null;
+  /** phase 25b: formations panel, pending map-point pick for its editors, toast throttle */
+  private forms25: Forms25 | null = null;
+  private formPick: ((x: number, y: number) => void) | null = null;
+  private formToastAt = new Map<string, number>();
   private closeDisconnect: (() => void) | null = null;
   /** phase 10a: fog of war of the local side (spectator: of the chosen side) */
   private fog: FogOfWar;
@@ -310,6 +316,18 @@ export class Game {
     this.plan24 = new Plan24(hud.root, {
       sim: () => this.sim, side: this.localSide, issue: this.issue, sideName,
       save: () => this.saveGame(), download: () => downloadSave(this.makeSaveRecord(), 'td-save'),
+    });
+    this.forms25 = new Forms25(hud.root, {
+      sim: () => this.sim, side: this.localSide, issue: this.issue,
+      getSelection: () => this.selection,
+      setSelection: (ids) => { this.selection = ids; this.orderPick = null; },
+      pickPoint: (cb) => {
+        this.formPick = cb;
+        if (cb) { this.buildDef = null; this.orderPick = null; this.rallyPick = false; this.buildingRallyPick = false; this.linkPick = null; }
+      },
+      isPicking: () => this.formPick !== null,
+      centerOn: (x, y) => { this.cam.centerOn(x, y); this.cam.clamp(this.sim.grid.width, this.sim.grid.height); },
+      toast: (m, k) => this.hud.toast(m, k),
     });
     return hud;
   }
@@ -566,6 +584,7 @@ export class Game {
     this.rallyPick = false;
     this.buildingRallyPick = false;
     this.linkPick = null;
+    this.formPick = null;
     this.lineDrag = null;
     this.pings = [];
     this.outcomeReported = false;
@@ -629,10 +648,12 @@ export class Game {
       localSide: this.localSide ?? this.fog.viewer(),
       fog: this.fog.renderView(),
       pings: this.activePings(nowSec),
+      formations: this.formationView(),
     });
     this.effects.draw(this.ctx, this.cam, this.fog.viewer() ? this.fog.visibleAt : undefined);
     this.hud.update(this.selection);
     this.plan24?.update();
+    this.forms25?.update();
     this.minimap.update(now);
     this.updateTerrainTip();
     if (now - this.aiStatusAt > 200) {
@@ -640,7 +661,7 @@ export class Game {
       if (this.ais.length) this.updateAiStatus();
       this.updateNetStatus(now);
     }
-    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick || this.linkPick !== null ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
+    this.canvas.style.cursor = this.drag?.moved ? 'grabbing' : this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick || this.linkPick !== null || this.formPick ? 'crosshair' : this.hoverId != null ? 'pointer' : 'default';
   };
 
   /** Runs the simulation up to wall-clock `now` (ms): fixed ticks at `speed`, or lockstep ticks in network games. */
@@ -687,11 +708,29 @@ export class Game {
     this.effects.push(events, this.sim.state);
     this.hud.onEvents(events);
     this.pauseToasts(events);
+    this.formationToasts(events);
     for (const ai of this.ais) ai.onStep(events);
     if (!this.outcomeReported && this.sim.state.outcome !== 'playing') {
       this.outcomeReported = true;
       this.opts.onOutcome?.(verdictOf(this.sim.state.outcome, this.localSide) === 'win');
     }
+  }
+
+  /** Phase 25b: toasts for fired triggers and formations that arrived / made contact (throttled). */
+  private formationToasts(events: GameEvent[]): void {
+    if (!this.localSide || !formationsOn(this.sim.world.rules)) return;
+    const now = performance.now();
+    for (const ev of events) {
+      const s = eventToast(ev, this.localSide, this.sim.state, this.formToastAt, now);
+      if (s) this.hud.toast(t(s.key, s.params), s.kind);
+    }
+  }
+
+  /** Phase 25b: map overlay data (own formations) or undefined */
+  private formationView(): ReturnType<typeof formationOverlay> | undefined {
+    const f = this.forms25;
+    if (!f?.overlayOn || !this.localSide || !formationsOn(this.sim.world.rules)) return undefined;
+    return formationOverlay(this.sim.state, this.localSide, new Set(this.selection)) ?? undefined;
   }
 
   /** Phase 24b: short toasts for pause events (the panel itself is state-driven). */
@@ -853,7 +892,7 @@ export class Game {
         this.drag = { button: e.button, x: p.x, y: p.y, moved: false };
       } else if (e.button === 0) {
         if (this.terrainLineStart(p.x, p.y)) { /* 16b: line drag started */ }
-        else if (this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick || this.linkPick !== null) this.leftClick(p.x, p.y, e.shiftKey);
+        else if (this.buildDef || this.rallyPick || this.buildingRallyPick || this.orderPick || this.linkPick !== null || this.formPick) this.leftClick(p.x, p.y, e.shiftKey);
         else this.box = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, moved: false, shift: e.shiftKey };
       }
     });
@@ -923,6 +962,11 @@ export class Game {
         const type = e.code === 'KeyB' ? 'bombard' : 'watch';
         this.orderPick = this.orderPick?.type === type ? null : { type };
         if (this.orderPick) { this.buildDef = null; this.buildQueue = false; this.rallyPick = false; }
+      } else if (/^Digit[1-9]$/.test(e.code) && e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && this.localSide && formationsOn(this.sim.world.rules)) {
+        // 25b: Shift+Alt+digit selects the n-th formation
+        e.preventDefault();
+        const f = formationByIndex(formationsOf(this.sim.state, this.localSide), Number(e.code.slice(5)));
+        if (f) { this.selection = f.unitIds.filter((id) => this.alive(id)); this.orderPick = null; }
       } else if (/^Digit[1-9]$/.test(e.code) && this.groupKey(e)) {
         // handled: control group
       } else if (/^Digit[1-9]$/.test(e.code)) {
@@ -955,6 +999,13 @@ export class Game {
   }
 
   private leftClick(sx: number, sy: number, shift: boolean): void {
+    if (this.formPick) {
+      const m = this.cam.screenToWorld(sx, sy);
+      const cb = this.formPick;
+      this.formPick = null;
+      cb(Math.max(0, Math.min(this.sim.grid.width - 1, m.x)), Math.max(0, Math.min(this.sim.grid.height - 1, m.y)));
+      return;
+    }
     if (this.buildDef) {
       const g = this.ghost();
       if (g && g.valid && this.localSide) {
@@ -998,7 +1049,8 @@ export class Game {
 
   /** Esc / right click: leave the current map-click mode, else clear the selection. */
   private cancelMode(): void {
-    if (this.linkPick !== null) this.linkPick = null;
+    if (this.formPick) this.formPick = null;
+    else if (this.linkPick !== null) this.linkPick = null;
     else if (this.orderPick) this.orderPick = null;
     else if (this.buildDef) { this.buildDef = null; this.buildQueue = false; }
     else if (this.rallyPick) this.rallyPick = false;
@@ -1008,7 +1060,7 @@ export class Game {
 
   /** Right click without drag: cancel a mode; else with own units selected move them there (shift = attack-move); else deselect. */
   private rightClick(p: { x: number; y: number }, shift: boolean): void {
-    if (this.orderPick || this.buildDef || this.rallyPick || this.buildingRallyPick || this.linkPick !== null || !this.localSide) { this.cancelMode(); return; }
+    if (this.orderPick || this.buildDef || this.rallyPick || this.buildingRallyPick || this.linkPick !== null || this.formPick || !this.localSide) { this.cancelMode(); return; }
     // 16b: right click with an own barracks / airfield selected (and no orderable units) sets its rally point
     if (!this.orderableSelection().length) {
       const m = this.cam.screenToWorld(p.x, p.y);

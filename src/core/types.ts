@@ -330,6 +330,10 @@ export interface Trigger {
   then: { formationId: number; task: FormationTask }[];
   /** set when it fired (kept for the UI / plan view; fired triggers never fire again) */
   firedAt?: number;
+  /** 25a (core bookkeeping): state.time when added (a contact before that doesn't fire it) */
+  addedAt?: number;
+  /** 25a: `losses` — the formation's members when the trigger was added (losses = how many of them died) */
+  base?: EntityId[];
 }
 
 /** Phase 25: a named group of own units ("Alpha"). Members that die drop out; empty formations stay until disbanded. */
@@ -342,6 +346,15 @@ export interface Formation {
   status: 'idle' | 'moving' | 'arrived' | 'engaged' | 'empty';
   /** state.time of the last contact of any member */
   contactAt?: number;
+  /** 25a (core bookkeeping, not for the UI to set): where the last contact was (the enemy shooter / the target) — support aims there */
+  contact?: Vec2;
+  /** 25a: move task progress — leg 0 = the move itself, 1.. = sweep legs of onArrival 'clear'; done = onArrival applied */
+  leg?: number;
+  done?: boolean;
+  /** 25a: escort / support — the point last ordered (re-issued when it drifts) */
+  goal?: Vec2;
+  /** 25a: state.time of the last order batch (re-issue throttle) */
+  issuedAt?: number;
 }
 
 /** Phase 24: running score tally (only kept when rules.planning.enabled or rules.limit.time > 0). */

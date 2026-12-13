@@ -11,6 +11,7 @@ import { t } from '../i18n';
 import { hiddenFromViewer, productionEntries, siteInfo } from '../ui/site';
 import { upgradeProgress } from '../ui/ui17';
 import type { SupplyLine } from '../ui/ui23';
+import type { FormationOverlay } from '../ui/ui25';
 
 export interface EntitySnapshot {
   x: number;
@@ -104,6 +105,8 @@ export interface RenderOptions {
   fog?: FogView | null;
   /** phase 23b: attached-truck lines and storage supply-link arrows (own side) */
   supplyLines?: readonly SupplyLine[];
+  /** phase 25b: own formations overlay (centroids, goals, task links, trigger hints) */
+  formations?: FormationOverlay | null;
   /** phase 12e: just-given move orders, an expanding ring at the point (age in wall-clock seconds) */
   pings?: readonly { x: number; y: number; age: number; attack: boolean }[];
 }
@@ -282,6 +285,7 @@ export class Renderer {
     if (opt.fuelMark) this.drawFuelMark(cam, opt.fuelMark);
     this.drawFireMarks(src, cam, opt, pos, localSide);
     for (const pg of opt.pings ?? []) this.drawPing(cam, pg);
+    if (opt.formations) this.drawFormations(cam, opt.formations);
     if (opt.selectBox) this.drawSelectBox(opt.selectBox);
     ctx.restore();
   }
@@ -1581,6 +1585,62 @@ export class Renderer {
   }
 
   /** 18b: approximate fuel range on roads of the selected unit (empty tank = outer, retreat level = inner) */
+  /** Phase 25b: formation labels at the centroid, goal markers + lines, escort / support / supply and trigger hint links. */
+  private drawFormations(cam: Camera, ov: FormationOverlay): void {
+    const ctx = this.ctx;
+    const arrow = (px: number, py: number, qx: number, qy: number) => {
+      const ang = Math.atan2(qy - py, qx - px), mx = (px + qx) / 2, my = (py + qy) / 2;
+      ctx.beginPath();
+      ctx.moveTo(mx + Math.cos(ang) * 6, my + Math.sin(ang) * 6);
+      ctx.lineTo(mx + Math.cos(ang + 2.5) * 6, my + Math.sin(ang + 2.5) * 6);
+      ctx.lineTo(mx + Math.cos(ang - 2.5) * 6, my + Math.sin(ang - 2.5) * 6);
+      ctx.fill();
+    };
+    const COL = { escort: '90,170,255', support: '255,150,70', supply: '240,200,90', trigger: '200,200,200' } as const;
+    ctx.save();
+    ctx.lineWidth = 1.2;
+    for (const c of ov.circles) {
+      const p = cam.worldToScreen(c.x, c.y);
+      ctx.strokeStyle = 'rgba(255,120,110,0.6)';
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, c.radius * cam.scale, 0, Math.PI * 2); ctx.stroke();
+    }
+    for (const l of ov.links) {
+      const p = cam.worldToScreen(l.ax, l.ay), q = cam.worldToScreen(l.bx, l.by);
+      ctx.strokeStyle = ctx.fillStyle = `rgba(${COL[l.kind]},${l.kind === 'trigger' ? 0.4 : 0.7})`;
+      ctx.setLineDash(l.kind === 'trigger' ? [2, 5] : [7, 5]);
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+      ctx.setLineDash([]);
+      arrow(p.x, p.y, q.x, q.y);
+    }
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    for (const m of ov.marks) {
+      const p = cam.worldToScreen(m.x, m.y);
+      const col = m.status === 'engaged' ? '255,110,90' : m.status === 'arrived' ? '110,220,130' : '120,190,255';
+      if (m.goal) {
+        const g = cam.worldToScreen(m.goal.x, m.goal.y);
+        ctx.strokeStyle = ctx.fillStyle = `rgba(${col},0.75)`;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(g.x, g.y); ctx.stroke();
+        ctx.setLineDash([]);
+        if (m.goal.radius) { ctx.beginPath(); ctx.arc(g.x, g.y, m.goal.radius * cam.scale, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.beginPath(); ctx.moveTo(g.x, g.y - 8); ctx.lineTo(g.x + 6, g.y); ctx.lineTo(g.x, g.y + 8); ctx.lineTo(g.x - 6, g.y); ctx.closePath();
+        if (m.goal.attack) ctx.fill(); else ctx.stroke();
+        ctx.fillText(m.name, g.x, g.y - 12);
+      }
+      const label = `${m.name} ${m.count}`;
+      const w = ctx.measureText(label).width + 8;
+      ctx.fillStyle = m.selected ? 'rgba(40,60,90,0.9)' : 'rgba(10,15,25,0.7)';
+      ctx.fillRect(p.x - w / 2, p.y - 30, w, 15);
+      ctx.strokeStyle = `rgba(${col},0.9)`;
+      ctx.strokeRect(p.x - w / 2, p.y - 30, w, 15);
+      ctx.fillStyle = `rgb(${col})`;
+      ctx.fillText(label, p.x, p.y - 19);
+    }
+    ctx.restore();
+  }
+
   private drawReachRing(cam: Camera, rr: { x: number; y: number; empty: number; retreat: number }): void {
     const ctx = this.ctx;
     const c = cam.worldToScreen(rr.x, rr.y);

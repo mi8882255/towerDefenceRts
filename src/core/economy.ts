@@ -22,6 +22,7 @@ import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, h
 import { disembarkCommand, embarkCommand, killPassengers } from './transport';
 import { attachTrucksCommand, stockableTypes, supplyLinkCommand, supplyPriorityCommand } from './logistics';
 import { endByScoreCommand, pauseCommand, pauseRequestCommand } from './planning';
+import { detachOrdered, formationCommand } from './formations';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -394,7 +395,7 @@ function withHpDelta(ctx: SimContext, ents: Entity[], fn: () => void): void {
 export function roleAllows(cmd: Command, role: Role): boolean {
   if (role === 'structures') {
     return cmd.type !== 'spawnUnit' && cmd.type !== 'orderUnits' && cmd.type !== 'setRally' && cmd.type !== 'releaseSquad' &&
-      cmd.type !== 'setBuildingRally' && cmd.type !== 'embark' && cmd.type !== 'disembark';
+      cmd.type !== 'setBuildingRally' && cmd.type !== 'embark' && cmd.type !== 'disembark' && !FORMATION_CMDS.has(cmd.type);
   }
   if (role === 'units') return cmd.type !== 'build';
   return true;
@@ -404,7 +405,11 @@ export function applyCommand(ctx: SimContext, cmd: Command): void {
   const role = ctx.world.rules.roles?.[cmd.side];
   const reason = role && !roleAllows(cmd, role) ? 'role' : check(ctx, cmd);
   if (reason) ctx.events.push({ type: 'commandRejected', command: cmd, reason });
+  else if (ctx.state.formations) detachOrdered(ctx, cmd); // phase 25: an individual order takes units out of their formation
 }
+
+/** Phase 25 commands (formations.ts); a 'structures' role can't use them. */
+const FORMATION_CMDS = new Set<Command['type']>(['createFormation', 'editFormation', 'disbandFormation', 'setFormationTask', 'addTrigger', 'removeTrigger']);
 
 /** Executes the command; returns a rejection reason or null on success. */
 function check(ctx: SimContext, cmd: Command): string | null {
@@ -639,6 +644,8 @@ function check(ctx: SimContext, cmd: Command): string | null {
     case 'pause': return pauseCommand(ctx, cmd); // phase 24 (planning.ts)
     case 'pauseRequest': return pauseRequestCommand(ctx, cmd);
     case 'endByScore': return endByScoreCommand(ctx, cmd);
+    case 'createFormation': case 'editFormation': case 'disbandFormation':
+    case 'setFormationTask': case 'addTrigger': case 'removeTrigger': return formationCommand(ctx, cmd); // phase 25
     case 'setProduction': {
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side) return 'not your entity';

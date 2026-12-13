@@ -21,6 +21,16 @@ const STATIC: Record<string, Tr> = {
   'truck limit reached': { en: 'truck limit reached', ru: 'достигнут лимит грузовиков', uk: 'досягнуто ліміту вантажівок' },
   'not a depot': { en: 'not a depot', ru: 'это не склад', uk: 'це не склад' },
   'unknown ammo type': { en: 'unknown ammo type', ru: 'неизвестный тип боеприпасов', uk: 'невідомий тип боєприпасів' },
+  // phase 25: formations and operation triggers (formations.ts)
+  'formations disabled': { en: 'formations are turned off in this game', ru: 'подразделения в этой игре отключены', uk: 'підрозділи в цій грі вимкнено' },
+  'too many formations': { en: 'formation limit reached', ru: 'достигнут лимит подразделений', uk: 'досягнуто ліміту підрозділів' },
+  'invalid formation name': { en: 'the formation needs a name', ru: 'подразделению нужно имя', uk: 'підрозділу потрібна назва' },
+  'no units for formation': { en: 'no own units to form a formation', ru: 'нет своих юнитов для подразделения', uk: 'немає своїх юнітів для підрозділу' },
+  'unknown formation': { en: 'no such formation', ru: 'такого подразделения нет', uk: 'такого підрозділу немає' },
+  'invalid formation task': { en: 'invalid formation task', ru: 'неверная задача подразделения', uk: 'неправильне завдання підрозділу' },
+  'too many triggers': { en: 'operation limit reached', ru: 'достигнут лимит операций', uk: 'досягнуто ліміту операцій' },
+  'invalid trigger': { en: 'invalid operation condition', ru: 'неверное условие операции', uk: 'неправильна умова операції' },
+  'unknown trigger': { en: 'no such operation', ru: 'такой операции нет', uk: 'такої операції немає' },
   // phase 24: planning pauses / "Enough" (planning.ts)
   'planning pauses disabled': { en: 'planning pauses are turned off in this game', ru: 'паузы планирования в этой игре отключены', uk: 'паузи планування в цій грі вимкнено' },
   'pause already running': { en: 'a pause is already running', ru: 'пауза уже идёт', uk: 'пауза вже триває' },

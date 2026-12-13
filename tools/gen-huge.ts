@@ -33,6 +33,8 @@ for (const w of world.waves) {
 // (user 2026-12-13: try phase 24 on the big map first)
 world.rules.planning = { enabled: true, budget: 600, requestSeconds: 300 };
 world.rules.limit = { time: 7200, onTime: 'score' };
+// phase 25: formations and operation triggers — tried on the big map first
+world.rules.formations = { enabled: true, maxFormations: 20, maxTriggers: 40 };
 world.meta = {
   name: 'Duel: Vast Lands',
   author: 'mapgen',
