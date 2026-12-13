@@ -5,7 +5,9 @@
 import type { World } from '../core/schema';
 import { RelayClient, loadLastServer, saveLastServer, type StartMsg } from '../net/client';
 import { asFogOption, asVictoryOption, defaultRelayUrl, normalizeRelayUrl, type FogOption, type GameSetup, type VictoryOption, type WavesOption } from '../net/protocol';
+import type { Command, GameState } from '../core/types';
 import { parseWorld } from './sim-factory';
+import { sanitizeSetupResume } from './save24';
 import type { NetGameOptions } from './game';
 import { t } from '../i18n';
 
@@ -17,7 +19,9 @@ export interface NetDialogOptions {
   /** phase 10a: the host's fog / victory choice travels to the guest in the setup */
   fog?: FogOption;
   victory?: VictoryOption;
-  onStart: (world: World, net: NetGameOptions, launch: { waves: WavesOption; fog: FogOption; victory: VictoryOption }) => void;
+  /** phase 24b: host a saved game (state + pending commands travel in the setup; the guest sanitises them) */
+  resume?: { state: GameState; pending: Command[] };
+  onStart: (world: World, net: NetGameOptions, launch: { waves: WavesOption; fog: FogOption; victory: VictoryOption }, resume?: { state: GameState; pending: Command[] }) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -89,6 +93,12 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
       c.close();
       return;
     }
+    const resume = sanitizeSetupResume(start.setup);
+    if (resume === 'bad') {
+      setStatus(t('netd.badResume'), 'bad');
+      c.close();
+      return;
+    }
     c.onClose = null;
     client = null;
     close();
@@ -96,7 +106,7 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
       waves: start.setup.waves === 'off' ? 'off' : 'world',
       fog: asFogOption(start.setup.fog),
       victory: asVictoryOption(start.setup.victory),
-    });
+    }, resume ?? undefined);
   };
 
   const run = (fn: () => Promise<void>) => async () => {
@@ -125,6 +135,7 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
       waves: opts.waves,
       fog: opts.fog ?? 'world',
       victory: opts.victory ?? 'world',
+      ...(opts.resume ? { state: opts.resume.state, pending: opts.resume.pending } : {}),
     };
     const started = c.waitStart();
     const room = await c.host(setup);
@@ -149,7 +160,7 @@ export function openNetDialog(opts: NetDialogOptions): () => void {
   cancelBtn.addEventListener('click', cancel);
 
   const hostRow = el('div', 'set-inline');
-  hostRow.append(el('span', 'set-hint', t(opts.waves === 'off' ? 'netd.hostInfoNoWaves' : 'netd.hostInfo', { world: opts.worldLabel })), hostBtn);
+  hostRow.append(el('span', 'set-hint', opts.resume ? t('netd.resumeInfo', { world: opts.worldLabel }) : t(opts.waves === 'off' ? 'netd.hostInfoNoWaves' : 'netd.hostInfo', { world: opts.worldLabel })), hostBtn);
   const joinRow = el('div', 'set-inline');
   joinRow.append(el('span', 'set-label', t('netd.roomCode')), code, joinBtn);
 

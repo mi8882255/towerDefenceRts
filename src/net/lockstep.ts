@@ -7,6 +7,8 @@
  * then enemy (the core applies the two sides in a per-tick seeded order, so this gives no edge;
  * ARCHITECTURE 11f). Every `hashInterval` ticks both sides exchange stateHash() to detect desyncs.
  * Transport-agnostic: `send` and `receive` carry protocol messages (see protocol.ts).
+ * Phase 24: inputs are keyed by frame = tick + pausedFrames (a planning pause steps frames without advancing the tick); the
+ * protocol's `tick` fields (input / hash) carry this frame. Without pauses frame = tick.
  */
 import type { Side } from '../core/schema';
 import type { Command, GameEvent, GameState } from '../core/types';
@@ -33,6 +35,11 @@ export interface LockstepOptions {
 
 const MAX_CMDS_PER_TICK = 64;
 
+/** Phase 24: the lockstep frame index of a state (tick + frames stepped while paused). */
+export function frameOf(state: GameState): number {
+  return state.tick + (state.pausedFrames ?? 0);
+}
+
 export class Lockstep {
   readonly localSide: Side;
   readonly remoteSide: Side;
@@ -57,7 +64,7 @@ export class Lockstep {
     this.remoteSide = otherSide(opts.localSide);
     this.inputDelay = Math.max(1, opts.inputDelay ?? INPUT_DELAY);
     this.hashInterval = Math.max(1, opts.hashInterval ?? HASH_INTERVAL);
-    this.firstTick = opts.sim.state.tick + this.inputDelay;
+    this.firstTick = frameOf(opts.sim.state) + this.inputDelay;
     this.sentThrough = this.firstTick - 1;
   }
 
@@ -69,7 +76,7 @@ export class Lockstep {
 
   /** Sends the local input packets due up to the current tick + delay. */
   flush(): void {
-    const due = this.opts.sim.state.tick + this.inputDelay;
+    const due = frameOf(this.opts.sim.state) + this.inputDelay;
     while (this.sentThrough < due) {
       const tick = ++this.sentThrough;
       const cmds = this.local.splice(0, MAX_CMDS_PER_TICK);
@@ -94,13 +101,13 @@ export class Lockstep {
   ready(): boolean {
     if (this.peerLeft || this.opts.sim.state.outcome !== 'playing') return false;
     this.flush();
-    const t = this.opts.sim.state.tick;
+    const t = frameOf(this.opts.sim.state);
     return this.has(t, 'player') && this.has(t, 'enemy');
   }
 
   /** Which side's packet the current tick is waiting for, or null. */
   waitingFor(): Side | null {
-    const t = this.opts.sim.state.tick;
+    const t = frameOf(this.opts.sim.state);
     if (!this.has(t, this.remoteSide)) return this.remoteSide;
     if (!this.has(t, this.localSide)) return this.localSide;
     return null;
@@ -110,13 +117,13 @@ export class Lockstep {
   step(): GameEvent[] | null {
     if (!this.ready()) return null;
     const { sim } = this.opts;
-    const t = sim.state.tick;
+    const t = frameOf(sim.state);
     const slot = this.inputs.get(t);
     this.inputs.delete(t);
     for (const c of slot?.player ?? []) sim.enqueue(c);
     for (const c of slot?.enemy ?? []) sim.enqueue(c);
     const events = sim.step();
-    const now = sim.state.tick;
+    const now = frameOf(sim.state);
     if (now % this.hashInterval === 0) {
       const h = stateHash(sim.state);
       this.localHashes.set(now, h);
@@ -145,7 +152,7 @@ export class Lockstep {
     switch (m.t) {
       case 'input': {
         if (!Number.isInteger(m.tick) || !Array.isArray(m.cmds)) return true;
-        if (m.tick < this.opts.sim.state.tick) return true; // stale / duplicate
+        if (m.tick < frameOf(this.opts.sim.state)) return true; // stale / duplicate
         const slot = this.slot(m.tick);
         if (slot[this.remoteSide] !== undefined) return true;
         slot[this.remoteSide] = m.cmds

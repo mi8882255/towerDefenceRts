@@ -21,6 +21,7 @@ import { nearestPassableTile } from './terrain';
 import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, holdHere, sendToRally } from './orders';
 import { disembarkCommand, embarkCommand, killPassengers } from './transport';
 import { attachTrucksCommand, stockableTypes, supplyLinkCommand, supplyPriorityCommand } from './logistics';
+import { endByScoreCommand, pauseCommand, pauseRequestCommand } from './planning';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -635,6 +636,9 @@ function check(ctx: SimContext, cmd: Command): string | null {
     case 'attachTrucks': return attachTrucksCommand(ctx, cmd); // phase 23 (logistics.ts)
     case 'setSupplyLink': return supplyLinkCommand(ctx, cmd);
     case 'setSupplyPriority': return supplyPriorityCommand(ctx, cmd);
+    case 'pause': return pauseCommand(ctx, cmd); // phase 24 (planning.ts)
+    case 'pauseRequest': return pauseRequestCommand(ctx, cmd);
+    case 'endByScore': return endByScoreCommand(ctx, cmd);
     case 'setProduction': {
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side) return 'not your entity';

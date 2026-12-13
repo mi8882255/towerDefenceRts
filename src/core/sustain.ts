@@ -51,6 +51,7 @@ import { removeEntity } from './economy';
 import { entityStat, fuelRuleOn, hasInfiniteAmmo, rtsRules } from './stats';
 import { SUPPLY_RADIUS, isStore, linkReserve, needLists } from './logistics';
 import { routeCost } from './terrain';
+import { tallyDestroyed } from './score';
 import { endResupply, holdHere } from './orders';
 
 /** Air units turn home when the fuel left is at most this × the fuel needed to get there. */
@@ -329,6 +330,7 @@ function crash(ctx: SimContext, e: Entity): void {
   ctx.events.push({
     type: 'destroyed', entityId: e.id, defId: e.defId, kind: e.kind, side: e.side, x: e.x, y: e.y, cause: 'fuel',
   });
+  tallyDestroyed(ctx, e); // phase 24
   removeEntity(ctx, e.id);
 }
 

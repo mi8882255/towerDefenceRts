@@ -13,6 +13,7 @@ import { getDef, hasAbility, hasInfiniteAmmo, fuelRuleOn, effectiveStealth, enti
 import { removeEntity, syncWeaponStates } from './economy';
 import { targetPriority } from './movement';
 import { markDanger } from './danger';
+import { tallyDestroyed } from './score';
 import { guardSees, holdsFire, onFired, springAmbush, updateAmbushes } from './orders';
 
 const MISS_MIN = 0.5;
@@ -694,5 +695,6 @@ function finishKill(ctx: SimContext, target: Entity, sourceSide: Side): void {
     type: 'destroyed', entityId: target.id, defId: target.defId, kind: target.kind,
     side: target.side, x: target.x, y: target.y,
   });
+  tallyDestroyed(ctx, target); // phase 24
   removeEntity(ctx, target.id);
 }

@@ -21,6 +21,13 @@ const STATIC: Record<string, Tr> = {
   'truck limit reached': { en: 'truck limit reached', ru: 'достигнут лимит грузовиков', uk: 'досягнуто ліміту вантажівок' },
   'not a depot': { en: 'not a depot', ru: 'это не склад', uk: 'це не склад' },
   'unknown ammo type': { en: 'unknown ammo type', ru: 'неизвестный тип боеприпасов', uk: 'невідомий тип боєприпасів' },
+  // phase 24: planning pauses / "Enough" (planning.ts)
+  'planning pauses disabled': { en: 'planning pauses are turned off in this game', ru: 'паузы планирования в этой игре отключены', uk: 'паузи планування в цій грі вимкнено' },
+  'pause already running': { en: 'a pause is already running', ru: 'пауза уже идёт', uk: 'пауза вже триває' },
+  'no pause budget left': { en: 'no planning pause time left', ru: 'время пауз планирования исчерпано', uk: 'час пауз планування вичерпано' },
+  'no pause running': { en: 'the game is not paused', ru: 'игра не на паузе', uk: 'гра не на паузі' },
+  'no pause request': { en: 'there is no pause request to answer', ru: 'нет запроса паузы', uk: 'немає запиту паузи' },
+  'score ending disabled': { en: 'ending by score is turned off in this game', ru: 'завершение по очкам в этой игре отключено', uk: 'завершення за очками в цій грі вимкнено' },
   // phase 23: supply tools (logistics.ts)
   'attachments disabled': { en: 'attaching trucks is turned off in this world', ru: 'прикрепление грузовиков в этом мире отключено', uk: 'прикріплення вантажівок у цьому світі вимкнено' },
   'no trucks': { en: 'no trucks given', ru: 'не выбраны грузовики', uk: 'не вибрано вантажівок' },

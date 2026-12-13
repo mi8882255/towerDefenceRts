@@ -17,10 +17,18 @@ export interface SimLike {
   state: GameState;
   enqueue(cmd: Command): void;
   step(): GameEvent[];
+  /** phase 24b: save / resume (the real Simulation has both) */
+  pendingCommands?(): Command[];
 }
 
-export function createSim(world: World, seed = 1): SimLike {
-  return new Simulation(world, seed);
+/** `resume` = a saved game (phase 24b): the state is loaded (deep copy), its pending commands are enqueued again. */
+export function createSim(world: World, seed = 1, resume?: { state: GameState; pending: Command[] }): SimLike {
+  const sim = new Simulation(world, seed);
+  if (resume) {
+    sim.loadState(resume.state);
+    for (const c of resume.pending) sim.enqueue(c);
+  }
+  return sim;
 }
 
 // Optional import: the demo world may not exist yet. import.meta.glob yields {} when absent.

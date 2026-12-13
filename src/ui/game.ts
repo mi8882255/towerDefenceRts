@@ -5,7 +5,7 @@
  * any side marked 'ai' in the launch options; network games step through a Lockstep.
  */
 import type { Side, World } from '../core/schema';
-import type { Command, Entity, GameEvent } from '../core/types';
+import type { Command, Entity, GameEvent, GameState } from '../core/types';
 import { canPlace, coversResource } from '../core/grid';
 import { Camera } from '../render/camera';
 import { Effects } from '../render/effects';
@@ -36,6 +36,10 @@ import { FUEL_RGB, cycleNext, groupVerdict, placeBlockReason, rallyVerdict, reac
 import { localizeReason } from '../i18n/reasons';
 import { FogOfWar, fogControls } from './fog';
 import type { Fog } from '../core/schema';
+import { Plan24 } from './hud24';
+import { openDisconnectDialog } from './dialog24';
+import { downloadSave, makeSave, resumePause, storeSave, type Save24 } from './save24';
+import { verdictOf } from './ui24';
 
 const MAX_STEPS_PER_FRAME = 40;
 const KEY_PAN_SPEED = 900; // px/s
@@ -66,6 +70,8 @@ export interface GameOptions {
   /** network game (the launch's 'remote' side is the peer) */
   net?: NetGameOptions;
   seed?: number;
+  /** phase 24b: continue a saved game (sanitised state + pending commands); starts in a 'resume' pause until both sides are ready */
+  resume?: { state: GameState; pending: Command[] };
   /** arcade: offered on the victory banner */
   next?: { label: string; start: () => void };
   /** called once when the game ends, from the local side's point of view (spectator: player's) */
@@ -156,6 +162,9 @@ export class Game {
   /** open help / encyclopedia / briefing modal */
   private closeModal: (() => void) | null = null;
   private outcomeReported = false;
+  /** phase 24b: planning pause / limit / Enough panel (a child of the HUD root) */
+  private plan24: Plan24 | null = null;
+  private closeDisconnect: (() => void) | null = null;
   /** phase 10a: fog of war of the local side (spectator: of the chosen side) */
   private fog: FogOfWar;
 
@@ -164,7 +173,8 @@ export class Game {
     this.world = launchWorld(world, this.launch);
     this.localSide = opts.net ? opts.net.side
       : this.launch.player === 'human' ? 'player' : this.launch.enemy === 'human' ? 'enemy' : null;
-    this.sim = createSim(this.world, opts.net?.seed ?? opts.seed ?? 1);
+    this.sim = createSim(this.world, opts.net?.seed ?? opts.seed ?? 1, opts.resume);
+    if (opts.resume) resumePause(this.sim.state);
     this.fog = new FogOfWar(() => this.sim, this.localSide, this.world.rules.fog);
     container.classList.add('game-screen');
     this.canvas = document.createElement('canvas');
@@ -214,6 +224,7 @@ export class Game {
     this.ais = [];
     this.closeSettings?.();
     this.closeModal?.();
+    this.closeDisconnect?.();
     this.ro.disconnect();
     for (const d of this.disposers) d();
     this.hud.destroy();
@@ -252,7 +263,7 @@ export class Game {
 
   private makeHud(): Hud {
     const anyAi = this.launch.player === 'ai' || this.launch.enemy === 'ai';
-    return new Hud(this.container, this.sim, {
+    const hud = new Hud(this.container, this.sim, {
       getBuild: () => this.buildDef,
       getBuildQueue: () => this.buildQueue,
       setBuild: (id, queue) => this.setBuild(id, queue),
@@ -295,6 +306,39 @@ export class Game {
       topExtra: () => fogControls(this.fog, { net: !!this.opts.net, spectator: this.localSide === null, onLevel: (f) => this.setFogLevel(f) }),
       moneySide: () => this.fog.viewer(),
       visibleAt: this.fog.visibleAt,
+    });
+    this.plan24 = new Plan24(hud.root, {
+      sim: () => this.sim, side: this.localSide, issue: this.issue, sideName,
+      save: () => this.saveGame(), download: () => downloadSave(this.makeSaveRecord(), 'td-save'),
+    });
+    return hud;
+  }
+
+  /** Phase 24b: the running game as a save record (world as launched, state, pending commands, launch options). */
+  private makeSaveRecord(): Save24 {
+    return makeSave({
+      world: this.world, seed: this.opts.net?.seed ?? this.opts.seed ?? 1, state: this.sim.state,
+      pending: this.sim.pendingCommands?.() ?? [], launch: this.launch, side: this.localSide,
+    });
+  }
+
+  /** Saves to localStorage ("continue later"); false + a hint when the storage is full (use the file download). */
+  private saveGame(): boolean {
+    const ok = storeSave(this.makeSaveRecord());
+    this.hud.toast(ok ? t('sv24.saved') : t('sv24.quota'), ok ? 'good' : 'warn');
+    return ok;
+  }
+
+  /** Phase 24b: the other player is gone — finish with stats, save for later, or leave. */
+  private showDisconnect(message: string): void {
+    if (this.closeDisconnect || this.exited) return;
+    this.closeDisconnect = openDisconnectDialog({
+      message, state: () => this.sim.state, defs: this.sim.defs, side: this.localSide, sideName,
+      onSave: () => {
+        if (this.saveGame()) this.exit();
+        else { downloadSave(this.makeSaveRecord(), 'td-save'); this.exit(); }
+      },
+      onLeave: () => this.exit(),
     });
   }
 
@@ -383,14 +427,14 @@ export class Game {
       },
       onChat: (text) => chat.add({ kind: 'ai', who: t('net.opponentWho', { side: peer }), text, time: this.sim.state.time }),
       onPeerLeft: () => {
-        if (this.sim.state.outcome === 'playing') this.exit(t('net.opponentLeftGame'));
+        if (this.sim.state.outcome === 'playing') this.showDisconnect(t('net.opponentLeftGame'));
         else chat.add({ kind: 'system', text: t('net.opponentLeft'), time: this.sim.state.time });
       },
       onError: (m) => chat.add({ kind: 'error', text: t('net.serverError', { m }), time: this.sim.state.time }),
     });
     this.lockstep = ls;
     net.client.onClose = () => {
-      if (this.sim.state.outcome === 'playing') this.exit(t('net.connectionLost'));
+      if (this.sim.state.outcome === 'playing') this.showDisconnect(t('net.connectionLost'));
       else chat.add({ kind: 'system', text: t('net.disconnected'), time: this.sim.state.time });
     };
     net.client.setHandler((m) => { this.lockstep?.receive(m); });
@@ -588,6 +632,7 @@ export class Game {
     });
     this.effects.draw(this.ctx, this.cam, this.fog.viewer() ? this.fog.visibleAt : undefined);
     this.hud.update(this.selection);
+    this.plan24?.update();
     this.minimap.update(now);
     this.updateTerrainTip();
     if (now - this.aiStatusAt > 200) {
@@ -623,8 +668,10 @@ export class Game {
       if (stalled && steps === 0) this.acc = Math.min(this.acc, tickDt * 1.5); // don't render-extrapolate while waiting
       return;
     }
-    if (this.speed <= 0) return;
-    this.acc += realDt * this.speed;
+    // phase 24: a planning pause only counts frames, and the sim has to keep stepping for commands to apply (also at speed 0)
+    const paused = !!this.sim.state.pause;
+    if (this.speed <= 0 && !paused) return;
+    this.acc += realDt * (paused ? 1 : this.speed);
     let steps = 0;
     while (this.acc >= tickDt && steps < MAX_STEPS_PER_FRAME) {
       this.prev = snapshot(this.sim.state);
@@ -639,11 +686,23 @@ export class Game {
     this.effects.update(nowSec);
     this.effects.push(events, this.sim.state);
     this.hud.onEvents(events);
+    this.pauseToasts(events);
     for (const ai of this.ais) ai.onStep(events);
     if (!this.outcomeReported && this.sim.state.outcome !== 'playing') {
       this.outcomeReported = true;
-      const winner = this.sim.state.outcome === 'won' ? 'player' : 'enemy';
-      this.opts.onOutcome?.(winner === (this.localSide ?? 'player'));
+      this.opts.onOutcome?.(verdictOf(this.sim.state.outcome, this.localSide) === 'win');
+    }
+  }
+
+  /** Phase 24b: short toasts for pause events (the panel itself is state-driven). */
+  private pauseToasts(events: GameEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === 'paused') this.hud.toast(t('pz24.toastPaused'), 'warn');
+      else if (ev.type === 'resumed') this.hud.toast(t('pz24.toastResumed'), 'good');
+      else if (ev.type === 'pauseAsked' && ev.side !== this.localSide) {
+        const key = ev.what === 'pause' ? 'pz24.toastAsked' : ev.what === 'extend' ? 'pz24.toastExtend' : 'pz24.toastEnd';
+        this.hud.toast(t(key, { side: sideName(ev.side) }), 'warn');
+      }
     }
   }
 

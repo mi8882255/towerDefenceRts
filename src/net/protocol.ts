@@ -42,6 +42,9 @@ export interface GameSetup {
   /** phase 10a (optional: older hosts send none = 'world') */
   fog?: FogOption;
   victory?: VictoryOption;
+  /** phase 24b: a saved game to continue (GameState + commands enqueued but not yet stepped); the guest sanitises both */
+  state?: unknown;
+  pending?: unknown;
 }
 
 const FOG_OPTIONS: readonly FogOption[] = ['world', 'off', 'territory', 'vision'];

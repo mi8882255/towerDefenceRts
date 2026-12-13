@@ -3,6 +3,7 @@
 import './ui/style.css';
 import type { World, WorldInput } from './core/schema';
 import { Game, type NetGameOptions } from './ui/game';
+import type { Command, GameState } from './core/types';
 import { asFogOption, asVictoryOption, type FogOption, type LaunchOptions, type VictoryOption, type WavesOption } from './net/protocol';
 import { openNetDialog } from './ui/net-dialog';
 import { getDefaultWorld, parseWorld } from './ui/sim-factory';
@@ -14,6 +15,7 @@ import { langSwitcher } from './ui/lang-switch';
 import { openEncyclopedia } from './ui/help-view';
 import { buildDefIndex } from './core/defs';
 import { arcadeLevels, isLevelOpen, loadProgress, markCompleted } from './ui/arcade';
+import { clearStoredSave, loadStoredSave, parseSaveText, type LoadedSave } from './ui/save24';
 import { randomMapScreen } from './ui/randommap';
 import { markSimpleCompleted, nextInSeries, simpleLevels, simpleScreen } from './ui/simple';
 
@@ -166,6 +168,12 @@ function showMenu(message?: { text: string; details?: string[] }): void {
   );
   const buttons = el('div', 'menu-buttons');
   const levels = arcadeLevels();
+  const stored = loadStoredSave();
+  if (stored?.save) {
+    const sv = stored.save;
+    const when = sv.savedAt ? new Date(sv.savedAt).toLocaleString(getLang()) : '';
+    buttons.append(button(t('sv24.continue', { when }), () => openContinue(sv), 'primary'));
+  }
   buttons.append(
     button(t('menu.playDemo'), () => startGame(getDefaultWorld().world, launchOf(choice)), 'primary'),
     button(levels.length ? t('menu.arcadeN', { n: levels.length }) : t('menu.arcade'), showArcade),
@@ -182,11 +190,12 @@ function showMenu(message?: { text: string; details?: string[] }): void {
     button(t('menu.encyclopedia'), () => openEncyclopedia({ world: demo, defs: buildDefIndex(demo), side: null })),
     button(t('menu.editor'), showEditorChooser),
     button(t('menu.import'), () => importWorld(launchOf(choice))),
+    button(t('sv24.load'), loadSaveFile),
     button(t('menu.settings'), () => openSettingsDialog()),
   );
   menu.append(buttons);
   menu.append(el('div', 'muted small-text', t('menu.demoSource', { source })));
-  const msgs = message ?? (errors.length ? { text: t('menu.demoInvalid'), details: errors } : undefined);
+  const msgs = message ?? (stored && !stored.save ? { text: t('sv24.invalid'), details: stored.errors } : undefined) ?? (errors.length ? { text: t('menu.demoInvalid'), details: errors } : undefined);
   if (msgs) menu.append(errorBox(msgs.text, msgs.details));
   app.append(menu);
 }
@@ -395,14 +404,69 @@ function startGame(world: World, launch: LaunchOptions): void {
   game = new Game(screen, world, { onExit: exitToMenu, launch });
 }
 
-function startNetGame(world: World, net: NetGameOptions, o: Pick<LaunchOptions, 'waves' | 'fog' | 'victory'>): void {
+// ---------------------------------------------------------------- continue a saved game (phase 24b, ui/save24.ts)
+
+/** Saved launch options for a local game: the remote peer becomes the computer. */
+function localLaunchOf(save: LoadedSave): LaunchOptions {
+  const c = (v: LaunchOptions['player']) => (v === 'remote' ? 'ai' : v);
+  return { ...save.launch, player: c(save.launch.player), enemy: c(save.launch.enemy) };
+}
+
+function startSavedGame(save: LoadedSave): void {
+  clear();
+  const screen = el('div', 'screen');
+  app.append(screen);
+  game = new Game(screen, save.world, {
+    onExit: exitToMenu, launch: localLaunchOf(save), seed: save.seed, worldAi: true, resume: { state: save.state, pending: save.pending },
+  });
+}
+
+/** Chooser: continue here / host online / delete the save. */
+function openContinue(save: LoadedSave): void {
+  const overlay = el('div', 'modal-overlay');
+  const box = el('div', 'modal panel');
+  overlay.append(box);
+  const close = () => overlay.remove();
+  const row = el('div', 'row');
+  row.append(
+    button(t('sv24.local'), () => { close(); startSavedGame(save); }, 'primary'),
+    button(t('sv24.host'), () => {
+      close();
+      openNetDialog({
+        world: save.world, worldLabel: locMeta(save.world.meta, 'name'), waves: save.launch.waves, fog: save.launch.fog, victory: save.launch.victory,
+        resume: { state: save.state, pending: save.pending }, onStart: startNetGame,
+      });
+    }),
+    button(t('sv24.delete'), () => { close(); clearStoredSave(); showMenu(); }, 'ghost'),
+    button(t('ui.cancel'), close, 'ghost'),
+  );
+  box.append(el('h2', '', t('sv24.title')), row);
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+  document.body.append(overlay);
+}
+
+function loadSaveFile(): void {
+  const input = el('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.addEventListener('change', async () => {
+    const f = input.files?.[0];
+    if (!f) return;
+    const r = parseSaveText(await f.text());
+    if (r.save) openContinue(r.save);
+    else showMenu({ text: t('sv24.notJson', { file: f.name }), details: r.errors });
+  });
+  input.click();
+}
+
+function startNetGame(world: World, net: NetGameOptions, o: Pick<LaunchOptions, 'waves' | 'fog' | 'victory'>, resume?: { state: GameState; pending: Command[] }): void {
   clear();
   const screen = el('div', 'screen');
   app.append(screen);
   const launch: LaunchOptions = net.side === 'player'
     ? { player: 'human', enemy: 'remote', ...o }
     : { player: 'remote', enemy: 'human', ...o };
-  game = new Game(screen, world, { onExit: exitToMenu, launch, net });
+  game = new Game(screen, world, { onExit: exitToMenu, launch, net, resume });
 }
 
 document.title = t('menu.title');

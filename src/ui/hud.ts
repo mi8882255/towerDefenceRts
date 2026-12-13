@@ -29,6 +29,8 @@ import { ownAttackEvents, foldAlert, activeAlert, type AttackAlert, toggleStockT
 import {
   PRIORITIES, attachSplit, attachedAmong, canFeed, groupPriority, linkInfo, prioritizable, supplyFlags, supplySig, supplyTruckCount, type Priority,
 } from './ui23';
+import { showSummary, verdictKey, verdictOf } from './ui24';
+import { scoreTable } from './dialog24';
 import { stockableTypes } from '../core/logistics';
 import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
@@ -1195,27 +1197,36 @@ export class Hud {
   }
 
   private renderOutcome(): void {
-    const o = this.sim.state.outcome;
-    if (o === this.keys.outcome) return;
-    this.keys.outcome = o;
+    const { state } = this.sim;
+    const o = state.outcome;
+    const okey = `${o}|${state.endedBy ?? ''}`;
+    if (okey === this.keys.outcome) return;
+    this.keys.outcome = okey;
     if (o === 'playing') {
       this.banner.classList.add('hidden');
       return;
     }
-    // state.outcome is from the player side's point of view
-    const winner: Side = o === 'won' ? 'player' : 'enemy';
+    // state.outcome is from the player side's point of view; 'draw' (phase 24) has no winner
     const side = this.side;
-    const won = side ? winner === side : true;
-    const cls = won ? 'won' : 'lost';
-    const title = side ? (won ? t('hud.victory') : t('hud.defeat')) : t('hud.wins', { side: sideName(winner) });
+    const verdict = verdictOf(o, side);
+    const winner: Side = o === 'won' ? 'player' : 'enemy';
+    const won = verdict === 'win' || (verdict === null);
+    const cls = verdict === 'draw' ? 'draw' : won ? 'won' : 'lost';
+    let title: string;
+    if (verdict === 'draw') title = t(verdictKey('draw', state.endedBy));
+    else if (side) title = state.endedBy ? t(verdictKey(verdict ?? 'win', state.endedBy)) : won ? t('hud.victory') : t('hud.defeat');
+    else title = t('hud.wins', { side: sideName(winner) });
     const next = side && won ? this.opts.next : undefined;
     this.banner.className = `banner ${cls}`;
-    this.banner.replaceChildren(
-      h('div', { class: 'banner-title', text: title }),
+    const parts: (HTMLElement | false)[] = [h('div', { class: 'banner-title', text: title })];
+    if (state.endedBy) parts.push(h('div', { class: 'end24-note', text: t(state.endedBy === 'time' ? 'end24.time' : 'end24.agreed') }));
+    if (showSummary(state)) parts.push(scoreTable(state, this.sim.defs, sideName));
+    parts.push(
       h('div', { class: 'row center' },
         next && btn(next.label, () => next.start(), { class: 'primary' }),
         !this.opts.net && btn(t('hud.restart'), () => this.cb.restart()),
         btn(t('hud.mainMenu'), () => this.cb.exit(), { class: 'ghost' })),
     );
+    this.banner.replaceChildren(...parts as HTMLElement[]);
   }
 }

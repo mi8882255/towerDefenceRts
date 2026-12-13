@@ -19,6 +19,7 @@ import { computePath, moveAlongPath, unitPathMode } from './movement';
 import { endRetreat, holdHere } from './orders';
 import { entityStat } from './stats';
 import { tileCost, unitMobility } from './terrain';
+import { tallyDestroyed } from './score';
 
 const EPS = 1e-9;
 /** A boarder this close (tiles, centre to centre) to its transport gets in. */
@@ -300,6 +301,7 @@ export function killPassengers(ctx: SimContext, t: Entity): EntityId[] {
     delete st.embarked![id];
     p.hp = 0;
     ctx.events.push({ type: 'destroyed', entityId: id, defId: p.defId, kind: p.kind, side: p.side, x: t.x, y: t.y, cause: 'transport' });
+    tallyDestroyed(ctx, p); // phase 24
     dead.push(id);
   }
   if (st.embarked && Object.keys(st.embarked).length === 0) delete st.embarked;

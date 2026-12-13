@@ -1,6 +1,6 @@
 /**
  * Simulation orchestrator. One step() = one fixed tick:
- * commands (sides in coinSide order) → queues (same order) → production (same order) → economy → construction → upkeep (income, repair) → waves → transports → logistics → sustain → units → combat → projectiles → outcome.
+ * commands (sides in coinSide order) → [phase 24: paused → pause bookkeeping + outcome only] → queues (same order) → production (same order) → economy → construction → upkeep (income, repair) → waves → transports → logistics → sustain → units → combat → projectiles → outcome.
  */
 import type { Side, World } from './schema';
 import type { Command, DefIndex, GameEvent, GameState, Grid, SimContext } from './types';
@@ -18,6 +18,8 @@ import { updateTransports } from './transport';
 import { updateUnits } from './movement';
 import { outOfBattle, updateSustain } from './sustain';
 import { updateCombat, updateProjectiles } from './combat';
+import { endAgreed, updatePause } from './planning';
+import { scoreVerdict } from './score';
 
 const SPATIAL_CELL = 4;
 /** Unit behaviours that don't count as remaining enemies for the waves-cleared win. */
@@ -156,6 +158,15 @@ export class Simulation {
     const first = coinSide(this.state);
     for (const c of cmds) if (c.side === first) applyCommand(ctx, c);
     for (const c of cmds) if (c.side !== first) applyCommand(ctx, c);
+    // Phase 24: a planning pause (incl. one a command of this frame started) — pause bookkeeping only: no system runs,
+    // tick / time stay, pausedFrames counts the frame. Ending by score ("Enough" from both) is checked during a pause too.
+    if (this.state.pause) {
+      updatePause(ctx);
+      this.state.pausedFrames = (this.state.pausedFrames ?? 0) + 1;
+      this.checkOutcome(ctx, true);
+      this.syncGridVersion();
+      return events;
+    }
     // Phase 12: each side's queue (commands waiting for money), same order.
     updateQueue(ctx, first);
     updateQueue(ctx, first === 'player' ? 'enemy' : 'player');
@@ -183,8 +194,10 @@ export class Simulation {
     return events;
   }
 
-  private checkOutcome(ctx: SimContext): void {
+  /** `paused`: a paused frame (time does not advance; otherwise the time after this step counts for the limit). */
+  private checkOutcome(ctx: SimContext, paused = false): void {
     let outcome: GameState['outcome'] = 'playing';
+    let endedBy: GameState['endedBy'];
     const lostHq = (side: Side) => this.hadHq[side] && !this.hasHq(side);
     const pLost = lostHq('player'), eLost = lostHq('enemy');
     // Both HQs fell on the same tick (simultaneous fire): the per-tick coin decides, not the side.
@@ -197,9 +210,21 @@ export class Simulation {
       !Object.values(this.state.entities).some((e) => e.side === 'enemy' && e.kind === 'unit' && !outOfBattle(e) &&
         !NON_COMBAT.has(this.defs.units.get(e.defId)?.behavior ?? ''))) {
       outcome = 'won';
+    } else {
+      // Phase 24: time limit (state.time after this step ≥ rules.limit.time), then "Enough" asked by both sides.
+      const limit = this.world.rules.limit;
+      const now = paused ? this.state.time : (this.state.tick + 1) * ctx.dt;
+      if (limit && limit.time > 0 && now >= limit.time - 1e-9) {
+        outcome = limit.onTime === 'draw' ? 'draw' : scoreVerdict(ctx);
+        endedBy = 'time';
+      } else if (endAgreed(this.state)) {
+        outcome = scoreVerdict(ctx);
+        endedBy = 'agreed';
+      }
     }
     if (outcome !== 'playing') {
       this.state.outcome = outcome;
+      if (endedBy) this.state.endedBy = endedBy;
       ctx.events.push({ type: 'outcome', outcome });
     }
   }
