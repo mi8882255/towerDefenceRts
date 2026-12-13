@@ -3,6 +3,8 @@
  * the other by the ScriptedAi; the game lives in a directory of save files between calls.
  *
  *   npx tsx tools/duel.ts init <world.json> --side player --seed N --out <dir> [--fog off|territory|vision]
+ *   (init also: --limit <s> time limit with score verdict, --planning enable planning pauses; commands pause {action start|ready|unready},
+ *    pauseRequest {action ask|accept|decline}, endByScore {action ask|cancel}; the AI side answers pauses / "Enough" automatically; a SCORE: line shows score + time left + pause)
  *   npx tsx tools/duel.ts step <dir> [--cmds cmds.json | --cmds '<inline JSON>'] [--sec 30] [--full]
  *   npx tsx tools/duel.ts map  <dir> [x0 y0 x1 y1]      ASCII map with structures/units
  *   npx tsx tools/duel.ts view <dir>                     full AiView of my side (JSON)
@@ -27,6 +29,8 @@ import { computeVisibility } from '../src/core/visibility';
 import { entityStat, makeStatContext } from '../src/core/stats';
 import { ScriptedAi } from '../src/ai/scripted';
 import { buildAiView, opponentOf } from '../src/ai/view';
+import { respondToPause } from '../src/ai/pause';
+import { scoreOf, scoreRulesOn } from '../src/core/score';
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -123,6 +127,10 @@ function advance(g: Game, seconds: number, mine: Command[] = []): GameEvent[] {
   const dt = 1 / world.rules.tickRate;
   const out: GameEvent[] = [];
   for (let i = 0; i < n && sim.state.outcome === 'playing'; i++) {
+    // phase 24c: in a planning pause hand control back after one frame (paused frames drain the budget; give orders, then send pause ready)
+    if (i > 0 && sim.state.pause) break;
+    // phase 24c: the AI answers pauses / "Enough" every frame (its think interval is game time, which stops in a pause)
+    if (!meta.selfplay && (sim.state.pause || sim.state.pauseRequest || sim.state.endRequest)) for (const c of respondToPause(sim.state, aiSide)) sim.enqueue(c);
     // think before the step, so no command is left in the sim queue at save time (the queue is not part of GameState; see Simulation.pendingCommands)
     if (!meta.selfplay && sim.state.time >= meta.nextThinkAt - 1e-9) {
       meta.nextThinkAt = sim.state.time + world.ai.thinkInterval;
@@ -293,6 +301,15 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       c.entityIds = (c.entityIds as unknown[]).filter((id) => mineId(id));
       if (!(c.entityIds as unknown[]).length) return { err: 'no entityIds mine/alive' };
       if (!['high', 'normal', 'low'].includes(String(c.priority))) return { err: 'priority must be high/normal/low' };
+      break;
+    case 'pause': // phase 24c: {action: start|ready|unready}
+      if (!['start', 'ready', 'unready'].includes(String(c.action))) return { err: 'action must be start/ready/unready' };
+      break;
+    case 'pauseRequest': // {action: ask|accept|decline}
+      if (!['ask', 'accept', 'decline'].includes(String(c.action))) return { err: 'action must be ask/accept/decline' };
+      break;
+    case 'endByScore': // {action: ask|cancel}
+      if (!['ask', 'cancel'].includes(String(c.action))) return { err: 'action must be ask/cancel' };
       break;
     default:
       return { err: `unknown command type ${c.type}` };
@@ -475,6 +492,17 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
   if (view.fuel) vbits.push(`fuel u${view.fuel.units} low${view.fuel.low} dry${view.fuel.dry} stock${view.fuel.stock}`);
   if (full) vbits.push(`research ${view.research.map((r) => `${r.id}:${r.cost}`).join(' ')} | units ${view.units.map((u) => `${u.id}:${u.cost}${u.needs ? '@' + u.needs : ''}`).join(' ')} | towers ${view.towers.map((t) => `${t.id}:${t.cost}`).join(' ')}`);
   lines.push('VIEW: ' + vbits.join(' | '));
+  if (scoreRulesOn(world.rules) || sim.state.pause) {
+    // phase 24c: score (killed/lost/assets/total), time left of the limit, pause state, "Enough" requests
+    const sc = (s2: Side) => { const b = scoreOf(sim, s2); return `${s2 === me ? 'me' : 'opp'} ${r0(b.total)} (kill ${r0(b.killed)} lost ${r0(b.lost)} assets ${r0(b.assets)})`; };
+    const p = sim.state.pause, lim = world.rules.limit.time;
+    lines.push(`SCORE: ${sc(me)} | ${sc(opp)}` + (lim > 0 ? ` | time left ${r0(Math.max(0, lim - sim.state.time))}s of ${lim}` : '') +
+      (world.rules.planning.enabled ? ` | pause budget me ${r0(sim.state.pauseBudget?.[me] ?? world.rules.planning.budget)}s opp ${r0(sim.state.pauseBudget?.[opp] ?? world.rules.planning.budget)}s` : '') +
+      (p ? ` | PAUSED ${p.kind}${p.by ? ' by ' + (p.by === me ? 'me' : 'opp') : ''} ready me=${p.ready[me]} opp=${p.ready[opp]}${p.left !== undefined ? ' left ' + r0(p.left) + 's' : ''}${p.extendBy ? ' extend asked by ' + (p.extendBy === me ? 'me' : 'opp') : ''}` : '') +
+      (sim.state.pauseRequest ? ` | pause requested by ${sim.state.pauseRequest === me ? 'me' : 'opp'}` : '') +
+      (sim.state.endRequest?.length ? ` | Enough asked by ${sim.state.endRequest.map((x) => (x === me ? 'me' : 'opp')).join('+')}` : '') +
+      (sim.state.endedBy ? ` | ENDED BY ${sim.state.endedBy}` : ''));
+  }
   lines.push(`TOTAL: killed ${Object.values(meta.stats.kills).reduce((a, b) => a + b, 0)} lost ${Object.values(meta.stats.losses).reduce((a, b) => a + b, 0)} (${fmtCounts(meta.stats.losses)}) spent ${r0(meta.stats.spent)} enemyMoney ${r0(sim.state.sides[opp].money)}`);
   return lines.join('\n');
 }
@@ -540,6 +568,9 @@ function main(): void {
     mkdirSync(out, { recursive: true });
     const world = loadWorld(worldPath);
     const fog = strOpt('--fog');
+    const lim = numOpt('--limit', 0); // phase 24c: game time limit, score verdict
+    if (lim > 0) world.rules.limit = { time: lim, onTime: 'score' };
+    if (args.includes('--planning')) world.rules.planning.enabled = true;
     if (fog === 'off' || fog === 'territory' || fog === 'vision') world.rules.fog = fog;
     writeFileSync(join(out, 'world.json'), JSON.stringify(world));
     const sim = new Simulation(world, seed);

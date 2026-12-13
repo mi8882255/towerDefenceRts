@@ -29,6 +29,10 @@ for (const w of world.waves) {
   w.groups[0].count = EXTRA_BUILDERS;
   w.builds.push({ defId: 'field_depot', x: mirrored ? world.map.width - 1 - FWD_X : FWD_X, y: FWD_Y });
 }
+// phase 24c: the big map is played for score: 2 hours of game time, then the higher score wins; planning pauses only here for now
+// (user 2026-12-13: try phase 24 on the big map first)
+world.rules.planning = { enabled: true, budget: 600, requestSeconds: 300 };
+world.rules.limit = { time: 7200, onTime: 'score' };
 world.meta = {
   name: 'Duel: Vast Lands',
   author: 'mapgen',

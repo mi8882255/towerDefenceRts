@@ -6,6 +6,7 @@
  */
 import type { Side } from '../core/schema';
 import type { Command, GameEvent } from '../core/types';
+import { respondToPause } from './pause';
 import { buildAiView } from './view';
 import type { AiMode } from './settings';
 import type { AiController, AiSimRef } from './types';
@@ -99,6 +100,8 @@ export class AiRunner {
     if (this.disposed) return;
     if (this.pending.size) this.settle(events);
     const st = this.opts.sim.state;
+    // phase 24c: planning-pause / "Enough" answers every frame (game time stands still in a pause), not via the controller
+    for (const c of respondToPause(st, this.side)) this.opts.sim.enqueue(c);
     if (st.outcome !== 'playing' || st.time < this.nextAt) return;
     this.nextAt = st.time + this.opts.thinkInterval;
     if (this.busy) {

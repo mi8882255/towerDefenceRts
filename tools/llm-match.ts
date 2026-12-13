@@ -5,6 +5,7 @@
  *
  *   npm run match -- [--games 5] [--hours 2] [--max-game 1800] [--think 20] [--world file.json]
  *                    [--out DIR] [--seed0 101] [--timeout 90] [--keep-lessons] [--endpoint URL] [--model ID]
+ *                    [--limit S]   (game time limit, the game ends by score)
  *                    [--scripted player|enemy]   (that side = built-in ScriptedAi, the other = LLM)
  *
  * The API key is read at run time from ~/.config/ask-local/omlx.key (or env LLM_KEY / LLM_KEY_FILE); it is never logged.
@@ -22,13 +23,16 @@ import { ScriptedAi } from '../src/ai/scripted';
 import { LlmAi } from '../src/ai/llm';
 import { apiUrl, authHeaders, fetchTransport } from '../src/ai/transport';
 import type { AiDecision } from '../src/ai/types';
+import { respondToPause } from '../src/ai/pause';
+import { scoreOf } from '../src/core/score';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const opt = (name: string, def: string): string => { const i = args.indexOf(name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : def; };
 const GAMES = Number(opt('--games', '5'));
 const HOURS = Number(opt('--hours', '2'));
-const MAX_GAME = Number(opt('--max-game', '1800'));
+const LIMIT = Number(opt('--limit', '0')); // phase 24c: game time limit, score verdict (rules.limit)
+const MAX_GAME = Math.max(Number(opt('--max-game', '1800')), LIMIT > 0 ? LIMIT + 1 : 0);
 const THINK = Number(opt('--think', '20'));
 const SEED0 = Number(opt('--seed0', '101'));
 const TIMEOUT_MS = Number(opt('--timeout', '90')) * 1000;
@@ -62,6 +66,7 @@ const top = (m: Record<string, number>, n = 8) => Object.entries(m).sort((a, b) 
 function loadWorld(): World {
   const r = validateWorld(JSON.parse(readFileSync(WORLD, 'utf8')));
   if (!r.ok || !r.world) throw new Error(`invalid world: ${r.errors.join('; ')}`);
+  if (LIMIT > 0) r.world.rules.limit = { time: LIMIT, onTime: 'score' };
   return r.world;
 }
 
@@ -194,14 +199,17 @@ async function playGame(n: number, seed: number) {
       nextScripted = sim.state.time + world.ai.thinkInterval;
       for (const c of scripted.decide(buildAiView(sim, SCRIPTED)).commands) if (c.side === SCRIPTED) sim.enqueue(c);
     }
+    // phase 24c: both AI sides answer pauses / "Enough" every frame
+    if (sim.state.pause || sim.state.pauseRequest || sim.state.endRequest) for (const sd of SIDES) for (const c of respondToPause(sim.state, sd)) sim.enqueue(c);
     const events = sim.step();
     onEvents(events);
     if (sim.state.time >= nextSnap) { snapshot(); nextSnap += 60; }
   }
   snapshot();
-  const outcome = sim.state.outcome === 'won' ? 'enemy HQ destroyed (enemy lost)' : sim.state.outcome === 'lost' ? 'player HQ destroyed (player lost)' : unfinished ? 'unfinished (wall-clock deadline)' : 'draw (game-time cap)';
+  const outcome = sim.state.outcome === 'won' ? 'enemy HQ destroyed (enemy lost)' : sim.state.outcome === 'lost' ? 'player HQ destroyed (player lost)' : unfinished ? 'unfinished (wall-clock deadline)' : sim.state.endedBy ? `${sim.state.outcome} by score (${sim.state.endedBy})` : 'draw (game-time cap)';
+  const scores = Object.fromEntries(SIDES.map((sd) => [sd, scoreOf(sim, sd)]));
   const summary = {
-    game: n, seed, outcome, rawOutcome: sim.state.outcome, unfinished, gameTime: Math.round(sim.state.time), wallSeconds: Math.round((Date.now() - gameStart) / 1000), thinkInterval: THINK,
+    game: n, seed, outcome, rawOutcome: sim.state.outcome, endedBy: sim.state.endedBy, scores, unfinished, gameTime: Math.round(sim.state.time), wallSeconds: Math.round((Date.now() - gameStart) / 1000), thinkInterval: THINK,
     sides: Object.fromEntries(SIDES.map((s) => [s, {
       thinks: st[s].thinks, fallbacks: st[s].fallbacks, avgLatencyMs: st[s].latencyN ? Math.round(st[s].latencySum / st[s].latencyN) : 0,
       errors: top(st[s].errors), dropped: top(st[s].dropped), simRejected: top(st[s].simRejected),
@@ -215,6 +223,7 @@ async function playGame(n: number, seed: number) {
   writeFileSync(join(gameDir, 'taunts.json'), JSON.stringify({ player: st.player.taunts, enemy: st.enemy.taunts }, null, 1));
   writeFileSync(join(gameDir, 'rejected.json'), JSON.stringify(rejectedLog, null, 1));
   say(`game ${n} done: ${outcome} at t=${summary.gameTime}s wall ${summary.wallSeconds}s`);
+  if (sim.state.score || sim.state.endedBy) say(`game ${n} end: outcome=${sim.state.outcome} endedBy=${sim.state.endedBy ?? '-'} ` + SIDES.map((sd) => `${sd} killed ${scores[sd].killed.toFixed(0)} lost ${scores[sd].lost.toFixed(0)} assets ${scores[sd].assets.toFixed(0)} total ${scores[sd].total.toFixed(0)}`).join(' | '));
   return { summary, lastDecisions, rejectedLog, st };
 }
 

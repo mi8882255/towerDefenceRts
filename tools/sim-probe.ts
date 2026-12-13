@@ -30,6 +30,7 @@
  *         --infinite sets rules.infiniteAmmo; --enemy-role X the enemy's role): 'structures' = towers / upgrades / research only,
  *         'units' = the assault bot (columns of units, aircraft, research; never builds). Rejected 'role' commands are
  *         counted in RESULT (roleRej=, both sides) — it should stay 0.
+ * --limit <s>     phase 24c: game time limit (rules.limit {time, onTime 'score'}); the game ends by score and an `end:` line shows endedBy + both ScoreBreakdowns
  * --rules-off a,b  phase 23 A/B: switch off supply tools of the world (attachments, supplyLinks, priorities; heavy = remove heavy_truck).
  * --no-tools player|enemy|both  phase 23c A/B: that side's ScriptedAi never uses the supply tools (ScriptedAiOptions.noSupplyTools);
  *         prints an `M23` line per side (deliveries, dry / out-of-fuel / out-of-ammo events, stranded unit-s, trucks lost,
@@ -50,6 +51,8 @@ import { canPlace } from '../src/core/grid';
 import { findPath, nearestRoadTile } from '../src/core/pathfinding';
 import { SUPPLY_RADIUS } from '../src/core/logistics';
 import { ScriptedAi } from '../src/ai/scripted';
+import { respondToPause } from '../src/ai/pause';
+import { scoreOf } from '../src/core/score';
 import { buildAiView } from '../src/ai/view';
 import { entityAbilities, entityStat, entityWeapons, isUnlocked, makeStatContext, weaponAmmoTypes, weaponTargets } from '../src/core/stats';
 
@@ -62,9 +65,10 @@ const opt = (name: string, def: number): number => {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] !== undefined ? Number(args[i + 1]) : def;
 };
-const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order', '--rules-off', '--no-tools'].includes(args[i - 1] ?? ''));
+const positional = args.filter((a, i) => !a.startsWith('--') && !['--seed', '--every', '--role', '--enemy-role', '--order', '--rules-off', '--no-tools', '--limit'].includes(args[i - 1] ?? ''));
 const worldPath = positional.find((a) => a.endsWith('.json')) ?? resolve(here, '../src/content/default-world.json');
-const seconds = Number(positional.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 600);
+const limitOpt = args.includes('--limit') ? Number(args[args.indexOf('--limit') + 1]) : 0; // phase 24c: game time limit (onTime score)
+const seconds = Math.max(Number(positional.find((a) => /^\d+(\.\d+)?$/.test(a)) ?? 600), limitOpt > 0 ? limitOpt + 1 : 0);
 const air = flags.has('--air'); // bot variant: lean defence, then lab → airfield/aviation research → air strikes
 const push = flags.has('--push') || air; // bot variant: spends spare money on an allied push instead of extra towers
 const bot = flags.has('--bot') || push;
@@ -94,6 +98,7 @@ for (const k of (strOpt('--rules-off') ?? '').split(',').map((x) => x.trim()).fi
   else if (k === 'heavy') world.units = world.units.filter((u) => u.id !== 'heavy_truck');
   else throw new Error(`--rules-off: attachments | supplyLinks | priorities | heavy, got ${k}`);
 }
+if (limitOpt > 0) world.rules.limit = { time: limitOpt, onTime: 'score' };
 const ROLE = world.rules.roles.player;
 const INFINITE = world.rules.infiniteAmmo;
 const sim = new Simulation(world, seed);
@@ -998,6 +1003,11 @@ for (let i = 0; i < total && sim.state.outcome === 'playing'; i++) {
   // --order player-first | enemy-first fixes the order (fairness measurements); default alternates.
   const enemyFirst = orderOpt === 'enemy-first' || (orderOpt !== 'player-first' && (i / aiEvery) % 2 < 1);
   if (enemyFirst) { thinkEnemy(); thinkPlayer(); } else { thinkPlayer(); thinkEnemy(); }
+  // phase 24c: a computer side answers pauses / "Enough" every frame (the think interval is game time, which stops in a pause)
+  if (sim.state.pause || sim.state.endRequest || sim.state.pauseRequest) {
+    if (enemyAi) for (const c of respondToPause(sim.state, 'enemy')) sim.enqueue(c);
+    if (playerAi) for (const c of respondToPause(sim.state, 'player')) sim.enqueue(c);
+  }
   record(sim.step());
   if (i % tickRate === 0) trackHeat();
   if (i % tickRate === 0) for (const e of Object.values(sim.state.entities)) if (e.kind === 'unit' && e.fuel !== undefined && e.fuel <= 0 && e.hp > 0 && e.layer === 'ground') m23.stranded[e.side]++;
@@ -1016,6 +1026,10 @@ if (sim.state.tick % printEvery !== 0) timeline();
 const list = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join(' ') || '-';
 console.log('');
 console.log(`outcome: ${sim.state.outcome}  at t=${sim.state.time.toFixed(1)}s`);
+if (sim.state.score || sim.state.endedBy) {
+  const sc = (s2: Side) => { const b = scoreOf(sim, s2); return `${s2} killed ${b.killed.toFixed(0)} lost ${b.lost.toFixed(0)} assets ${b.assets.toFixed(0)} total ${b.total.toFixed(0)}`; };
+  console.log(`end: outcome=${sim.state.outcome} endedBy=${sim.state.endedBy ?? '-'} t=${sim.state.time.toFixed(1)}s paused=${sim.state.pausedFrames ?? 0}f | score ${sc('player')} | ${sc('enemy')}`);
+}
 console.log(`money: player ${sim.state.sides.player.money.toFixed(0)}  enemy ${sim.state.sides.enemy.money.toFixed(0)}   spent: player ${spent.player.toFixed(0)}  enemy ${spent.enemy.toFixed(0)}`);
 console.log(`towers alive: player ${count((e) => e.side === 'player' && e.kind === 'tower')}  enemy ${count((e) => e.side === 'enemy' && e.kind === 'tower')}` +
   `   lost: player ${stats.towersLost.player}  enemy ${stats.towersLost.enemy}   bot built: ${stats.towersBuilt} (rejected cmds: ${stats.rejected})`);
