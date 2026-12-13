@@ -540,6 +540,11 @@ export const RulesSchema = z.object({
     budget: z.number().nonnegative().default(600).describe('Seconds of planning pause each side may spend per game (drains while that side holds the pause); 0 = no budget pauses'),
     requestSeconds: z.number().positive().default(300).describe('Length of an agreed extra pause (pauseRequest + accept, free of budget); each agreed extension adds this much'),
   }).default({ enabled: false, budget: 600, requestSeconds: 300 }).describe('Planning pauses (phase 24, RTS)'),
+  formations: z.object({
+    enabled: z.boolean().default(false).describe('Phase 25: formations (named unit groups with a task) and operation triggers'),
+    maxFormations: z.number().int().positive().default(20).describe('Max formations per side'),
+    maxTriggers: z.number().int().positive().default(40).describe('Max operation triggers per side'),
+  }).default({ enabled: false, maxFormations: 20, maxTriggers: 40 }).describe('Formations and operations (phase 25, RTS)'),
   limit: z.object({
     time: z.number().nonnegative().default(0).describe('Phase 24: game length limit in seconds of game time; 0 = none'),
     onTime: z.enum(['score', 'draw']).default('score').describe('What the time limit gives: score = higher score wins (equal = draw); draw'),

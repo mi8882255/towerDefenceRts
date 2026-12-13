@@ -55,6 +55,8 @@ export interface Entity {
   stockTarget?: number;
   /** phase 22: ammo types (fuel type included) this storage keeps; missing/null = every used type (demand-weighted) */
   stockTypes?: string[];
+  /** phase 25 (rules.formations.enabled): id of the own formation this unit belongs to (at most one) */
+  formation?: number;
   /** phase 23: a truck attached to these own units (attachTrucks): follows them, serves them first */
   attachedTo?: EntityId[];
   /** 23d: since when an attached truck is away from its group (loading / far); pool trucks serve the group after ATTACH_AWAY_MAX s */
@@ -292,6 +294,56 @@ export interface PauseState {
   extendBy?: Side;
 }
 
+/** Phase 25: what a formation does. Ground formations move together (speed of the slowest member, matchSpeed). */
+export type FormationTask =
+  /** go to (x, y); attack = fight on the way (attack-move), false = avoid contact: return fire only, keep going.
+   *  onArrival: hold (stand and fight), entrench (dig in), clear (attack-move sweep of `radius` around the point, then entrench) */
+  | { type: 'move'; x: number; y: number; attack: boolean; onArrival: 'hold' | 'entrench' | 'clear'; radius?: number }
+  /** stay near another own formation and fight what attacks it (escort / cover) */
+  | { type: 'escort'; formationId: number }
+  /** supply trucks of this formation serve that formation first (attachTrucks to its current members, kept in step with membership) */
+  | { type: 'supply'; formationId: number }
+  /** artillery / air: hit what that formation is in contact with (artillery: bombard the contact point while in range; aircraft: attack-move there, then home) */
+  | { type: 'support'; formationId: number }
+  /** hold where they are */
+  | { type: 'hold' };
+
+/** Phase 25: when a trigger fires. */
+export type TriggerCondition =
+  /** the formation finished its move (all alive ground members within ARRIVE_RADIUS of the goal, or its task is done) */
+  | { type: 'arrived'; formationId: number }
+  /** a member of the formation fired or was hit by an enemy */
+  | { type: 'contact'; formationId: number }
+  /** the formation lost at least this fraction of its members (by count, from when the trigger was added) */
+  | { type: 'losses'; formationId: number; fraction: number }
+  /** game time reached `at` seconds */
+  | { type: 'time'; at: number }
+  /** an own entity sees an enemy unit inside the circle */
+  | { type: 'enemyNear'; x: number; y: number; radius: number };
+
+/** Phase 25: a conditional operation step — when `when` holds, give each listed formation its task (once). */
+export interface Trigger {
+  id: number;
+  /** player-visible name (e.g. "artillery after Alpha") */
+  name?: string;
+  when: TriggerCondition;
+  then: { formationId: number; task: FormationTask }[];
+  /** set when it fired (kept for the UI / plan view; fired triggers never fire again) */
+  firedAt?: number;
+}
+
+/** Phase 25: a named group of own units ("Alpha"). Members that die drop out; empty formations stay until disbanded. */
+export interface Formation {
+  id: number;
+  name: string;
+  unitIds: EntityId[];
+  task: FormationTask | null;
+  /** derived each tick by the core: idle (no task) / moving / arrived / engaged (contact within CONTACT_MEMORY s) / empty */
+  status: 'idle' | 'moving' | 'arrived' | 'engaged' | 'empty';
+  /** state.time of the last contact of any member */
+  contactAt?: number;
+}
+
 /** Phase 24: running score tally (only kept when rules.planning.enabled or rules.limit.time > 0). */
 export interface ScoreTally {
   /** cost of enemy entities this side destroyed (units: def cost; structures: def cost incl. bought upgrades) */
@@ -342,6 +394,9 @@ export interface GameState {
   endRequest?: Side[];
   /** phase 24: score tally per side (see ScoreTally) */
   score?: Record<Side, ScoreTally>;
+  /** phase 25: formations and operation triggers per side (rules.formations.enabled); ids from state.nextId; missing = none */
+  formations?: Record<Side, Formation[]>;
+  triggers?: Record<Side, Trigger[]>;
   /** phase 24: how the game ended when not by HQ / waves: 'time' (limit), 'agreed' (endRequest by both) */
   endedBy?: 'time' | 'agreed';
 }
@@ -368,6 +423,16 @@ export type Command =
   | { type: 'embark'; side: Side; unitIds: EntityId[]; transportId: EntityId }
   /** phase 20: everyone aboard gets off around the transport (it must be stopped on a passable tile) */
   | { type: 'disembark'; side: Side; transportId: EntityId }
+  /** phase 25 (rules.formations.enabled): make a formation of own units (they leave any other formation); name ≤ 24 chars */
+  | { type: 'createFormation'; side: Side; name: string; unitIds: EntityId[]; task?: FormationTask | null }
+  /** phase 25: replace the members (units leave other formations) / rename; disband = remove it (members keep their current orders) */
+  | { type: 'editFormation'; side: Side; formationId: number; unitIds?: EntityId[]; name?: string }
+  | { type: 'disbandFormation'; side: Side; formationId: number }
+  /** phase 25: give the formation a task now (null = drop it; members go back to their behaviour) */
+  | { type: 'setFormationTask'; side: Side; formationId: number; task: FormationTask | null }
+  /** phase 25: add an operation trigger (id assigned by the core) / remove one */
+  | { type: 'addTrigger'; side: Side; trigger: Omit<Trigger, 'id' | 'firedAt'> }
+  | { type: 'removeTrigger'; side: Side; triggerId: number }
   /** phase 24 (rules.planning.enabled): start a budget pause (needs budget left, no pause running) / say ready to go on (any pause) / take back ready (budget pause: spends own budget) */
   | { type: 'pause'; side: Side; action: 'start' | 'ready' | 'unready' }
   /** phase 24: ask for an agreed extra pause (or, during a request pause, an extension); 'accept' / 'decline' answer the other side's request */
@@ -448,6 +513,9 @@ export type GameEvent =
   /** phase 24: a pause began / ended; pauseAsked: the other side asked for an agreed pause (or an extension) or to end by score */
   | { type: 'paused'; kind: PauseState['kind']; by?: Side }
   | { type: 'resumed' }
+  /** phase 25: a trigger fired / a formation arrived or made contact (UI log) */
+  | { type: 'triggerFired'; side: Side; triggerId: number }
+  | { type: 'formationStatus'; side: Side; formationId: number; status: Formation['status'] }
   | { type: 'pauseAsked'; side: Side; what: 'pause' | 'extend' | 'end' }
   /** 20a: a unit boarded a transport (it left `entities` for `state.embarked`) */
   | { type: 'embarked'; entityId: EntityId; transportId: EntityId }
