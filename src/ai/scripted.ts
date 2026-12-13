@@ -167,6 +167,8 @@ interface Wave {
   trucks?: number[]; attKey?: string; attAt?: number;
   /** phase 23c: out past my storages (hysteresis: set past ATT_FAR, cleared within ATT_FAR - ATT_HYST) — trucks attached, priority high */
   far?: boolean;
+  /** phase 25c (opts.formations): serial of the formations of this committed wave (Assault / Fire / Supply <fid>), when last created, trigger added, supply formation seen */
+  fid?: number; fMade?: number; fTrig?: boolean; fSup?: boolean;
 }
 
 /** My route to the opponent HQ as a polyline (HQ, route points, opponent HQ) with cumulative arc lengths. */
@@ -208,6 +210,8 @@ export interface ScriptedAiOptions {
   tauntCooldown?: number;
   /** phase 23c: never use the supply tools (attachTrucks, setSupplyLink, setSupplyPriority, heavy trucks) — the A/B baseline side */
   noSupplyTools?: boolean;
+  /** phase 25c: run committed assault groups as formations (Assault: move + clear on the opponent HQ; Fire: artillery escorts, supports on contact; Supply: attached trucks) — needs rules.formations.enabled; the A/B switch (default off) */
+  formations?: boolean;
 }
 
 const sum = (d: Dps, keys: Iterable<string>) => { let s = 0; for (const k of keys) s += d[k] ?? 0; return s; };
@@ -236,6 +240,10 @@ export class ScriptedAi implements AiController {
   private launched = new Set<number>();
   private pending = new Map<string, number>();
   private waves: Wave[] = [];
+  /** phase 25c: serial of the next wave's formations */
+  private formSeq = 0;
+  /** phase 25c diagnostics: assault formations created */
+  formsMade = 0;
   /** failed pushes per lane (x = y = -1: the direct lane), decaying */
   private fails: { x: number; y: number; n: number; at: number }[] = [];
   /** units recalled to defend, where, and when a threat was last seen */
@@ -1025,6 +1033,7 @@ export class ScriptedAi implements AiController {
 
     // ---- waves on the march: the next waypoint once most of the wave is there; stragglers are sent after it;
     //      past the last waypoint (or on the direct lane) the default assault takes over (they path to the HQ, entrench units dig in)
+    const formed = new Set<number>(this.opts.formations ? (v.forms?.list ?? []).flatMap((f) => f.ids) : []);
     for (const w of this.waves) {
       const mem0 = [...w.ids].map((id) => byId.get(id)).filter((a): a is NonNullable<typeof a> => !!a && !a.away && !this.defending.has(a.id));
       // phase 21b: tracked AA does not lead: it follows the centroid of the rest of the wave AA_BACK tiles toward home (it neither steers nor gates the wave)
@@ -1042,7 +1051,7 @@ export class ScriptedAi implements AiController {
       if (w.sp) { this.stageWave(v, w, mem, unitDef, cmds, order); continue; }
       if (w.wp >= w.wps.length) {
         // e.g. back from a resupply trip with an attack-move / hold order of its own: resume the march
-        const idle = mem.filter((a) => a.o === 'h' || ((a.o === 'a' || a.o === 'm') && a.arr));
+        const idle = mem.filter((a) => (a.o === 'h' || ((a.o === 'a' || a.o === 'm') && a.arr)) && !formed.has(a.id));
         if (idle.length) order(idle.map((a) => a.id), { type: 'resume' });
         continue;
       }
@@ -1059,6 +1068,7 @@ export class ScriptedAi implements AiController {
     }
 
     this.strikeTargets(v, byId, unitDef, order);
+    if (this.opts.formations && v.forms) this.formStep(v, cmds, full, unitDef, byId, aaKind);
 
     // ---- buying: keep staging the mix (bought with hold) until the reserve is worth the target
     const strike = [...ground].sort((a, b) => (this.strikeDps(v, b) * b.hp) / b.cost ** 2 - (this.strikeDps(v, a) * a.hp) / a.cost ** 2 || a.cost - b.cost)[0];
@@ -1778,10 +1788,12 @@ export class ScriptedAi implements AiController {
         }
         const ids = q.mem.map((a) => a.id).sort((a, b) => a - b);
         const key = ids.join(',');
-        const redo = q.w.trucks!.length > 0 && key !== q.w.attKey && v.time - (q.w.attAt ?? -Infinity) >= ATT_REDO;
+        // phase 25c: trucks of a Supply formation are kept attached by the core (re-attaching them here would pull them out of it): only new ones are attached
+        const owned = !!q.w.fSup;
+        const redo = !owned && q.w.trucks!.length > 0 && key !== q.w.attKey && v.time - (q.w.attAt ?? -Infinity) >= ATT_REDO;
         if (!add.length && !redo) continue;
         q.w.trucks!.push(...add);
-        push({ type: 'attachTrucks', side, truckIds: [...q.w.trucks!], unitIds: ids });
+        push({ type: 'attachTrucks', side, truckIds: owned ? add : [...q.w.trucks!], unitIds: ids });
         q.w.attKey = key; q.w.attAt = v.time;
         this.stats.attaches += add.length;
       }
@@ -2088,6 +2100,66 @@ export class ScriptedAi implements AiController {
     } else {
       goTo(ids, tx, ty);
       w.sp = { x: tx, y: ty, arc }; w.dug = false; w.legAt = v.time;
+    }
+  }
+
+  /**
+   * Phase 25c (opts.formations): a committed wave runs as formations — "Assault n" (ground, not artillery / escort AA): move + clear on the
+   * opponent HQ; "Fire n" (artillery): escorts Assault, and a `contact` trigger switches it to support; "Supply n": the wave's attached trucks
+   * serve Assault. Ids are only known a think later (found by name in v.forms); empty / orphaned ones are disbanded.
+   */
+  private formStep(
+    v: AiView, cmds: Command[], full: () => boolean, unitDef: Map<string, AiUnitInfo>, byId: Map<number, AiArmyUnit>, aaKind: Map<string, 'trk' | 'foot'>,
+  ): void {
+    const F = v.forms, foe = v.enemyHq, side = v.side;
+    if (!F || !foe) return;
+    const named = new Map(F.list.map((f) => [f.name, f]));
+    const live = new Set<number>();
+    let nForms = F.list.length;
+    for (const w of this.waves) {
+      if (!w.committed || !w.ids.size) continue;
+      if (w.fid === undefined) w.fid = ++this.formSeq;
+      live.add(w.fid);
+      const nm = (k: string) => `${k} ${w.fid}`;
+      const A = named.get(nm('Assault')), Fi = named.get(nm('Fire')), S = named.get(nm('Supply'));
+      const mem = [...w.ids].map((id) => byId.get(id)).filter((a): a is AiArmyUnit => !!a && !a.away && !a.bld && !this.defending.has(a.id));
+      if (!A) {
+        if (v.time - (w.fMade ?? -Infinity) < 12 || nForms + 3 > F.max || full()) continue;
+        const inF = new Set(F.list.flatMap((f) => f.ids));
+        const free = mem.filter((a) => !inF.has(a.id));
+        const arty = free.filter((a) => !!unitDef.get(a.def)?.ind);
+        const line = free.filter((a) => !unitDef.get(a.def)?.ind && !aaKind.has(a.def));
+        if (line.length < 2) continue;
+        cmds.push({ type: 'createFormation', side, name: nm('Assault'), unitIds: line.map((a) => a.id),
+          task: { type: 'move', x: Math.round(foe.x), y: Math.round(foe.y), attack: true, onArrival: 'clear', radius: 10 } });
+        nForms++;
+        if (arty.length) { cmds.push({ type: 'createFormation', side, name: nm('Fire'), unitIds: arty.map((a) => a.id) }); nForms++; }
+        w.fMade = v.time;
+        this.formsMade++;
+        continue;
+      }
+      if (Fi && !Fi.task && !full()) cmds.push({ type: 'setFormationTask', side, formationId: Fi.id, task: { type: 'escort', formationId: A.id } });
+      if (Fi && !w.fTrig && F.triggers < F.maxTriggers && !full()) {
+        w.fTrig = true;
+        cmds.push({ type: 'addTrigger', side, trigger: { name: nm('Fire support'), when: { type: 'contact', formationId: A.id }, then: [{ formationId: Fi.id, task: { type: 'support', formationId: A.id } }] } });
+      }
+      const trucks = (w.trucks ?? []).filter((id) => !F.list.some((f) => f.id !== S?.id && f.ids.includes(id)));
+      if (!S && trucks.length && nForms < F.max && !full()) {
+        cmds.push({ type: 'createFormation', side, name: nm('Supply'), unitIds: trucks, task: { type: 'supply', formationId: A.id } });
+        nForms++;
+      } else if (S) {
+        w.fSup = true;
+        const add = trucks.filter((id) => !S.ids.includes(id));
+        if (add.length && !full()) cmds.push({ type: 'editFormation', side, formationId: S.id, unitIds: [...S.ids, ...add] });
+      }
+    }
+    // formations of a wave that is gone (or whose Assault is wiped) are disbanded
+    for (const f of F.list) {
+      const m = /^(Assault|Fire|Supply) (\d+)$/.exec(f.name);
+      if (!m) continue;
+      const orphan = !live.has(Number(m[2])) || (m[1] === 'Assault' ? false : !named.get(`Assault ${m[2]}`)?.ids.length);
+      if (orphan && !full()) cmds.push({ type: 'disbandFormation', side, formationId: f.id });
+      else if (m[1] === 'Assault' && !f.ids.length && !full()) cmds.push({ type: 'disbandFormation', side, formationId: f.id });
     }
   }
 

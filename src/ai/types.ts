@@ -285,6 +285,8 @@ export interface AiView {
   fuel?: AiFuelInfo;
   /** phase 23c (RTS, scripted AI only): which supply tools the rules allow, the heavy truck def (n = mine alive), my ground trucks */
   logi?: { att?: true; links?: true; prio?: true; heavy?: { id: string; cost: number; n: number }; trucks: AiLogiTruck[] };
+  /** phase 25c (rules.formations.enabled): my formations (ids = living members) and the limits; triggers = how many I have */
+  forms?: { max: number; maxTriggers: number; triggers: number; list: { id: number; name: string; ids: number[]; task: string | null; status: string }[] };
   /** phase 10b rules.roles (absent = full): structures = never spawnUnit / orderUnits; units = never build */
   role?: 'structures' | 'units';
   /** phase 10b rules.infiniteAmmo: ammo and fuel never run out (ammoNeed / fuel / factories don't matter) */

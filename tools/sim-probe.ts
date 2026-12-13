@@ -22,6 +22,7 @@
  * --air   the push bot going for air power instead: lab, the research chain that unlocks the
  *         airfield and aircraft, an airfield, then strike aircraft launched from it (spawnUnit fromId).
  * A world with ai.enemy != 'none' runs the enemy ScriptedAi every ai.thinkInterval s (--no-ai: waves only;
+ * --ai-formations player|enemy|both: that side's ScriptedAi runs committed assault groups as formations (phase 25c; needs rules.formations.enabled; default off).
  * --ai: run it even when the world says 'none'; --ai-player: the player side is a ScriptedAi too, computer vs computer).
  * --order alternate | player-first | enemy-first: whose AI commands are enqueued first on a shared think tick
  *         (default alternate; the fixed orders measure order fairness, cf. ARCHITECTURE 11f).
@@ -958,8 +959,8 @@ const printEvery = Math.max(1, Math.round(every * tickRate));
 // world.ai.enemy 'scripted' / 'llm': the enemy is run by the ScriptedAi (the LLM falls back to it too), as in the game.
 let rs = seed >>> 0 || 1;
 const enemyAi = (world.ai.enemy !== 'none' || flags.has('--ai')) && !flags.has('--no-ai')
-  ? new ScriptedAi({ random: () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296), tauntChance: 0, noSupplyTools: ['enemy', 'both'].includes(strOpt('--no-tools') ?? '') }) : null;
-const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0, noSupplyTools: ['player', 'both'].includes(strOpt('--no-tools') ?? '') }) : null;
+  ? new ScriptedAi({ random: () => ((rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296), tauntChance: 0, noSupplyTools: ['enemy', 'both'].includes(strOpt('--no-tools') ?? ''), formations: ['enemy', 'both'].includes(strOpt('--ai-formations') ?? '') }) : null;
+const playerAi = flags.has('--ai-player') ? new ScriptedAi({ tauntChance: 0, noSupplyTools: ['player', 'both'].includes(strOpt('--no-tools') ?? ''), formations: ['player', 'both'].includes(strOpt('--ai-formations') ?? '') }) : null;
 // phase 23c metrics: stranded (dry tank) unit-seconds, unit losses by side, furthest front (share of the HQ-HQ distance)
 const m23 = { stranded: { player: 0, enemy: 0 }, lost: { player: 0, enemy: 0 }, front: { player: 0, enemy: 0 } };
 const hqAt = (side: Side) => Object.values(sim.state.entities).find((e) => e.side === side && sim.defs.buildings.get(e.defId)?.kind === 'hq');
@@ -1044,6 +1045,10 @@ if (enemyAi || playerAi) {
   // phase 14c: trucks bought, staging legs reached, stale plans sold, defenders sent to a hit HQ / key building
   console.log(`ai 14c (trucks bought/stages/plan cancels/defenders): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.trucks ?? 0}/${t.stages ?? 0}/${t.planCancels ?? 0}/${t.defends ?? 0}`; }).join('  '));
   console.log(`ai 17d (addTrucks/fortifies/stockTargets/routeSwitches/spreads): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.addTrucks ?? 0}/${t.fortifies ?? 0}/${t.stockTargets ?? 0}/${t.routeSwitches ?? 0}/${t.spreads ?? 0}`; }).join('  '));
+}
+if (flags.has('--ai-formations') || strOpt('--ai-formations')) {
+  const fs = (side: Side) => sim.state.formations?.[side] ?? [];
+  console.log(`FORM (25c) ` + (['player', 'enemy'] as Side[]).map((s2) => `${s2}: made=${((s2 === 'player' ? playerAi : enemyAi) as ScriptedAi | null)?.formsMade ?? 0} now=${fs(s2).length} triggers=${(sim.state.triggers?.[s2] ?? []).length} fired=${(sim.state.triggers?.[s2] ?? []).filter((t) => t.firedAt !== undefined).length}`).join(' | '));
 }
 if (enemyAi || playerAi) {
   console.log(`ai 23c (attaches/detaches/links/prios/heavies): ` + [['player', playerAi], ['enemy', enemyAi]].filter(([, a]) => a).map(([n, a]) => { const t = (a as ScriptedAi).stats as Record<string, number>; return `${n} ${t.attaches ?? 0}/${t.detaches ?? 0}/${t.links ?? 0}/${t.prios ?? 0}/${t.heavies ?? 0}`; }).join('  '));
