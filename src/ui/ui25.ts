@@ -5,9 +5,9 @@ import { getLang, t } from '../i18n';
 import { centroid } from './ui17';
 
 export const NAME_MAX = 24;
-export const TASK_TYPES = ['none', 'move', 'escort', 'supply', 'support', 'hold'] as const;
+export const TASK_TYPES = ['none', 'move', 'escort', 'supply', 'support', 'bombard', 'hold'] as const;
 export type TaskKind = (typeof TASK_TYPES)[number];
-export const COND_TYPES = ['arrived', 'contact', 'losses', 'time', 'enemyNear'] as const;
+export const COND_TYPES = ['arrived', 'ready', 'supplyLow', 'contact', 'losses', 'time', 'enemyNear'] as const;
 export type CondKind = (typeof COND_TYPES)[number];
 
 const NATO: Record<'en' | 'ru' | 'uk', readonly string[]> = {
@@ -64,7 +64,8 @@ export function taskSummary(task: FormationTask | null | undefined, nameOf: Name
     }
     case 'escort': return t('fm25.sum.escort', { f: nameOf(task.formationId) });
     case 'supply': return t('fm25.sum.supply', { f: nameOf(task.formationId) });
-    case 'support': return t('fm25.sum.support', { f: nameOf(task.formationId) });
+    case 'support': return t('fm25.sum.support', { f: nameOf(task.formationId) }) + (task.followDist ? t('fm25.sum.follow', { d: Math.round(task.followDist) }) : '');
+    case 'bombard': return t('fm25.sum.bombard', { p: pt(task.x, task.y) });
     case 'hold': return t('fm25.sum.hold');
   }
 }
@@ -72,7 +73,12 @@ export function taskSummary(task: FormationTask | null | undefined, nameOf: Name
 /** Text of a trigger condition ("Alpha: contact"). */
 export function conditionText(c: TriggerCondition, nameOf: NameOf): string {
   switch (c.type) {
-    case 'arrived': return t('fm25.cond.arrivedT', { f: nameOf(c.formationId) });
+    case 'arrived': {
+      const base = c.x !== undefined && c.y !== undefined ? t('fm25.cond.arrivedAtT', { f: nameOf(c.formationId), p: pt(c.x, c.y) }) : t('fm25.cond.arrivedT', { f: nameOf(c.formationId) });
+      return c.minFraction ? base + t('fm25.cond.minFrac', { p: Math.round(c.minFraction * 100) }) : base;
+    }
+    case 'ready': return t('fm25.cond.readyT', { f: nameOf(c.formationId), p: Math.round(c.fraction * 100) });
+    case 'supplyLow': return t('fm25.cond.supplyLowT', { f: nameOf(c.formationId), p: Math.round(c.fraction * 100) });
     case 'contact': return t('fm25.cond.contactT', { f: nameOf(c.formationId) });
     case 'losses': return t('fm25.cond.lossesT', { f: nameOf(c.formationId), p: Math.round(c.fraction * 100) });
     case 'time': return t('fm25.cond.timeT', { t: clockText(c.at) });
@@ -115,6 +121,8 @@ export interface TaskDraft {
   onArrival: 'hold' | 'entrench' | 'clear';
   radius: number;
   formationId?: number;
+  /** support: tiles behind the target formation (0 / undefined = core default) */
+  followDist?: number;
 }
 export const newTaskDraft = (type: TaskKind = 'move'): TaskDraft => ({ type, attack: true, onArrival: 'hold', radius: 8 });
 
@@ -142,10 +150,19 @@ export function taskFromDraft(d: TaskDraft, ctx: DraftCtx): Valid<FormationTask 
       }
       return { ok: true, value: task };
     }
+    case 'bombard': {
+      if (d.x === undefined || d.y === undefined || !Number.isFinite(d.x) || !Number.isFinite(d.y)) return bad('fm25.err.noPoint');
+      if ((ctx.width && (d.x < 0 || d.x >= ctx.width)) || (ctx.height && (d.y < 0 || d.y >= ctx.height))) return bad('fm25.err.outside');
+      return { ok: true, value: { type: 'bombard', x: d.x, y: d.y } };
+    }
     case 'escort': case 'supply': case 'support': {
       if (d.formationId === undefined) return bad('fm25.err.noTarget');
       if (d.formationId === ctx.self) return bad('fm25.err.self');
       if (!ctx.formations.some((f) => f.id === d.formationId)) return bad('fm25.err.noTarget');
+      if (d.type === 'support' && d.followDist) {
+        if (!(d.followDist >= 1 && d.followDist <= 100)) return bad('fm25.err.follow');
+        return { ok: true, value: { type: 'support', formationId: d.formationId, followDist: Math.round(d.followDist) } };
+      }
       return { ok: true, value: { type: d.type, formationId: d.formationId } };
     }
   }
@@ -155,7 +172,8 @@ export function draftOfTask(task: FormationTask | null): TaskDraft {
   if (!task) return newTaskDraft('none');
   const d = newTaskDraft(task.type);
   if (task.type === 'move') { d.x = task.x; d.y = task.y; d.attack = task.attack; d.onArrival = task.onArrival; if (task.radius) d.radius = task.radius; }
-  else if (task.type === 'escort' || task.type === 'supply' || task.type === 'support') d.formationId = task.formationId;
+  else if (task.type === 'escort' || task.type === 'supply' || task.type === 'support') { d.formationId = task.formationId; if (task.type === 'support' && task.followDist) d.followDist = task.followDist; }
+  else if (task.type === 'bombard') { d.x = task.x; d.y = task.y; }
   return d;
 }
 
@@ -185,18 +203,60 @@ export function membersCommand(side: Side, f: Formation, selection: readonly num
   return { ok: true, value: { type: 'editFormation', side, formationId: f.id, unitIds: own } };
 }
 
+const ownUnits = (side: Side, selection: readonly number[], state: GameState): number[] =>
+  selection.filter((id) => { const e = state.entities[id]; return !!e && e.hp > 0 && e.side === side && e.kind === 'unit'; });
+
+/** 25e: add the selected own units to the formation (they leave other formations). */
+export function addMembersCommand(side: Side, f: Formation, selection: readonly number[], state: GameState): Valid<Command> {
+  const own = ownUnits(side, selection, state).filter((id) => !f.unitIds.includes(id));
+  if (!own.length) return bad('fm25.err.noUnits');
+  return { ok: true, value: { type: 'editFormation', side, formationId: f.id, addIds: own } };
+}
+
+/** 25e: remove the selected units from the formation. */
+export function removeMembersCommand(side: Side, f: Formation, selection: readonly number[]): Valid<Command> {
+  const ids = selection.filter((id) => f.unitIds.includes(id));
+  if (!ids.length) return bad('fm25.err.noMembersSel');
+  return { ok: true, value: { type: 'editFormation', side, formationId: f.id, removeIds: ids } };
+}
+
+/** 25e: barracks / airfield: new units join the formation (null = none). */
+export function joinCommand(side: Side, buildingId: number, formationId: number | null): Command {
+  return { type: 'setJoinFormation', side, buildingId, formationId };
+}
+
+/** 25e: pending triggers always; fired ones only with showDone. */
+export function visibleTriggers(list: readonly Trigger[], showDone: boolean): Trigger[] {
+  return showDone ? [...list] : list.filter((x) => x.firedAt === undefined);
+}
+
+/** 25e: the name is cut at NAME_MAX; true = the typed name is longer. */
+export function nameTooLong(s: string): boolean {
+  return s.replace(/\s+/g, ' ').trim().length > NAME_MAX;
+}
+
+/** 25e: goal of the formation's move task (what an `arrived` trigger is tied to), or null. */
+export function moveGoalOf(list: readonly Formation[], formationId: number | undefined): { x: number; y: number } | null {
+  const tk = list.find((f) => f.id === formationId)?.task;
+  return tk?.type === 'move' ? { x: tk.x, y: tk.y } : null;
+}
+
 export interface TriggerDraft {
   name: string;
   cond: CondKind;
   formationId?: number;
   /** losses, percent */
   percent: number;
+  /** ready / supplyLow, percent of fuel and ammo */
+  fracPct: number;
+  /** arrived: optional share of members in percent (0 = core default) */
+  minPercent: number;
   /** time, "m:ss" */
   time: string;
   x?: number; y?: number; radius: number;
   then: { formationId?: number; task: TaskDraft }[];
 }
-export const newTriggerDraft = (): TriggerDraft => ({ name: '', cond: 'arrived', percent: 50, time: '5:00', radius: 10, then: [{ task: newTaskDraft('move') }] });
+export const newTriggerDraft = (): TriggerDraft => ({ name: '', cond: 'arrived', percent: 50, fracPct: 70, minPercent: 0, time: '5:00', radius: 10, then: [{ task: newTaskDraft('move') }] });
 
 /** Draft -> addTrigger command, or the i18n key of the error. */
 export function triggerFromDraft(side: Side, d: TriggerDraft, state: GameState, rules: Pick<Rules, 'formations'>): Valid<Command> {
@@ -205,9 +265,24 @@ export function triggerFromDraft(side: Side, d: TriggerDraft, state: GameState, 
   let when: TriggerCondition;
   const known = (id: number | undefined): id is number => id !== undefined && list.some((f) => f.id === id);
   switch (d.cond) {
-    case 'arrived': case 'contact':
+    case 'contact':
       if (!known(d.formationId)) return bad('fm25.err.noCondFormation');
-      when = { type: d.cond, formationId: d.formationId };
+      when = { type: 'contact', formationId: d.formationId };
+      break;
+    case 'arrived': {
+      if (!known(d.formationId)) return bad('fm25.err.noCondFormation');
+      const g = moveGoalOf(list, d.formationId);
+      when = { type: 'arrived', formationId: d.formationId, ...(g ?? {}) };
+      if (d.minPercent) {
+        if (!(d.minPercent >= 1 && d.minPercent <= 100)) return bad('fm25.err.percent');
+        when.minFraction = Math.round(d.minPercent) / 100;
+      }
+      break;
+    }
+    case 'ready': case 'supplyLow':
+      if (!known(d.formationId)) return bad('fm25.err.noCondFormation');
+      if (!(d.fracPct >= 1 && d.fracPct <= 100)) return bad('fm25.err.percent');
+      when = { type: d.cond, formationId: d.formationId, fraction: Math.round(d.fracPct) / 100 };
       break;
     case 'losses':
       if (!known(d.formationId)) return bad('fm25.err.noCondFormation');
@@ -243,7 +318,7 @@ export function triggerFromDraft(side: Side, d: TriggerDraft, state: GameState, 
 
 export interface FormationMark {
   id: number; name: string; x: number; y: number; status: Formation['status']; selected: boolean; count: number;
-  goal?: { x: number; y: number; attack: boolean; radius?: number };
+  goal?: { x: number; y: number; attack: boolean; radius?: number; bombard?: boolean };
 }
 export interface FormationLink { ax: number; ay: number; bx: number; by: number; kind: 'escort' | 'support' | 'supply' | 'trigger' }
 export interface FormationOverlay {
@@ -251,6 +326,8 @@ export interface FormationOverlay {
   links: FormationLink[];
   /** enemyNear circles of pending triggers */
   circles: { x: number; y: number; radius: number }[];
+  /** 25e: points that pending `arrived` triggers wait for */
+  triggerGoals: { x: number; y: number }[];
 }
 
 /** Map overlay data of the side: formation centroids, goals, task links, pending trigger hints. Own side only. */
@@ -268,11 +345,13 @@ export function formationOverlay(state: GameState, side: Side | null, selected: 
     marks.push({
       id: f.id, name: f.name, x: c.x, y: c.y, status: f.status, count: pts.length,
       selected: f.unitIds.length > 0 && f.unitIds.every((id) => selected.has(id)),
-      goal: tk?.type === 'move' ? { x: tk.x, y: tk.y, attack: tk.attack, radius: tk.onArrival === 'clear' ? tk.radius : undefined } : undefined,
+      goal: tk?.type === 'move' ? { x: tk.x, y: tk.y, attack: tk.attack, radius: tk.onArrival === 'clear' ? tk.radius : undefined }
+        : tk?.type === 'bombard' ? { x: tk.x, y: tk.y, attack: true, bombard: true } : undefined,
     });
   }
   const links: FormationLink[] = [];
   const circles: FormationOverlay['circles'] = [];
+  const triggerGoals: FormationOverlay['triggerGoals'] = [];
   if (opts.links !== false) {
     for (const f of list) {
       const a = pos.get(f.id);
@@ -285,8 +364,9 @@ export function formationOverlay(state: GameState, side: Side | null, selected: 
     for (const tr of triggersOf(state, side)) {
       if (tr.firedAt !== undefined) continue;
       const w = tr.when;
+      if (w.type === 'arrived' && w.x !== undefined && w.y !== undefined) triggerGoals.push({ x: w.x, y: w.y });
       if (w.type === 'enemyNear') circles.push({ x: w.x, y: w.y, radius: w.radius });
-      const src = w.type === 'arrived' || w.type === 'contact' || w.type === 'losses' ? pos.get(w.formationId) : w.type === 'enemyNear' ? { x: w.x, y: w.y } : undefined;
+      const src = w.type !== 'time' && w.type !== 'enemyNear' ? pos.get(w.formationId) : w.type === 'enemyNear' ? { x: w.x, y: w.y } : undefined;
       if (!src) continue;
       for (const e of tr.then) {
         const b = pos.get(e.formationId);
@@ -294,7 +374,7 @@ export function formationOverlay(state: GameState, side: Side | null, selected: 
       }
     }
   }
-  return { marks, links, circles };
+  return { marks, links, circles, triggerGoals };
 }
 
 // ------------------------------------------------------------------ toasts

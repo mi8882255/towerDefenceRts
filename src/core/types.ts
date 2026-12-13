@@ -57,6 +57,8 @@ export interface Entity {
   stockTypes?: string[];
   /** phase 25 (rules.formations.enabled): id of the own formation this unit belongs to (at most one) */
   formation?: number;
+  /** 25e: barracks / airfield — units it launches join this own formation (setJoinFormation) */
+  joinFormation?: number;
   /** phase 23: a truck attached to these own units (attachTrucks): follows them, serves them first */
   attachedTo?: EntityId[];
   /** 23d: since when an attached truck is away from its group (loading / far); pool trucks serve the group after ATTACH_AWAY_MAX s */
@@ -304,14 +306,23 @@ export type FormationTask =
   /** supply trucks of this formation serve that formation first (attachTrucks to its current members, kept in step with membership) */
   | { type: 'supply'; formationId: number }
   /** artillery / air: hit what that formation is in contact with (artillery: bombard the contact point while in range; aircraft: attack-move there, then home) */
-  | { type: 'support'; formationId: number }
+  /** 25e: followDist — indirect-fire members without a contact to hit stay this many tiles behind the target formation (default SUPPORT_FOLLOW); aircraft sortie only if the contact point is within their fuel range */
+  | { type: 'support'; formationId: number; followDist?: number }
+  /** 25e: indirect-fire members bombard the point (others hold) — a fire mission without leaving the formation */
+  | { type: 'bombard'; x: number; y: number }
   /** hold where they are */
   | { type: 'hold' };
 
 /** Phase 25: when a trigger fires. */
 export type TriggerCondition =
   /** the formation finished its move (all alive ground members within ARRIVE_RADIUS of the goal, or its task is done) */
-  | { type: 'arrived'; formationId: number }
+  /** 25e: x / y = the goal this trigger was written for (fires only when the formation arrived THERE; the UI / plan tools fill it from the
+   *  formation's move task at creation); minFraction = share of current members (retreating / rearming / far ones count as absent) that must be within ARRIVE_RADIUS (default 0.7) */
+  | { type: 'arrived'; formationId: number; x?: number; y?: number; minFraction?: number }
+  /** 25e: every alive member has fuel and ammo ≥ fraction of capacity and none is retreating / rearming (ready for the next stage) */
+  | { type: 'ready'; formationId: number; fraction: number }
+  /** 25e: average fuel or ammo of the members below fraction */
+  | { type: 'supplyLow'; formationId: number; fraction: number }
   /** a member of the formation fired or was hit by an enemy */
   | { type: 'contact'; formationId: number }
   /** the formation lost at least this fraction of its members (by count, from when the trigger was added) */
@@ -342,7 +353,9 @@ export interface Formation {
   name: string;
   unitIds: EntityId[];
   task: FormationTask | null;
-  /** derived each tick by the core: idle (no task) / moving / arrived / engaged (contact within CONTACT_MEMORY s) / empty */
+  /** derived each tick by the core: idle (no task) / moving / arrived / engaged (contact within CONTACT_MEMORY s) / empty.
+   *  25e: move — arrived only while ≥ ARRIVE_FRACTION of the current members are at the goal; escort / support / supply / bombard — arrived
+   *  ("in position") unless a member is driving; engaged only for contacts of members within CONTACT_RADIUS of the formation's centre */
   status: 'idle' | 'moving' | 'arrived' | 'engaged' | 'empty';
   /** state.time of the last contact of any member */
   contactAt?: number;
@@ -355,6 +368,10 @@ export interface Formation {
   goal?: Vec2;
   /** 25a: state.time of the last order batch (re-issue throttle) */
   issuedAt?: number;
+  /** 25e (core bookkeeping): state.time the current contact episode began (a contact after > CONTACT_MEMORY s of quiet starts a new one) */
+  contactSince?: number;
+  /** 25e: why the task can't be carried out right now (a reason key, i18n/reasons.ts localizeReason), e.g. aircraft can't reach the support point */
+  note?: string;
 }
 
 /** Phase 24: running score tally (only kept when rules.planning.enabled or rules.limit.time > 0). */
@@ -439,7 +456,10 @@ export type Command =
   /** phase 25 (rules.formations.enabled): make a formation of own units (they leave any other formation); name ≤ 24 chars */
   | { type: 'createFormation'; side: Side; name: string; unitIds: EntityId[]; task?: FormationTask | null }
   /** phase 25: replace the members (units leave other formations) / rename; disband = remove it (members keep their current orders) */
-  | { type: 'editFormation'; side: Side; formationId: number; unitIds?: EntityId[]; name?: string }
+  | { type: 'editFormation'; side: Side; formationId: number; unitIds?: EntityId[]; name?: string;
+      /** 25e: add / remove members without listing all (applied after unitIds) */ addIds?: EntityId[]; removeIds?: EntityId[] }
+  /** 25e: units launched from this own barracks / airfield join the formation (null = stop) */
+  | { type: 'setJoinFormation'; side: Side; buildingId: EntityId; formationId: number | null }
   | { type: 'disbandFormation'; side: Side; formationId: number }
   /** phase 25: give the formation a task now (null = drop it; members go back to their behaviour) */
   | { type: 'setFormationTask'; side: Side; formationId: number; task: FormationTask | null }

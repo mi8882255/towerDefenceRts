@@ -31,6 +31,8 @@ import {
 } from './ui23';
 import { showSummary, verdictKey, verdictOf } from './ui24';
 import { scoreTable } from './dialog24';
+import { joinFormationControl } from './hud25';
+import { formationsOf, formationsOn } from './ui25';
 import { stockableTypes } from '../core/logistics';
 import { STOCK_PRESETS, stockPct, stockTargetOf, extraTrucks, missingRequires, trucksOwned, upgradeFacts, upgradeProgress } from './ui17';
 
@@ -998,6 +1000,7 @@ export class Hud {
       e.kind === 'tower' ? artilleryKey(this.ordersUi, artilleryOf(statCtx(this.sim), side, [e.id])) : '',
       e.rallyPoint ? `${e.rallyPoint.x.toFixed(1)},${e.rallyPoint.y.toFixed(1)}` : '-', this.cb.getBuildingRallyPick(),
       this.cb.getLinkPick() === e.id, supplySig(state, [e.id]),
+      own && formationsOn(world.rules) ? `J${e.joinFormation ?? ''}:${formationsOf(state, side).map((f) => `${f.id}${f.name}`).join(',')}` : '',
     ].join('|');
     if (key === this.keys.ctrl) return;
     this.keys.ctrl = key;
@@ -1016,6 +1019,7 @@ export class Hud {
         r && btn(t('hud.rallyBuildingClear'), () => { this.cb.setBuildingRallyPick(false); this.cb.issue({ type: 'setBuildingRally', side, entityId: e.id, point: null }); }, { class: 'small ghost' }),
         h('span', { class: 'muted small-text', text: r ? t('hud.rallyBuildingSet', { x: Math.round(r.x), y: Math.round(r.y) }) : t('hud.rallyBuildingNone') })));
       if (pick) children.push(h('div', { class: 'pick-hint small-text', text: t('hud.rallyBuildingPick') }));
+      if (formationsOn(world.rules)) children.push(joinFormationControl(side, e, formationsOf(state, side), (c) => this.cb.issue(c)));
     }
     // launch units from this building
     if (own && sendsUnits && bDef && e.buildRemaining <= 0) {

@@ -743,7 +743,7 @@ export function buildAiView(sim: AiSimRef, side: Side): AiView {
     ...(fuel ? { fuel } : {}),
     ...(logi ? { logi } : {}),
     ...(world.rules.formations?.enabled ? { forms: {
-      max: world.rules.formations.maxFormations, maxTriggers: world.rules.formations.maxTriggers, triggers: (state.triggers?.[side] ?? []).length,
+      max: world.rules.formations.maxFormations, maxTriggers: world.rules.formations.maxTriggers, triggers: (state.triggers?.[side] ?? []).filter((t) => t.firedAt === undefined).length, // 25e: fired ones are outside the limit
       list: (state.formations?.[side] ?? []).map((f) => ({ id: f.id, name: f.name, ids: f.unitIds.filter((id) => (state.entities[id]?.hp ?? 0) > 0), task: f.task?.type ?? null, status: f.status })),
     } } : {}),
     ...(world.rules.roles[side] !== 'full' ? { role: world.rules.roles[side] as 'structures' | 'units' } : {}),

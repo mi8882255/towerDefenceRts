@@ -252,13 +252,14 @@ describe('phase 25a: tasks', () => {
     expect(live(sim, t).attachedTo).toEqual([c.id]);
   });
 
-  it('support: artillery bombards the contact point of the supported formation, stands when contact is over; jets sortie', () => {
+  // 25e: with nothing to hit, support artillery follows SUPPORT_FOLLOW tiles behind the supported formation (was: stood still)
+  it('support: artillery bombards the contact point of the supported formation, follows it when contact is over; jets sortie', () => {
     const sim = new Simulation(world25());
     const a = unitAt(sim, 'tank', 30, 10), art = unitAt(sim, 'arty', 15, 10), jet = unitAt(sim, 'jet', 12, 14);
     const fa = create(sim, 'A', [a], { type: 'hold' });
     const fs = create(sim, 'S', [art, jet], { type: 'support', formationId: fa.id });
     sim.run(2);
-    expect(live(sim, art).order?.type).toBe('hold');
+    expect(live(sim, art).order?.type).toBe('move');
     const foe = unitAt(sim, 'tank', 33, 12, 'enemy');
     sim.state.entities[foe.id].hp = 100000;
     holdHere(sim.state.entities[foe.id], false);
@@ -269,10 +270,10 @@ describe('phase 25a: tasks', () => {
     expect(Math.hypot((o as { x: number }).x - foe.x, (o as { y: number }).y - foe.y)).toBeLessThan(SUPPORT_SLACK + 1);
     expect(live(sim, jet).order).toMatchObject({ type: 'move', attack: true });
     expect(fs.goal).toBeDefined();
-    // contact over → artillery holds, the jet goes home (system hold)
+    // contact over → artillery follows behind A again, the jet goes home (system hold)
     delete sim.state.entities[foe.id];
     sim.run(12);
-    expect(live(sim, art).order?.type).toBe('hold');
+    expect(live(sim, art).order?.type).toBe('move');
     expect(live(sim, jet).order).toMatchObject({ type: 'hold', system: true });
   });
 

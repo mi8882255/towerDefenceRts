@@ -139,7 +139,7 @@ describe('phase 25d: validation and picks', () => {
     if (a.op !== 'create' || f.op !== 'create' || t1.op !== 'trigger' || t2.op !== 'trigger' || t3.op !== 'trigger') throw new Error('shape');
     expect(a.task).toEqual({ type: 'move', x: place.x, y: place.y, attack: false, onArrival: 'clear', radius: 30 });
     expect(f.task).toEqual({ type: 'escort', formationId: a.vid });
-    expect(t1.when).toEqual({ type: 'arrived', formationId: a.vid });
+    expect(t1.when).toEqual({ type: 'arrived', formationId: a.vid, x: place.x, y: place.y }); // 25e: tied to Alpha's move goal in the plan
     expect(t2.when).toEqual({ type: 'time', at: 150 });
     expect(t3.when).toMatchObject({ type: 'losses', fraction: 0.3 });
   });

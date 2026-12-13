@@ -1665,6 +1665,27 @@ export function attachTrucksCommand(ctx: SimContext, cmd: Extract<Command, { typ
   return null;
 }
 
+/** 25e: a truck joining a formation drops a trip whose target / source lies farther than this from its group (tiles). */
+export const FORMATION_TRIP_MAX = 40;
+
+/**
+ * 25e (playtest pt-L: trucks of a supply formation first finished a 276-tile materials run): an attached truck that is
+ * loading for / delivering to something outside its group, with that target (or its loading source) farther than `max`
+ * from `centre`, drops the trip and rejoins the group now (keeps its cargo; startReturn → idle with the group). True if dropped.
+ */
+export function dropFarTrip(ctx: SimContext, truck: Entity, centre: Vec2, max = FORMATION_TRIP_MAX): boolean {
+  if (truck.state !== 'loading' && truck.state !== 'delivering') return false;
+  const to = truck.deliverToId;
+  if (to == null || to === truck.id || truck.attachedTo?.includes(to)) return false;
+  const far = (id: EntityId | null | undefined): boolean => {
+    const e = id != null ? ctx.state.entities[id] : undefined;
+    return !!e && Math.hypot(e.x - centre.x, e.y - centre.y) > max + EPS;
+  };
+  if (!far(to) && !(truck.state === 'loading' && far(truck.goalId))) return false;
+  startReturn(ctx, truck);
+  return true;
+}
+
 /** setSupplyLink (rules.logistics.supplyLinks): own factory / depot fromId feeds own depot / airfield toId (null = unlink). */
 export function supplyLinkCommand(ctx: SimContext, cmd: Extract<Command, { type: 'setSupplyLink' }>): string | null {
   if (!rule23(ctx, 'supplyLinks')) return 'supply links disabled';

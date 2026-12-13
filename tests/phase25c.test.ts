@@ -44,7 +44,7 @@ describe('phase 25c: tools/duel.ts', () => {
       { type: 'createFormation', name: 'Arty', unitIds: [] },
       { type: 'addTrigger', trigger: { name: 'go', when: { type: 'arrived', formationId: fid }, then: [{ formationId: fid, task: { type: 'hold' } }] } },
     ]));
-    expect(out2).toMatch(/TRIGGERS\(1\): T\d+ "go" when Alpha#\d+ arrived -> Alpha#\d+: hold \[waiting\]/);
+    expect(out2).toMatch(/TRIGGERS\(1\): T\d+ "go" when Alpha#\d+ arrived at 60,60 -> Alpha#\d+: hold \[waiting\]/);
     // the other side has none: no section (status --as enemy)
     expect(duel('status', dir, '--as', 'enemy')).not.toContain('FORMATIONS');
     expect(duel('status', dir)).toContain('FORMATIONS(1)');

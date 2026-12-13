@@ -6,6 +6,7 @@
 import type { RulesDef, Side } from '../core/schema';
 import type { Command, Formation, GameState } from '../core/types';
 import { getLang, locName, t } from '../i18n';
+import { localizeReason } from '../i18n/reasons';
 import { loadAiSettings } from '../ai/settings';
 import { mapCreated, planFromText, stage1, stage2, type PlanStep } from '../ai/plan-llm';
 import type { HttpTransport } from '../ai/transport';
@@ -13,7 +14,7 @@ import { btn, h } from './dom';
 import { describeStep } from './plan25';
 import type { SimLike } from './sim-factory';
 import {
-  COND_TYPES, STATUS_TONE, TASK_TYPES, aliveMembers, createCommand, defaultName, draftOfTask, formationsOf, formationsOn, membersCommand,
+  COND_TYPES, STATUS_TONE, NAME_MAX, addMembersCommand, joinCommand, moveGoalOf, nameTooLong, removeMembersCommand, visibleTriggers, TASK_TYPES, aliveMembers, createCommand, defaultName, draftOfTask, formationsOf, formationsOn, membersCommand,
   nameLookup, newTaskDraft, newTriggerDraft, renameCommand, taskFromDraft, taskSummary, triggerFromDraft, triggerText, triggersOf,
   type CondKind, type DraftCtx, type TaskDraft, type TaskKind, type TriggerDraft,
 } from './ui25';
@@ -54,6 +55,8 @@ export class Forms25 {
   private renaming: number | null = null;
   private taskEdit: { fid: number; draft: TaskDraft } | null = null;
   private trig: TriggerDraft | null = null;
+  /** 25e: show fired operations too */
+  private showDone = false;
   /** map overlay of the formations (renderer) on / off */
   overlayOn = true;
   private lastSel = -1;
@@ -82,9 +85,9 @@ export class Forms25 {
     const fs = formationsOf(state, side), ts = triggersOf(state, side);
     this.pollApply(side);
     const sel = this.o.getSelection();
-    const key = [getLang(), this.version, this.open, this.o.isPicking(), this.overlayOn, state.time >= 0 && this.trig ? 'T' : '',
+    const key = [getLang(), this.version, this.open, this.o.isPicking(), this.overlayOn, this.showDone, state.time >= 0 && this.trig ? 'T' : '',
       this.open ? sel.length : '', this.pl.busy, this.pl.plan ? 'P' : '', this.pl.error,
-      fs.map((f) => `${f.id}:${f.name}:${f.status}:${f.unitIds.length}:${aliveMembers(state, f).length}:${f.task ? JSON.stringify(f.task) : ''}`).join(','),
+      fs.map((f) => `${f.id}:${f.name}:${f.status}:${f.unitIds.length}:${aliveMembers(state, f).length}:${f.task ? JSON.stringify(f.task) : ''}:${f.note ?? ''}`).join(','),
       ts.map((x) => `${x.id}:${x.firedAt ?? ''}`).join(',')].join('|');
     if (key === this.key) return;
     const ae = document.activeElement;
@@ -121,16 +124,17 @@ export class Forms25 {
     const body = h('div', { class: 'fm25-body panel' });
     // create row
     const nameIn = h('input') as HTMLInputElement;
-    nameIn.type = 'text'; nameIn.maxLength = 24;
+    nameIn.type = 'text';
     nameIn.placeholder = defaultName(fs.map((f) => f.name));
     nameIn.value = this.nameDraft;
-    nameIn.addEventListener('input', () => { this.nameDraft = nameIn.value; });
+    const warn = this.nameWarn(nameIn);
+    nameIn.addEventListener('input', () => { this.nameDraft = nameIn.value; warn.update(); });
     const create = () => {
       const name = this.nameDraft.trim() || nameIn.placeholder;
       if (this.apply(createCommand(side, name, this.o.getSelection(), state, world.rules))) this.nameDraft = '';
     };
     nameIn.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') create(); });
-    body.append(h('div', { class: 'row' }, nameIn, btn(t('fm25.create'), create, { class: 'primary', title: t('fm25.createTip') })));
+    body.append(h('div', { class: 'row' }, nameIn, btn(t('fm25.create'), create, { class: 'primary', title: t('fm25.createTip') })), warn.el);
 
     body.append(this.planSection(side));
     if (!fs.length) body.append(h('div', { class: 'muted small-text', text: t('fm25.empty') }));
@@ -147,10 +151,12 @@ export class Forms25 {
     const title = h('div', { class: 'fm25-title' });
     if (this.renaming === f.id) {
       const inp = h('input') as HTMLInputElement;
-      inp.type = 'text'; inp.maxLength = 24; inp.value = f.name;
+      inp.type = 'text'; inp.value = f.name;
+      const warn = this.nameWarn(inp);
+      inp.addEventListener('input', () => warn.update());
       const done = () => { const r = renameCommand(side, f, inp.value, state); this.renaming = null; if (r.ok) this.cmd(r.value); else { this.o.toast(t(r.err), 'warn'); this.bump(); } };
       inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') done(); else if (e.key === 'Escape') { this.renaming = null; this.bump(); } });
-      title.append(inp, btn('OK', done));
+      title.append(inp, btn('OK', done), warn.el);
       setTimeout(() => inp.focus(), 0);
     } else {
       const nameEl = h('b', { class: 'fm25-name', text: `${i < 9 ? `${i + 1}. ` : ''}${f.name}`, title: t('fm25.selectTip') });
@@ -163,12 +169,15 @@ export class Forms25 {
         h('span', { class: 'muted small-text', text: t('fm25.members', { n: alive }) }));
     }
     row.append(title, h('div', { class: 'small-text fm25-task', text: taskSummary(f.task, nm) }));
+    if (f.note) row.append(h('div', { class: 'small-text fm25-note', text: '⚠ ' + localizeReason(f.note) }));
     const acts = h('div', { class: 'row fm25-acts' },
       btn(t('fm25.task'), () => {
         this.taskEdit = this.taskEdit?.fid === f.id ? null : { fid: f.id, draft: draftOfTask(f.task) };
         this.bump();
       }, { title: t('fm25.taskTip') }),
       btn(t('fm25.setMembers'), () => this.apply(membersCommand(side, f, this.o.getSelection(), state)), { class: 'ghost', title: t('fm25.setMembersTip') }),
+      btn(t('fm25.addSel'), () => this.apply(addMembersCommand(side, f, this.o.getSelection(), state)), { class: 'ghost', title: t('fm25.addSelTip') }),
+      btn(t('fm25.removeSel'), () => this.apply(removeMembersCommand(side, f, this.o.getSelection())), { class: 'ghost', title: t('fm25.removeSelTip') }),
       btn(t('fm25.rename'), () => { this.renaming = f.id; this.bump(); }, { class: 'ghost' }),
       btn(t('fm25.disband'), () => { if (this.taskEdit?.fid === f.id) this.taskEdit = null; this.cmd({ type: 'disbandFormation', side, formationId: f.id }); }, { class: 'ghost', title: t('fm25.disbandTip') }));
     row.append(acts);
@@ -282,6 +291,14 @@ export class Forms25 {
     this.bump();
   }
 
+  /** 25e: inline warning "the name will be cut to 24 characters" under a name input */
+  private nameWarn(inp: HTMLInputElement): { el: HTMLElement; update: () => void } {
+    const el = h('div', { class: 'small-text fm25-planerr hidden', text: t('fm25.nameCut', { n: NAME_MAX }) });
+    const update = () => el.classList.toggle('hidden', !nameTooLong(inp.value));
+    update();
+    return { el, update };
+  }
+
   private ctx(self?: number): DraftCtx {
     const { state, grid } = this.o.sim();
     return { formations: formationsOf(state, this.o.side), self, width: grid.width, height: grid.height };
@@ -352,8 +369,11 @@ export class Forms25 {
       atk.append(c, ` ${t('fm25.attack')}`);
       box.append(atk, this.select((['hold', 'entrench', 'clear'] as const).map((v) => ({ v, label: t(`fm25.arr.${v}`) })), d.onArrival, (v) => { d.onArrival = v; this.bump(); }));
       if (d.onArrival === 'clear') box.append(h('span', { class: 'small-text', text: t('fm25.radius') }), this.num(d.radius, 1, 100, (v) => { d.radius = v; }, 40));
+    } else if (d.type === 'bombard') {
+      box.append(this.pointPicker(() => d.x, () => d.y, (x, y) => { d.x = x; d.y = y; }));
     } else if (d.type === 'escort' || d.type === 'supply' || d.type === 'support') {
       box.append(this.formationSelect(ctx, d.formationId, (id) => { d.formationId = id; }));
+      if (d.type === 'support') box.append(h('span', { class: 'small-text', title: t('fm25.followTip'), text: t('fm25.follow') }), this.num(d.followDist ?? 0, 0, 100, (v) => { d.followDist = v || undefined; }, 40));
     }
     return box;
   }
@@ -369,8 +389,17 @@ export class Forms25 {
       this.o.pickPoint(null);
       this.bump();
     }, { class: this.trig ? 'ghost' : '', disabled: !fs.length && !this.trig, title: t('fm25.newOpTip') })));
-    if (!ts.length && !this.trig) sec.append(h('div', { class: 'muted small-text', text: t('fm25.opsEmpty') }));
-    for (const tr of ts) {
+    const doneN = ts.filter((x) => x.firedAt !== undefined).length;
+    if (doneN) {
+      const lab = h('label', { class: 'small-text' });
+      const cb = h('input') as HTMLInputElement; cb.type = 'checkbox'; cb.checked = this.showDone;
+      cb.addEventListener('change', () => { this.showDone = cb.checked; this.bump(); });
+      lab.append(cb, ` ${t('fm25.showDone', { n: doneN })}`);
+      sec.append(lab);
+    }
+    const shown = visibleTriggers(ts, this.showDone);
+    if (!shown.length && !this.trig) sec.append(h('div', { class: 'muted small-text', text: t('fm25.opsEmpty') }));
+    for (const tr of shown) {
       sec.append(h('div', { class: `fm25-trig ${tr.firedAt !== undefined ? 'fired' : ''}` },
         h('span', { class: 'fm25-fired small-text', text: tr.firedAt !== undefined ? t('fm25.fired') : t('fm25.pending') }),
         h('span', { class: 'small-text fm25-trigtext', text: `${tr.name ? `${tr.name}: ` : ''}${triggerText(tr, nm)}` }),
@@ -384,16 +413,23 @@ export class Forms25 {
     const ctx = this.ctx();
     const ed = h('div', { class: 'fm25-edit' });
     const nameIn = h('input') as HTMLInputElement;
-    nameIn.type = 'text'; nameIn.maxLength = 24; nameIn.placeholder = t('fm25.opName'); nameIn.value = d.name;
-    nameIn.addEventListener('input', () => { d.name = nameIn.value; });
+    nameIn.type = 'text'; nameIn.placeholder = t('fm25.opName'); nameIn.value = d.name;
+    const warn = this.nameWarn(nameIn);
+    nameIn.addEventListener('input', () => { d.name = nameIn.value; warn.update(); });
     nameIn.addEventListener('keydown', (e) => e.stopPropagation());
-    ed.append(nameIn);
+    ed.append(nameIn, warn.el);
     // when
     const when = h('div', { class: 'fm25-fields' }, h('b', { class: 'small-text', text: t('fm25.when') }));
     when.append(this.select(COND_TYPES.map((v) => ({ v: v as CondKind, label: t(`fm25.cond.${v}`) })), d.cond, (v) => { d.cond = v; this.o.pickPoint(null); this.bump(); }));
-    if (d.cond === 'arrived' || d.cond === 'contact' || d.cond === 'losses') {
-      when.append(this.formationSelect(ctx, d.formationId, (id) => { d.formationId = id; }));
+    if (d.cond === 'arrived' || d.cond === 'contact' || d.cond === 'losses' || d.cond === 'ready' || d.cond === 'supplyLow') {
+      when.append(this.formationSelect({ ...ctx, self: undefined }, d.formationId, (id) => { d.formationId = id; this.bump(); }));
       if (d.cond === 'losses') when.append(this.num(d.percent, 1, 100, (v) => { d.percent = v; }, 40), h('span', { class: 'small-text', text: '%' }));
+      if (d.cond === 'ready' || d.cond === 'supplyLow') when.append(this.num(d.fracPct, 1, 100, (v) => { d.fracPct = v; }, 40), h('span', { class: 'small-text', text: '%' }));
+      if (d.cond === 'arrived') {
+        const g = moveGoalOf(fs, d.formationId);
+        when.append(h('span', { class: `small-text ${g ? '' : 'muted'}`, text: g ? t('fm25.arrivedAt', { p: `${Math.round(g.x)},${Math.round(g.y)}` }) : t('fm25.arrivedNoGoal') }),
+          h('span', { class: 'small-text', title: t('fm25.minFracTip'), text: t('fm25.minFrac') }), this.num(d.minPercent, 0, 100, (v) => { d.minPercent = v; }, 40), h('span', { class: 'small-text', text: '%' }));
+      }
     } else if (d.cond === 'time') {
       const ti = h('input') as HTMLInputElement;
       ti.type = 'text'; ti.value = d.time; ti.style.width = '60px'; ti.placeholder = 'mm:ss';
@@ -417,7 +453,17 @@ export class Forms25 {
     ed.append(h('div', { class: 'row' },
       btn(t('fm25.addThen'), () => { d.then.push({ task: newTaskDraft('move') }); this.bump(); }, { class: 'ghost' }),
       btn(t('fm25.addOp'), () => { if (this.apply(triggerFromDraft(side, d, state, rules))) { this.trig = null; this.o.pickPoint(null); } }, { class: 'primary' })));
-    void fs;
     return ed;
   }
+}
+
+/** 25e: "New units join: [formation / none]" for an own barracks / airfield (hud.ts selection panel). */
+export function joinFormationControl(side: Side, e: { id: number; joinFormation?: number }, formations: readonly Formation[], issue: (c: Command) => void): HTMLElement {
+  const sel = h('select');
+  const none = h('option', { text: t('fm25.joinNone') }); none.value = ''; sel.append(none);
+  for (const f of formations) { const op = h('option', { text: f.name }); op.value = String(f.id); if (f.id === e.joinFormation) op.selected = true; sel.append(op); }
+  if (e.joinFormation !== undefined && !formations.some((f) => f.id === e.joinFormation)) { sel.value = ''; }
+  sel.addEventListener('change', () => issue(joinCommand(side, e.id, sel.value === '' ? null : Number(sel.value))));
+  sel.addEventListener('keydown', (ev) => ev.stopPropagation());
+  return h('div', { class: 'row wrap', title: t('fm25.joinTip') }, h('span', { class: 'small-text', text: t('fm25.join') }), sel);
 }

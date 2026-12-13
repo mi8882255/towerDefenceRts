@@ -135,10 +135,13 @@ TASK:
      attack false = avoid contact (return fire only, keep going); onArrival: hold = stand, entrench = dig in, clear = sweep the radius (default 8) around the point, then dig in
  {"type":"escort","formation":REF}   stay near that formation and fight its attackers
  {"type":"supply","formation":REF}   (for supply trucks) serve that formation first
- {"type":"support","formation":REF}  (artillery / aircraft) hit what that formation is in contact with
+ {"type":"support","formation":REF,"followDist":8}  (artillery / aircraft) hit what that formation is in contact with; artillery otherwise waits followDist tiles behind it
+ {"type":"bombard","at":[x,y] or "place name"}  (artillery) shell that point, others in the formation hold
  {"type":"hold"}
 WHEN:
- {"type":"arrived","formation":REF}  {"type":"contact","formation":REF}  {"type":"losses","formation":REF,"fraction":0.3}
+ {"type":"arrived","formation":REF}  (= reached the goal of its move task given earlier in this list; or add "at":[x,y]; "minFraction":0.7 = share of members there)
+ {"type":"contact","formation":REF}  {"type":"losses","formation":REF,"fraction":0.3}
+ {"type":"ready","formation":REF,"fraction":0.8} (all members have ≥ 80% fuel and ammo)  {"type":"supplyLow","formation":REF,"fraction":0.3} (average fuel or ammo below 30%)
  {"type":"time","at":absolute game seconds (see "Game time" below: "in 5 minutes" = now + 300)}  {"type":"enemyNear","at":[x,y] or "place name","radius":N}
 Rules: coordinates are map tiles, x grows to the east, y grows to the south (north = small y). Use only unit types, formation names and place names from the data below. Keep the user's names for formations (their language); with no name given use NATO names (Alpha, Bravo...) in the user's language. Do not invent units. Artillery/aircraft/trucks that must act "when X happens" usually need their own formation plus a trigger (or a task of type support / supply / escort). A formation's task can never refer to the formation itself: trucks that supply Alpha, artillery that supports Alpha, an escort of Alpha are always a SEPARATE formation (create it, then give it the task). To create a new formation you must "create" it (do not "edit" a name that does not exist yet). Do only what was asked.`;
 
@@ -289,16 +292,21 @@ class Compiler {
   private selected: number[];
   private virtualNames = new Map<number, string>();
   private places: Place[];
+  /** 25e: formation id (real / virtual) -> goal of its move task as of this point in the plan (an `arrived` trigger is tied to it) */
+  private moveGoal = new Map<number, { x: number; y: number }>();
 
   constructor(private ctx: PlanCtx, rules: Pick<RulesDef, 'formations'>) {
     const { state } = ctx.sim;
     const forms = state.formations?.[ctx.side] ?? [];
-    for (const f of forms) { this.names.set(norm(f.name), f.id); this.realIds.add(f.id); }
+    for (const f of forms) {
+      this.names.set(norm(f.name), f.id); this.realIds.add(f.id);
+      if (f.task?.type === 'move') this.moveGoal.set(f.id, { x: f.task.x, y: f.task.y });
+    }
     for (const u of ownUnits(state, ctx.side)) if (u.formation !== undefined) this.taken.add(u.id);
     this.places = ctx.places ?? buildPlaces(ctx.sim, ctx.side);
     for (const p of this.places) this.placeMap.set(norm(p.name), p);
     this.formCount = forms.length;
-    this.trigCount = (state.triggers?.[ctx.side] ?? []).length;
+    this.trigCount = (state.triggers?.[ctx.side] ?? []).filter((t) => t.firedAt === undefined).length; // 25e: fired ones don't count
     this.maxF = rules.formations?.maxFormations ?? 20;
     this.maxT = rules.formations?.maxTriggers ?? 40;
     this.selected = ctx.selection.filter((id) => { const e = state.entities[id]; return !!e && e.kind === 'unit' && e.side === ctx.side && e.hp > 0; });
@@ -353,7 +361,12 @@ class Compiler {
         const f = this.ref(v.formation ?? v.formationId ?? v.target);
         if (typeof f === 'string') return f;
         if (f === self) return 'a formation cannot target itself';
-        return { type: v.type, formationId: f };
+        const fd = v.type === 'support' ? numOf(v.followDist ?? v.follow) : null;
+        return fd !== null && fd > 0 ? { type: 'support', formationId: f, followDist: Math.min(40, fd) } : { type: v.type, formationId: f };
+      }
+      case 'bombard': { // 25e
+        const p = this.point(v.at ?? v.to ?? (v.x !== undefined ? { x: v.x, y: v.y } : undefined), grid);
+        return typeof p === 'string' ? p : { type: 'bombard', x: p.x, y: p.y };
       }
       default: return `unknown task type "${String(v.type).slice(0, 20)}"`;
     }
@@ -362,9 +375,29 @@ class Compiler {
   private cond(v: unknown): TriggerCondition | string {
     if (!isObj(v)) return 'bad condition';
     switch (v.type) {
-      case 'arrived': case 'contact': {
+      case 'contact': {
         const f = this.ref(v.formation ?? v.formationId);
         return typeof f === 'string' ? f : { type: v.type, formationId: f };
+      }
+      case 'arrived': {
+        // 25e: tied to a goal — an explicit "at", else the formation's move task as of this step of the plan
+        const f = this.ref(v.formation ?? v.formationId);
+        if (typeof f === 'string') return f;
+        const out: TriggerCondition = { type: 'arrived', formationId: f };
+        const at = v.at ?? v.to ?? (v.x !== undefined ? { x: v.x, y: v.y } : undefined);
+        const p = at !== undefined ? this.point(at, this.ctx.sim.grid) : this.moveGoal.get(f);
+        if (typeof p === 'string') return p;
+        if (p) { out.x = p.x; out.y = p.y; }
+        let mf = numOf(v.minFraction ?? v.fraction);
+        if (mf !== null) { if (mf > 1) mf /= 100; out.minFraction = Math.min(1, Math.max(0.1, mf)); }
+        return out;
+      }
+      case 'ready': case 'supplyLow': { // 25e
+        const f = this.ref(v.formation ?? v.formationId);
+        if (typeof f === 'string') return f;
+        let fr = numOf(v.fraction ?? v.percent) ?? (v.type === 'ready' ? 0.8 : 0.3);
+        if (fr > 1) fr /= 100;
+        return { type: v.type, formationId: f, fraction: Math.min(1, Math.max(0.01, fr)) };
       }
       case 'losses': {
         const f = this.ref(v.formation ?? v.formationId);
@@ -458,6 +491,7 @@ class Compiler {
         }
         this.names.set(norm(name), vid);
         this.virtualNames.set(vid, name);
+        if (task?.type === 'move') this.moveGoal.set(vid, { x: task.x, y: task.y });
         this.formCount++;
         this.steps.push({ op: 'create', vid, name, unitIds: u, task, warn: warns.join('; ') || undefined });
         return;
@@ -467,6 +501,7 @@ class Compiler {
         if (typeof f === 'string') return this.drop(i, f);
         const t = this.task(raw.task === undefined ? null : raw.task, f);
         if (typeof t === 'string') return this.drop(i, t);
+        if (t?.type === 'move') this.moveGoal.set(f, { x: t.x, y: t.y }); else this.moveGoal.delete(f);
         this.steps.push({ op: 'task', formationId: f, task: t });
         return;
       }

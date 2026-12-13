@@ -1605,6 +1605,12 @@ export class Renderer {
       ctx.setLineDash([4, 5]);
       ctx.beginPath(); ctx.arc(p.x, p.y, c.radius * cam.scale, 0, Math.PI * 2); ctx.stroke();
     }
+    for (const g of ov.triggerGoals ?? []) {
+      const p = cam.worldToScreen(g.x, g.y);
+      ctx.strokeStyle = 'rgba(200,200,200,0.7)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, Math.PI * 2); ctx.moveTo(p.x - 11, p.y); ctx.lineTo(p.x + 11, p.y); ctx.moveTo(p.x, p.y - 11); ctx.lineTo(p.x, p.y + 11); ctx.stroke();
+    }
     for (const l of ov.links) {
       const p = cam.worldToScreen(l.ax, l.ay), q = cam.worldToScreen(l.bx, l.by);
       ctx.strokeStyle = ctx.fillStyle = `rgba(${COL[l.kind]},${l.kind === 'trigger' ? 0.4 : 0.7})`;
@@ -1625,9 +1631,15 @@ export class Renderer {
         ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(g.x, g.y); ctx.stroke();
         ctx.setLineDash([]);
         if (m.goal.radius) { ctx.beginPath(); ctx.arc(g.x, g.y, m.goal.radius * cam.scale, 0, Math.PI * 2); ctx.stroke(); }
+        if (m.goal.bombard) {
+          ctx.beginPath(); ctx.arc(g.x, g.y, 7, 0, Math.PI * 2); ctx.arc(g.x, g.y, 2, 0, Math.PI * 2);
+          ctx.moveTo(g.x - 12, g.y); ctx.lineTo(g.x + 12, g.y); ctx.moveTo(g.x, g.y - 12); ctx.lineTo(g.x, g.y + 12); ctx.stroke();
+          ctx.fillText(m.name, g.x, g.y - 16);
+        } else {
         ctx.beginPath(); ctx.moveTo(g.x, g.y - 8); ctx.lineTo(g.x + 6, g.y); ctx.lineTo(g.x, g.y + 8); ctx.lineTo(g.x - 6, g.y); ctx.closePath();
         if (m.goal.attack) ctx.fill(); else ctx.stroke();
         ctx.fillText(m.name, g.x, g.y - 12);
+        }
       }
       const label = `${m.name} ${m.count}`;
       const w = ctx.measureText(label).width + 8;

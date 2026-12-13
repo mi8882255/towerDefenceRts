@@ -22,7 +22,7 @@ import { applyOrderCommand, assignGuard, fireTargetCommand, guardRequestError, h
 import { disembarkCommand, embarkCommand, killPassengers } from './transport';
 import { attachTrucksCommand, stockableTypes, supplyLinkCommand, supplyPriorityCommand } from './logistics';
 import { endByScoreCommand, pauseCommand, pauseRequestCommand } from './planning';
-import { detachOrdered, formationCommand } from './formations';
+import { detachOrdered, formationCommand, joinLaunched } from './formations';
 
 const EPS = 1e-9;
 /** Phase 12: most commands a side may have waiting in its queue. */
@@ -409,7 +409,7 @@ export function applyCommand(ctx: SimContext, cmd: Command): void {
 }
 
 /** Phase 25 commands (formations.ts); a 'structures' role can't use them. */
-const FORMATION_CMDS = new Set<Command['type']>(['createFormation', 'editFormation', 'disbandFormation', 'setFormationTask', 'addTrigger', 'removeTrigger']);
+const FORMATION_CMDS = new Set<Command['type']>(['createFormation', 'editFormation', 'disbandFormation', 'setFormationTask', 'addTrigger', 'removeTrigger', 'setJoinFormation']);
 
 /** Executes the command; returns a rejection reason or null on success. */
 function check(ctx: SimContext, cmd: Command): string | null {
@@ -645,7 +645,7 @@ function check(ctx: SimContext, cmd: Command): string | null {
     case 'pauseRequest': return pauseRequestCommand(ctx, cmd);
     case 'endByScore': return endByScoreCommand(ctx, cmd);
     case 'createFormation': case 'editFormation': case 'disbandFormation':
-    case 'setFormationTask': case 'addTrigger': case 'removeTrigger': return formationCommand(ctx, cmd); // phase 25
+    case 'setFormationTask': case 'addTrigger': case 'removeTrigger': case 'setJoinFormation': return formationCommand(ctx, cmd); // phase 25
     case 'setProduction': {
       const e = st.entities[cmd.entityId];
       if (!e || e.side !== cmd.side) return 'not your entity';
@@ -665,6 +665,12 @@ function check(ctx: SimContext, cmd: Command): string | null {
  * there (instead of the side's squad rally point).
  */
 function launchUnit(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean, from: Entity | null, march = false): Entity {
+  const u = launchUnit0(ctx, s, unitId, at, guardId, hold, from, march);
+  if (from?.joinFormation !== undefined) joinLaunched(ctx, u, from); // 25e: setJoinFormation
+  return u;
+}
+
+function launchUnit0(ctx: SimContext, s: Side, unitId: string, at: Vec2, guardId: EntityId | undefined, hold: boolean, from: Entity | null, march = false): Entity {
   const def = ctx.defs.units.get(unitId)!;
   const side = ctx.state.sides[s];
   const u = spawnUnit(ctx, s, unitId, at);

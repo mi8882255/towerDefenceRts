@@ -5,6 +5,8 @@
  *   npx tsx tools/duel.ts init <world.json> --side player --seed N --out <dir> [--fog off|territory|vision]
  *   (init also: --limit <s> time limit with score verdict, --planning enable planning pauses; commands pause {action start|ready|unready},
  *    pauseRequest {action ask|accept|decline}, endByScore {action ask|cancel}; the AI side answers pauses / "Enough" automatically; a SCORE: line shows score + time left + pause)
+ *   NOTE (25e): in this tool a pause costs almost nothing — a step returns after one paused frame, so `pause start` and `pause ready` can even
+ *    go in one batch; the pause budget here is nominal (thinking time is free for the agent), unlike a real-time game.
  *   npx tsx tools/duel.ts step <dir> [--cmds cmds.json | --cmds '<inline JSON>'] [--sec 30] [--full]
  *   npx tsx tools/duel.ts map  <dir> [x0 y0 x1 y1]      ASCII map with structures/units
  *   npx tsx tools/duel.ts view <dir>                     full AiView of my side (JSON)
@@ -18,7 +20,13 @@
  *   {"type":"setFormationTask","formationId":F,"task":{"type":"escort"|"supply"|"support","formationId":ALPHA}}  / {"type":"hold"} / task null = drop it
  *   {"type":"editFormation","formationId":F,"unitIds":[..],"name":"x"}   {"type":"disbandFormation","formationId":F}
  *   {"type":"addTrigger","trigger":{"name":"arty after Alpha","when":{"type":"arrived","formationId":ALPHA},"then":[{"formationId":ARTY,"task":{"type":"support","formationId":ALPHA}}]}}
- *     when: arrived|contact {formationId}, losses {formationId,fraction}, time {at}, enemyNear {x,y,radius}; fires once.   {"type":"removeTrigger","triggerId":T}
+ *     when: arrived {formationId, x?, y?, minFraction?} (25e: fires only when ≥ minFraction (0.7) of the members are at x,y; without x,y the
+ *       formation's move goal at creation is filled in), contact {formationId} (a new contact after the trigger was added), losses {formationId,fraction},
+ *       ready {formationId,fraction} (all members fuel and ammo ≥ fraction, none rearming), supplyLow {formationId,fraction} (average fuel or ammo below),
+ *       time {at}, enemyNear {x,y,radius}; fires once (fired ones don't count toward the limit).   {"type":"removeTrigger","triggerId":T}
+ *   25e: task {"type":"bombard","x":..,"y":..} (artillery fires there, others hold); support {"formationId":A,"followDist":8} (artillery waits that far behind A);
+ *     {"type":"editFormation","formationId":F,"addIds":[..],"removeIds":[..]}; {"type":"setJoinFormation","buildingId":BARRACKS,"formationId":F|null}
+ *     (units it launches join F); disbanding a formation removes the triggers on it.
  *   Reports then include "FORMATIONS(n): name#id [count: composition] status task ... @centroid goal" and "TRIGGERS(n): ... [waiting|fired t=..]".
  *   An individual orderUnits to a member removes it from its formation. Ids come from the printed FORMATIONS/TRIGGERS lines.
  *
@@ -212,9 +220,13 @@ function checkTask(g: Game, raw: unknown): string | undefined {
       if (!['hold', 'entrench', 'clear'].includes(String(t.onArrival))) return 'move task onArrival must be hold/entrench/clear';
       return undefined;
     case 'escort': case 'supply': case 'support':
+      if (t.type === 'support' && t.followDist !== undefined && !(typeof t.followDist === 'number' && t.followDist > 0)) return 'support followDist must be a positive number';
       return ownFormation(g, t.formationId) ? undefined : `task.formationId ${t.formationId} is not mine`;
+    case 'bombard': // 25e
+      if (typeof t.x !== 'number' || typeof t.y !== 'number') return 'bombard task needs numeric x, y';
+      return undefined;
     case 'hold': return undefined;
-    default: return 'task.type must be move/escort/supply/support/hold';
+    default: return 'task.type must be move/escort/supply/support/bombard/hold';
   }
 }
 
@@ -348,12 +360,22 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       if (!(c.unitIds as unknown[]).length) return { err: 'no unitIds mine/alive' };
       if (c.task !== undefined && c.task !== null) { const e = checkTask(g, c.task); if (e) return { err: e }; }
       break;
-    case 'editFormation': // {formationId, unitIds?, name?}
+    case 'editFormation': // {formationId, unitIds?, name?, addIds?, removeIds?}
       if (!ownFormation(g, c.formationId)) return { err: `formationId ${c.formationId} is not mine` };
       if (c.unitIds !== undefined) {
         if (!Array.isArray(c.unitIds)) return { err: 'unitIds must be an array' };
         c.unitIds = (c.unitIds as unknown[]).filter((id) => mineId(id));
       }
+      if (c.addIds !== undefined) { // 25e
+        if (!Array.isArray(c.addIds)) return { err: 'addIds must be an array' };
+        c.addIds = (c.addIds as unknown[]).filter((id) => mineId(id));
+        if (!(c.addIds as unknown[]).length) return { err: 'no addIds mine/alive' };
+      }
+      if (c.removeIds !== undefined && !Array.isArray(c.removeIds)) return { err: 'removeIds must be an array' };
+      break;
+    case 'setJoinFormation': // 25e: {buildingId, formationId|null}
+      if (!mineId(c.buildingId)) return { err: `buildingId ${c.buildingId} is not mine` };
+      if (c.formationId !== null && !ownFormation(g, c.formationId)) return { err: `formationId ${c.formationId} is not mine` };
       break;
     case 'disbandFormation':
       if (!ownFormation(g, c.formationId)) return { err: `formationId ${c.formationId} is not mine` };
@@ -370,14 +392,16 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       if (!tr || typeof tr !== 'object') return { err: 'trigger must be an object {name?, when, then}' };
       const w = tr.when as Record<string, unknown> | undefined;
       if (!w || typeof w !== 'object') return { err: 'when must be an object' };
-      if (['arrived', 'contact', 'losses'].includes(String(w.type))) {
+      if (['arrived', 'contact', 'losses', 'ready', 'supplyLow'].includes(String(w.type))) {
         if (!ownFormation(g, w.formationId)) return { err: `when.formationId ${w.formationId} is not mine` };
-        if (w.type === 'losses' && !(typeof w.fraction === 'number' && w.fraction > 0 && w.fraction <= 1)) return { err: 'when.fraction must be in (0, 1]' };
+        if (['losses', 'ready', 'supplyLow'].includes(String(w.type)) && !(typeof w.fraction === 'number' && w.fraction > 0 && w.fraction <= 1)) return { err: 'when.fraction must be in (0, 1]' };
+        if (w.type === 'arrived' && (w.x !== undefined || w.y !== undefined) && !(typeof w.x === 'number' && typeof w.y === 'number')) return { err: 'when.x / when.y must both be numbers' };
+        if (w.type === 'arrived' && w.minFraction !== undefined && !(typeof w.minFraction === 'number' && w.minFraction > 0 && w.minFraction <= 1)) return { err: 'when.minFraction must be in (0, 1]' };
       } else if (w.type === 'time') {
         if (typeof w.at !== 'number') return { err: 'when.at must be a number (seconds)' };
       } else if (w.type === 'enemyNear') {
         if (![w.x, w.y, w.radius].every((v) => typeof v === 'number')) return { err: 'when needs numeric x, y, radius' };
-      } else return { err: 'when.type must be arrived/contact/losses/time/enemyNear' };
+      } else return { err: 'when.type must be arrived/contact/losses/ready/supplyLow/time/enemyNear' };
       if (!Array.isArray(tr.then) || !tr.then.length) return { err: 'trigger.then must be a non-empty array of {formationId, task}' };
       for (const t of tr.then as Record<string, unknown>[]) {
         if (!ownFormation(g, t?.formationId)) return { err: `then.formationId ${t?.formationId} is not mine` };
@@ -472,7 +496,9 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
       return `${d}×${l.length} ~${cx},${cy} [${fmtCounts(st)}] ids ${l.map((e) => e.id).join(',')}`;
     }).join('; '));
   }
-  lines.push(`trucks ${supply.length}: ${fmtCounts(Object.fromEntries(Object.entries(supply.reduce((o, e) => { inc(o, e.state ?? '?'); return o; }, {} as Record<string, number>))))}`);
+  // playtest patch (phase 25): truck ids are needed for supply formations / attachTrucks; mark formation members with f<id>
+  lines.push(`trucks ${supply.length}: ${fmtCounts(Object.fromEntries(Object.entries(supply.reduce((o, e) => { inc(o, e.state ?? '?'); return o; }, {} as Record<string, number>))))}` +
+    (supply.length ? ` | ids ${supply.map((e) => `${e.id}${e.formation !== undefined ? 'f' + e.formation : ''}`).join(',')}` : ''));
   // phase 23: heavy trucks, attached trucks, supply links
   const heavy = supply.filter((e) => sim.defs.units.get(e.defId)?.bulkOnly);
   if (heavy.length) lines.push(`HEAVY: ` + heavy.map((e) => `#${e.id}@${r0(e.x)},${r0(e.y)} ${e.state ?? ''}${e.deliverToId != null ? '→#' + e.deliverToId : ''}`).join('; '));
@@ -565,13 +591,19 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
       switch (t.type) {
         case 'move': return `move ${r0(t.x)},${r0(t.y)} ${t.attack ? 'attack' : 'avoid'} then ${t.onArrival}${t.onArrival === 'clear' ? ' r' + (t.radius ?? '?') : ''}`;
         case 'hold': return 'hold';
+        case 'bombard': return `bombard ${r0(t.x)},${r0(t.y)}`;
+        case 'support': return `support ${fname(t.formationId)}${t.followDist !== undefined ? ' follow ' + r0(t.followDist) : ''}`;
         default: return `${t.type} ${fname(t.formationId)}`;
       }
     };
     const condStr = (w: Trigger['when']): string => {
       switch (w.type) {
-        case 'arrived': case 'contact': return `${fname(w.formationId)} ${w.type}`;
+        case 'arrived': return `${fname(w.formationId)} arrived` + (w.x !== undefined && w.y !== undefined ? ` at ${r0(w.x)},${r0(w.y)}` : '') +
+          (w.minFraction !== undefined ? ` ${r0(w.minFraction * 100)}%` : '');
+        case 'contact': return `${fname(w.formationId)} contact`;
         case 'losses': return `${fname(w.formationId)} losses>=${r0(w.fraction * 100)}%`;
+        case 'ready': return `${fname(w.formationId)} ready>=${r0(w.fraction * 100)}%`;
+        case 'supplyLow': return `${fname(w.formationId)} supply<${r0(w.fraction * 100)}%`;
         case 'time': return `t>=${r0(w.at)}s`;
         case 'enemyNear': return `enemy near ${r0(w.x)},${r0(w.y)} r${r0(w.radius)}`;
       }
@@ -582,7 +614,10 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
       for (const e of ms) inc(comp, e.defId);
       const cx = ms.length ? ms.reduce((a, e) => a + e.x, 0) / ms.length : 0, cy = ms.length ? ms.reduce((a, e) => a + e.y, 0) / ms.length : 0;
       const goal = f.task?.type === 'move' ? ` goal ${r0(f.task.x)},${r0(f.task.y)}` : f.goal ? ` goal ${r0(f.goal.x)},${r0(f.goal.y)}` : '';
-      return `${f.name}#${f.id} [${ms.length}: ${fmtCounts(comp)}] ${f.status} task ${taskStr(f.task)}` + (ms.length ? ` @${r0(cx)},${r0(cy)}` : '') + goal + (f.status === 'engaged' && f.contact ? ` contact@${r0(f.contact.x)},${r0(f.contact.y)}` : '');
+      const joins = Object.values(sim.state.entities).filter((b) => b.joinFormation === f.id && b.side === me).map((b) => b.id); // 25e
+      return `${f.name}#${f.id} [${ms.length}: ${fmtCounts(comp)}] ${f.status} task ${taskStr(f.task)}` + (ms.length ? ` @${r0(cx)},${r0(cy)}` : '') + goal +
+        (f.status === 'engaged' && f.contact ? ` contact@${r0(f.contact.x)},${r0(f.contact.y)}` : '') +
+        (f.note ? ` (${f.note})` : '') + (joins.length ? ` joins-from ${joins.join(',')}` : '');
     });
     lines.push(`FORMATIONS(${myF.length}): ` + (fl.join('; ') || '-'));
     if (myT.length) lines.push(`TRIGGERS(${myT.length}): ` + myT.map((t) => `T${t.id}${t.name ? ' "' + t.name + '"' : ''} when ${condStr(t.when)} -> ${t.then.map((x) => `${fname(x.formationId)}: ${taskStr(x.task)}`).join(', ')} [${t.firedAt !== undefined ? 'fired t=' + r0(t.firedAt) : 'waiting'}]`).join('; '));
