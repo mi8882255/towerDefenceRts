@@ -274,7 +274,40 @@ export interface ProductionItem {
   march?: boolean;
 }
 
-export type Outcome = 'playing' | 'won' | 'lost';
+/** 'draw' (phase 24): only from a score / time-limit ending with equal scores or limit.onTime 'draw' */
+export type Outcome = 'playing' | 'won' | 'lost' | 'draw';
+
+/** Phase 24: a running planning pause. While set, step() applies commands but runs no system and does not advance
+ *  tick / time; pausedFrames counts the frames instead (lockstep frame = tick + pausedFrames).
+ *  kind: budget = a side's own pause (drains budget of every side that is not ready); request = an agreed pause
+ *  (free, ends at `left` = 0 unless extended); resume = a loaded "continue later" game (free, no timer). */
+export interface PauseState {
+  kind: 'budget' | 'request' | 'resume';
+  by?: Side;
+  /** sides that agreed to go on; the pause ends when both are ready (a side with no budget left counts as ready in a budget pause) */
+  ready: Record<Side, boolean>;
+  /** request pause: seconds left (real frames / tickRate); missing for budget / resume */
+  left?: number;
+  /** a pending extension request (request pause) */
+  extendBy?: Side;
+}
+
+/** Phase 24: running score tally (only kept when rules.planning.enabled or rules.limit.time > 0). */
+export interface ScoreTally {
+  /** cost of enemy entities this side destroyed (units: def cost; structures: def cost incl. bought upgrades) */
+  killed: number;
+  /** cost of own entities lost */
+  lost: number;
+}
+
+/** Phase 24: score breakdown (core/score.ts scoreOf) — total = killed + ASSET_WEIGHT × assets. */
+export interface ScoreBreakdown {
+  killed: number;
+  lost: number;
+  /** cost of own living, finished entities (no plans / open sites) */
+  assets: number;
+  total: number;
+}
 
 export interface GameState {
   tick: number;
@@ -297,6 +330,20 @@ export interface GameState {
   /** 20a: units riding in a transport (Entity.embarkedIn), kept out of `entities` so no system sees them (not targetable,
    *  no vision, not simulated); back into `entities` on disembark, removed (destroyed) with the transport; missing = none */
   embarked?: Record<EntityId, Entity>;
+  /** phase 24: running planning pause (missing = running) */
+  pause?: PauseState;
+  /** phase 24: frames stepped while paused (lockstep frame index = tick + pausedFrames); missing = 0 */
+  pausedFrames?: number;
+  /** phase 24: planning budget left per side, seconds (missing = rules.planning.budget) */
+  pauseBudget?: Record<Side, number>;
+  /** phase 24: pending agreed-pause request (pauseRequest) by this side, waiting for the other's accept */
+  pauseRequest?: Side;
+  /** phase 24: sides that asked to end the game by score now ("Enough"); ends when both did */
+  endRequest?: Side[];
+  /** phase 24: score tally per side (see ScoreTally) */
+  score?: Record<Side, ScoreTally>;
+  /** phase 24: how the game ended when not by HQ / waves: 'time' (limit), 'agreed' (endRequest by both) */
+  endedBy?: 'time' | 'agreed';
 }
 
 // ---------------------------------------------------------------- commands (UI -> sim)
@@ -321,6 +368,12 @@ export type Command =
   | { type: 'embark'; side: Side; unitIds: EntityId[]; transportId: EntityId }
   /** phase 20: everyone aboard gets off around the transport (it must be stopped on a passable tile) */
   | { type: 'disembark'; side: Side; transportId: EntityId }
+  /** phase 24 (rules.planning.enabled): start a budget pause (needs budget left, no pause running) / say ready to go on (any pause) / take back ready (budget pause: spends own budget) */
+  | { type: 'pause'; side: Side; action: 'start' | 'ready' | 'unready' }
+  /** phase 24: ask for an agreed extra pause (or, during a request pause, an extension); 'accept' / 'decline' answer the other side's request */
+  | { type: 'pauseRequest'; side: Side; action: 'ask' | 'accept' | 'decline' }
+  /** phase 24: ask to end the game now with a score verdict ("Enough"); 'cancel' takes it back. Ends when both sides asked (the AI agrees at once). */
+  | { type: 'endByScore'; side: Side; action: 'ask' | 'cancel' }
   | { type: 'research'; side: Side; upgradeId: string }
   /** spawnId for ordinary units; units with def.requiresBuilding launch from fromId (or the side's first such building) */
   /** hold: the new unit gets a hold order where it appears instead of marching off (phase 12) */
@@ -392,6 +445,10 @@ export type GameEvent =
   | { type: 'outOfFuel'; entityId: EntityId }
   | { type: 'ambushSprung'; side: Side; group: number; x: number; y: number }
   | { type: 'outcome'; outcome: Outcome }
+  /** phase 24: a pause began / ended; pauseAsked: the other side asked for an agreed pause (or an extension) or to end by score */
+  | { type: 'paused'; kind: PauseState['kind']; by?: Side }
+  | { type: 'resumed' }
+  | { type: 'pauseAsked'; side: Side; what: 'pause' | 'extend' | 'end' }
   /** 20a: a unit boarded a transport (it left `entities` for `state.embarked`) */
   | { type: 'embarked'; entityId: EntityId; transportId: EntityId }
   /** 20a: these passengers got off the transport (back in `entities`, holding where they stand) */
