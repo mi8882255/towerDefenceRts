@@ -29,6 +29,9 @@ import type { Command, EntityId } from '../core/types';
 import { roleAllows } from '../core/economy';
 import type { AiArmyUnit, AiController, AiDecision, AiLane, AiTowerInfo, AiUnitInfo, AiView, Dps } from './types';
 
+/** Debug switches from the Node environment (tools); empty in the browser, where `process` does not exist. */
+const DBG_ENV: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {};
+
 /** Can the unit be sent right now (no launch building needed, or I own a finished one)? */
 export const launchable = (v: AiView, u: AiUnitInfo): boolean => !u.needs || (v.launch[u.needs]?.length ?? 0) > 0;
 
@@ -1003,7 +1006,7 @@ export class ScriptedAi implements AiController {
       if (thirsty.length && order(thirsty.map((a) => a.id), { type: 'resupply' })) for (const a of thirsty) this.noteResup(a.id, v.time);
     }
     const readyCost = heldCost - ready1.filter((a) => !ready.includes(a)).reduce((a, u) => a + costOf(u), 0);
-    if (process.env.AI_DBG) this.dbg = `res=${reserve.length} held=${heldCost.toFixed(0)} ready0=${ready0.length} stay=${stay.size} ready=${ready.length} readyCost=${readyCost.toFixed(0)} goal=${goal.toFixed(0)} thr=${threat ? 1 : 0} waves=${this.waves.map((w) => w.ids.size).join('/')} dry=${army.filter((a) => a.f === 0).length} seenAir=${this.seenAir.toFixed(1)} lost=${this.stats.lostSites} aaF=${this.stats.aaFwd} resup=${this.resupplies}`;
+    if (DBG_ENV.AI_DBG) this.dbg = `res=${reserve.length} held=${heldCost.toFixed(0)} ready0=${ready0.length} stay=${stay.size} ready=${ready.length} readyCost=${readyCost.toFixed(0)} goal=${goal.toFixed(0)} thr=${threat ? 1 : 0} waves=${this.waves.map((w) => w.ids.size).join('/')} dry=${army.filter((a) => a.f === 0).length} seenAir=${this.seenAir.toFixed(1)} lost=${this.stats.lostSites} aaF=${this.stats.aaFwd} resup=${this.resupplies}`;
     if (!threat && !this.defending.size && ready.length >= 2 && (readyCost >= 0.9 * goal || (stalled && readyCost >= (huge ? 0.5 : 0.9) * target) || (ahead && heldCost >= Math.max(300, (rts ? 0.35 : 0.5) * target)) ||
       // phase 18c: a staged group stands at the front and a sizeable reserve idles at home: it follows (no waiting for a whole new wave)
       (rts && legs && ready.length >= 3 && readyCost >= Math.max(500, 0.3 * goal) && this.waves.some((w) => w.sp && w.ids.size > 0))) && !full() && foe) {
@@ -1205,8 +1208,8 @@ export class ScriptedAi implements AiController {
 
   /** Diagnostics (phase 17d): route length, arc of my last supply point, the furthest staging arc of the waves, route index. */
   progress(): { L: number; supply: number; stage: number; waves: number; route: number } {
-    if (process.env.AI_DBG) console.log(`    dbg ${this.dbg}`);
-    if (process.env.AI_STATS) console.log(`    aistats aaBuilt=${this.stats.aaBuilt} aaHave=${this.stats.aaHave} ferryTrips=${this.stats.ferryTrips} ferries=${this.stats.ferries} ferryFails=${this.stats.ferryFails}`);
+    if (DBG_ENV.AI_DBG) console.log(`    dbg ${this.dbg}`);
+    if (DBG_ENV.AI_STATS) console.log(`    aistats aaBuilt=${this.stats.aaBuilt} aaHave=${this.stats.aaHave} ferryTrips=${this.stats.ferryTrips} ferries=${this.stats.ferries} ferryFails=${this.stats.ferryFails}`);
     return { L: this.g?.L ?? 0, supply: this.supply, stage: Math.max(0, ...this.waves.filter((w) => w.sp && w.ids.size).map((w) => w.sp!.arc)), waves: this.waves.filter((w) => w.ids.size).length, route: this.routeIdx };
   }
 

@@ -205,10 +205,12 @@ export class Forms25 {
     sec.append(h('b', { class: 'small-text', text: t('fm25d.title'), title: t('fm25d.tip') }));
     const ta = h('textarea') as HTMLTextAreaElement;
     ta.rows = 3; ta.placeholder = t('fm25d.placeholder'); ta.value = pl.text; ta.disabled = pl.busy;
-    ta.addEventListener('input', () => { pl.text = ta.value; });
+    const go = btn(t('fm25d.go'), () => { void this.requestPlan(side); }, { class: 'primary', disabled: pl.busy || !pl.text.trim() || !!pl.applying, title: t('fm25d.tip') }) as HTMLButtonElement;
+    // typing doesn't rebuild the panel, so the button follows the text here
+    ta.addEventListener('input', () => { pl.text = ta.value; go.disabled = pl.busy || !pl.text.trim() || !!pl.applying; });
     ta.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void this.requestPlan(side); });
     sec.append(ta, h('div', { class: 'row' },
-      btn(t('fm25d.go'), () => { void this.requestPlan(side); }, { class: 'primary', disabled: pl.busy || !pl.text.trim() || !!pl.applying, title: t('fm25d.tip') }),
+      go,
       pl.busy ? h('span', { class: 'fm25-spin small-text', text: `${t('fm25d.busy')}…` }) : null,
       pl.applying ? h('span', { class: 'small-text muted', text: t('fm25d.waiting') }) : null));
     if (pl.error) sec.append(h('div', { class: 'small-text fm25-planerr', text: t('fm25d.failed', { e: pl.error }) }));
@@ -239,6 +241,8 @@ export class Forms25 {
     const pl = this.pl;
     const order = pl.text.trim();
     if (!order || pl.busy) return;
+    // the panel doesn't rebuild while a text field has focus (Ctrl+Enter keeps it there) — let the spinner / result show
+    if (typeof document !== 'undefined' && this.root.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     const sim = this.o.sim();
     const my = ++pl.seq;
     pl.busy = true; pl.error = ''; pl.plan = null;

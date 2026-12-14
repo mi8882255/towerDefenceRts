@@ -691,7 +691,15 @@ export class Game {
     }
     // phase 24: a planning pause only counts frames, and the sim has to keep stepping for commands to apply (also at speed 0)
     const paused = !!this.sim.state.pause;
-    if (this.speed <= 0 && !paused) return;
+    if (this.speed <= 0 && !paused) {
+      // a planning-pause / Enough command given while the game is stopped (speed 0) applies at once: that step runs no system
+      // (core: a pause started this tick takes effect immediately), so the clock does not move
+      const pend = this.sim.pendingCommands?.() ?? [];
+      if (!pend.some((c) => c.type === 'pause' || c.type === 'pauseRequest' || c.type === 'endByScore')) return;
+      this.prev = snapshot(this.sim.state);
+      this.afterStep(this.sim.step(), nowSec);
+      return;
+    }
     this.acc += realDt * (paused ? 1 : this.speed);
     let steps = 0;
     while (this.acc >= tickDt && steps < MAX_STEPS_PER_FRAME) {
