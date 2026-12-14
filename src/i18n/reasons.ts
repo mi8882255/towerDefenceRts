@@ -36,6 +36,9 @@ const STATIC: Record<string, Tr> = {
   'airfield has no fuel': { en: 'the airfield has no fuel for the aircraft', ru: 'на аэродроме нет топлива для авиации', uk: 'на аеродромі немає пального для авіації' },
   // 25f
   'bombard target out of reach without cover': { en: 'the target is out of range without going ahead of the covering troops', ru: 'цель вне досягаемости без выхода вперёд прикрытия', uk: 'ціль поза досяжністю без виходу попереду прикриття' },
+  // 25h: formation notes (formations.ts NOTE_BULK_TRUCKS / NOTE_SUPPORT_CLEAR; NOTE_NO_SPOTTER reuses 'no spotter sees the target')
+  'heavy trucks do not serve formations': { en: 'heavy trucks only haul between buildings — they do not serve formations', ru: 'тяжёлые грузовики возят только между постройками — подразделения они не снабжают', uk: 'важкі вантажівки возять лише між спорудами — підрозділи вони не постачають' },
+  'support point too close to own troops': { en: 'the contact point is too close to own troops to shell', ru: 'точка контакта слишком близко к своим — артиллерия не стреляет', uk: 'точка контакту надто близько до своїх — артилерія не стріляє' },
   // phase 24: planning pauses / "Enough" (planning.ts)
   'planning pauses disabled': { en: 'planning pauses are turned off in this game', ru: 'паузы планирования в этой игре отключены', uk: 'паузи планування в цій грі вимкнено' },
   'pause already running': { en: 'a pause is already running', ru: 'пауза уже идёт', uk: 'пауза вже триває' },

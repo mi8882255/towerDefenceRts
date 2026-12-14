@@ -167,6 +167,8 @@ export interface Entity {
   speedGroup?: { id: number; tick: number };
   /** 13d: state.time when danger first kept supply from this consumer (cleared when it needs nothing); after a while trucks go anyway */
   supplyBlockedSince?: number;
+  /** 25h: state.time since when this stock airfield has been starving (a kept type below AIR_STARVE_FILL of its share; logistics) */
+  airStarvedSince?: number;
 
   // ---- phase 18a
   /** 18a: a retreating ground unit that can't reach its base on the fuel it has (or ran dry on the way) waits here for a truck:

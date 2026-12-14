@@ -47,6 +47,8 @@ import { computeVisibility } from '../src/core/visibility';
 import { entityStat, makeStatContext } from '../src/core/stats';
 import { ScriptedAi } from '../src/ai/scripted';
 import { buildAiView, opponentOf } from '../src/ai/view';
+import { formationCentre } from '../src/core/formations';
+import { outcomeFor, enemyBuiltVisible, triggerFiredText, depotsLine, unknownSpawnMessage } from './duel-fmt';
 import { respondToPause } from '../src/ai/pause';
 import { scoreOf, scoreRulesOn } from '../src/core/score';
 
@@ -263,6 +265,8 @@ function checkCommand(g: Game, raw: unknown): { cmd?: Command; err?: string } {
       break;
     case 'spawnUnit':
       if (!defs.units.has(String(c.unitId))) return { err: `unknown unit ${c.unitId}` };
+      if (c.fromId === undefined && !g.world.map.spawns.some((s) => s.id === c.spawnId && s.side === g.meta.side))
+        return { err: unknownSpawnMessage(c.spawnId, g.world.map.spawns.filter((s) => s.side === g.meta.side).map((s) => s.id)) };
       if (c.fromId !== undefined && !mineId(c.fromId)) return { err: `fromId ${c.fromId} is not mine` };
       if (c.guardId !== undefined && !mineId(c.guardId)) return { err: `guardId ${c.guardId} is not mine` };
       break;
@@ -444,7 +448,7 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
   };
   const hpPct = (e: Entity) => pct(e.hp, entityStat(ctx, e, 'hp'));
   const eh = hqOf(opp);
-  lines.push(`t=${sim.state.time.toFixed(0)} ${sim.state.outcome} | money ${r0(sim.state.sides[me].money)} +${view.income}/s | HQ ${hqOf(me) ? hpPct(hqOf(me)!) : 0}%` +
+  lines.push(`t=${sim.state.time.toFixed(0)} ${outcomeFor(sim.state.outcome, me)} | money ${r0(sim.state.sides[me].money)} +${view.income}/s | HQ ${hqOf(me) ? hpPct(hqOf(me)!) : 0}%` +
     ` | enemy HQ ${eh && visible(eh) ? hpPct(eh) + '%' : eh ? '?' : 'DEAD'}` +
     (sim.state.sides[me].researching.length ? ` | researching ${sim.state.sides[me].researching.map((r) => `${r.upgradeId}(${r0(r.remaining)}s)`).join(',')}` : '') +
     (sim.state.sides[me].researched.length ? ` | done ${sim.state.sides[me].researched.join(',')}` : ''));
@@ -467,6 +471,9 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
   };
   const myS = ents.filter((e) => e.side === me && e.kind !== 'unit');
   lines.push(`MY STRUCT(${myS.length}): ` + myS.map(sdesc).join('; '));
+
+  const stor = myS.filter((e) => ['depot', 'airfield'].includes(sim.defs.buildings.get(e.defId)?.kind ?? '') && e.buildRemaining <= 0);
+  if (stor.length) lines.push(depotsLine(stor.map((e) => ({ id: e.id, defId: e.defId, x: e.tile!.x, y: e.tile!.y, ammo: e.ammo, cap: entityStat(ctx, e, 'storage') }))));
 
   // my units
   const myU = ents.filter((e) => e.side === me && e.kind === 'unit');
@@ -577,8 +584,9 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
       }
       case 'ambushSprung': misc.push(`${ev.side === me ? 'MY' : 'ENEMY'} ambush sprung @${r0(ev.x)},${r0(ev.y)}`); break;
       case 'researched': if (ev.side === me) misc.push(`researched ${ev.upgradeId}`); break;
-      case 'built': { const e = sim.state.entities[ev.entityId]; if (e?.side === me) misc.push(`built ${e.defId}#${e.id}`); else if (e) inc(tally, `enemy built ${e.defId}`); break; }
-      case 'outcome': misc.push(`OUTCOME ${ev.outcome}`); break;
+      case 'built': { const e = sim.state.entities[ev.entityId]; if (e?.side === me) misc.push(`built ${e.defId}#${e.id}`); else if (e && enemyBuiltVisible(seen, e.id)) inc(tally, `enemy built ${e.defId}`); break; }
+      case 'outcome': misc.push(`OUTCOME ${outcomeFor(ev.outcome, me)}`); break;
+      case 'triggerFired': if (ev.side === me || meta.selfplay) misc.push((ev.side === me ? '' : '[' + ev.side + '] ') + triggerFiredText(ev.triggerId, ev.overrides)); break;
       default: break;
     }
   }
@@ -612,10 +620,10 @@ function report(g: Game, events: GameEvent[], before: Record<number, Entity>, re
       const ms = f.unitIds.map((id) => sim.state.entities[id]).filter((e): e is Entity => !!e);
       const comp: Record<string, number> = {};
       for (const e of ms) inc(comp, e.defId);
-      const cx = ms.length ? ms.reduce((a, e) => a + e.x, 0) / ms.length : 0, cy = ms.length ? ms.reduce((a, e) => a + e.y, 0) / ms.length : 0;
+      const cc = formationCentre(sim.state, f), cx = cc?.x ?? 0, cy = cc?.y ?? 0;
       const goal = f.task?.type === 'move' ? ` goal ${r0(f.task.x)},${r0(f.task.y)}` : f.goal ? ` goal ${r0(f.goal.x)},${r0(f.goal.y)}` : '';
       const joins = Object.values(sim.state.entities).filter((b) => b.joinFormation === f.id && b.side === me).map((b) => b.id); // 25e
-      return `${f.name}#${f.id} [${ms.length}: ${fmtCounts(comp)}] ${f.status} task ${taskStr(f.task)}` + (ms.length ? ` @${r0(cx)},${r0(cy)}` : '') + goal +
+      return `${f.name}#${f.id} [${ms.length}: ${fmtCounts(comp)}] ${f.status} task ${taskStr(f.task)}` + (cc ? ` @${r0(cx)},${r0(cy)}` : '') + goal +
         (f.status === 'engaged' && f.contact ? ` contact@${r0(f.contact.x)},${r0(f.contact.y)}` : '') +
         (f.note ? ` (${f.note})` : '') + (joins.length ? ` joins-from ${joins.join(',')}` : '');
     });

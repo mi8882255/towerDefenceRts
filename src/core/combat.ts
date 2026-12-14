@@ -664,7 +664,8 @@ export function applyDamage(ctx: SimContext, target: Entity, amount: number, sou
   target.hp -= amount;
   if (target.formation !== undefined && sourceSide !== target.side) { // phase 25: a member hit by an enemy — contact at the shooter
     const src = sourceId !== undefined ? ctx.state.entities[sourceId] : undefined;
-    noteContact(ctx, target, src ? src.x : target.x, src ? src.y : target.y);
+    // 25h (playtest O: support shelled its own formation): shooter unknown (dead) — contact time only, never the member's own spot
+    if (src) noteContact(ctx, target, src.x, src.y); else noteContact(ctx, target);
   }
   if (target.kind !== 'unit') target.lastDamagedAt = ctx.state.time; // phase 9a repair delay
   // 21a (RTS, crews): enemy fire on a site or on one of its crew — the crew pulls back for a while (construction.ts)

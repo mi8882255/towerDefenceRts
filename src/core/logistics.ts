@@ -770,6 +770,52 @@ function depotNeed(ctx: SimContext, d: Entity, dispatch: boolean): Need | null {
 }
 
 /**
+ * 25h (pt3 P/O/Q/N: airfields sat at 0 fuel for most of the game while refineries were full — their stock request, tier −1,
+ * lost every dispatch to some ground unit's need): a stock airfield is starving when one of its kept types (fuel / its
+ * aircraft's ammo, requestShares) is below this fraction of its share × stockTarget.
+ */
+export const AIR_STARVE_FILL = 0.25;
+
+/** 25h: a stock airfield (RTS) starving for a type its aircraft use (AIR_STARVE_FILL); false for anything else. */
+function starvedAirfield(ctx: SimContext, d: Entity): boolean {
+  if (!stockAirfield(ctx, d)) return false;
+  const target = d.stockTarget ?? 1;
+  if (target <= 0) return false;
+  const shares = requestShares(ctx, d);
+  for (const t in shares) if (shares[t] > EPS && (d.ammo[t] ?? 0) < AIR_STARVE_FILL * shares[t] * target - EPS) return true;
+  return false;
+}
+
+/** 25h: a starving airfield nobody serves ranks above the other urgent requests (like supplyPriority high) after this long (s). */
+export const AIR_STARVE_WAIT = 60;
+
+/** 25h: per tick, airStarvedSince of every stock airfield follows starvedAirfield (set when it starts, cleared when it ends). */
+function trackStarved(ctx: SimContext): void {
+  for (const e of Object.values(ctx.state.entities)) {
+    if (e.kind !== 'building') continue;
+    if (starvedAirfield(ctx, e)) e.airStarvedSince ??= ctx.state.time;
+    else if (e.airStarvedSince !== undefined) delete e.airStarvedSince;
+  }
+}
+
+/** 25h: dispatch rank bonus of a starving airfield's urgent-tier request: +1 once it has starved AIR_STARVE_WAIT s. */
+function starveRank(ctx: SimContext, e: Entity, n: Need): number {
+  return n.into === 'stock' && n.tier >= URGENT_TIER && e.airStarvedSince !== undefined &&
+    ctx.state.time - e.airStarvedSince >= AIR_STARVE_WAIT - EPS ? 1 : 0;
+}
+
+/**
+ * 25h: a truck of the side other than `except` is already driving / loading / unloading for store e — a starving airfield gets
+ * one truck at a time at the urgent tier (fair to ground units: a steady stream, not every truck), the rest as a normal request.
+ */
+function storeServed(ctx: SimContext, e: Entity, except: Entity): boolean {
+  for (const t of Object.values(ctx.state.entities)) {
+    if (t !== except && t.deliverToId === e.id && t.side === e.side && t.hp > 0 && isSupply(ctx, t)) return true;
+  }
+  return false;
+}
+
+/**
  * 14a.2: rounds of type t source s may give to a depot stock request. A factory: all. A depot: only above its
  * own share of t if it uses t itself (so feeding one depot never makes another one ask — no ping-pong), else all.
  */
@@ -905,6 +951,9 @@ function openNeeds(ctx: SimContext, e: Entity, truck: Entity, claimed: Set<Entit
       // 22a (RTS; playtest H: an airfield claimed by a fuel truck got nothing else for minutes): a stock request takes more
       // than one truck — reduced by what other trucks already bring there.
       const r = stockOpen(ctx, e, truck, n);
+      // 25h: a starving airfield nobody serves yet asks at the urgent tier (one truck at a time; supplyPriority ranks it
+      // among the urgent ones)
+      if (r && starvedAirfield(ctx, e) && !storeServed(ctx, e, truck)) r.tier = URGENT_TIER;
       if (r) out.push(r);
       continue;
     }
@@ -1772,6 +1821,7 @@ export function updateLogistics(ctx: SimContext): void {
   };
   stockNewDepots(ctx);
   if (rtsRules(ctx.world.rules)) scrapJunk(ctx); // 22a
+  if (rtsRules(ctx.world.rules)) trackStarved(ctx); // 25h
   for (const f of ents) {
     if (f.buildRemaining > 0 || f.kind !== 'building') continue;
     if (buildingKind(ctx, f) === 'factory') {
@@ -2180,7 +2230,9 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
       if (!target || !src || !wanted) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
       if (!atHome(ctx, truck, src)) {
         if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, starving(ctx, target))) { release(ctx, truck, claimed); startReturn(ctx, truck); return; }
+        const due = ctx.state.time + EPS >= (truck.repathAt ?? 0);
         if (preempt(ctx, truck, target, claimed, dv)) return; // 18a: an urgent unit goes first
+        if (due && switchSource(ctx, truck, target, src, dv)) return; // 25h
         const done = truck.path ? moveAlongPath(ctx, truck, speed) : true;
         if (!atHome(ctx, truck, src)) {
           if (done) { release(ctx, truck, claimed); startReturn(ctx, truck); }
@@ -2231,9 +2283,10 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
         }
         setPath(ctx, truck, route);
       }
-      if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, !depotRun && starving(ctx, target))) {
+      const airStarved = depotRun && starvedAirfield(ctx, target); // 25h: a starving airfield is served like a unit
+      if (truck.path && unsafe(ctx, dv, truck, truck.path, truck.pathIndex ?? 0, (!depotRun || airStarved) && starving(ctx, target))) {
         // Danger ahead (a truck was hit there, or a threat came into view): turn back.
-        if (!depotRun) blockSupply(ctx, target);
+        if (!depotRun || airStarved) blockSupply(ctx, target);
         release(ctx, truck, claimed);
         startReturn(ctx, truck);
         return;
@@ -2278,6 +2331,9 @@ function updateTruck(ctx: SimContext, truck: Entity, claimed: Set<EntityId>, dv:
           if (q > 0) { amounts[t] = q; left -= q; }
         }
         n = transfer(truck.ammo, target.ammo, amounts);
+        // 25h (pt3 Q: an airfield kept supplyBlockedSince for good — a store always asks for stock, so it never stopped being
+        // a consumer): a delivery that arrived ends the danger timer of a store (RTS)
+        if (n > 0 && rtsRules(ctx.world.rules)) { delete target.supplyBlocked; delete target.supplyBlockedSince; }
       } else {
         for (const need of needs(ctx, target, false)) {
           const amounts = allocate(truck.ammo, need.lists, need.room);
@@ -2598,7 +2654,7 @@ function dispatchConsumer(
     // 23d: away from its group ≥ ATTACH_AWAY_MAX s, it leaves the normal needs to the pool until it is back
     if (grpIds && !attachedAvailable(ctx, truck)) ns = ns.filter((n) => n.tier >= URGENT_TIER);
     if (!ns.length) continue;
-    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier, pr: prioRank(ctx, e, dv) });
+    cands.push({ e, d: Math.hypot(e.x - truck.x, e.y - truck.y), ns, tier: ns[0].tier, pr: prioRank(ctx, e, dv) + starveRank(ctx, e, ns[0]) });
   }
   if (!cands.length) return false;
   // 18a: tier, then distance. Phase 23: urgent > supply priority (high / normal / low) > tier; a heavy truck takes the
@@ -2665,8 +2721,10 @@ function tryNeed(
   if (allowLoad && onBoard + srcAvail < minLoad - EPS) return 'skip';
   const route = routeTo(ctx, truck, c);
   if (!route || !inServiceRange(ctx, truck, c)) return 'unreachable';
-  const forced = !stock && starving(ctx, c);
-  if (unsafe(ctx, dv, truck, route, 0, forced)) { if (!stock) blockSupply(ctx, c); return 'unreachable'; }
+  // 25h: a starving airfield's stock request runs the danger timer too and, kept from supply SUPPLY_BLOCK_MAX s, goes anyway
+  const airStarved = stock && starvedAirfield(ctx, c);
+  const forced = (!stock || airStarved) && starving(ctx, c);
+  if (unsafe(ctx, dv, truck, route, 0, forced)) { if (!stock || airStarved) blockSupply(ctx, c); return 'unreachable'; }
 
   truck.deliverToId = c.id;
   delete c.supplyBlocked;
@@ -2694,6 +2752,48 @@ function tryNeed(
   truck.repathAt = ctx.state.time + CHASE_REPATH;
   setPath(ctx, truck, route);
   return 'sent';
+}
+
+/** 25h: a truck driving to load for a stock request switches to a source that is at least this many tiles better (tryNeed score). */
+export const SOURCE_SWITCH_GAIN = 20;
+
+/**
+ * 25h (pt3 O: a heavy truck drove 180 tiles to the base refinery to load fuel for a forward airfield while the refinery linked to
+ * it, next door, had filled up meanwhile — and the airfield's request counted as covered the whole time, stockOpen): RTS, a
+ * truck still driving to its source (nothing on board) for a stock request re-scores the sources (as tryNeed; link feeders
+ * first) and switches when one is SOURCE_SWITCH_GAIN tiles better. True = it switched (path set).
+ */
+function switchSource(ctx: SimContext, truck: Entity, target: Entity, src: Entity, dv: DangerViews): boolean {
+  if (!rtsRules(ctx.world.rules) || total(truck.ammo) > 0) return false;
+  const n = needs(ctx, target, true).find((x) => x.into === 'stock');
+  if (!n) return false;
+  const room = Math.floor(entityStat(ctx, truck, 'cargo') + EPS);
+  const want = Math.max(1, Math.min(n.room, room));
+  const minLoad = Math.min(MIN_LOAD_FRACTION * entityStat(ctx, truck, 'cargo'), n.room);
+  const pending = pendingLoads(ctx, truck);
+  const score = (s: Entity): number => {
+    const a = Math.min(room, availFor(ctx, s, n) - pendingFor(pending, s, n));
+    if (a <= 0 || a < minLoad - EPS) return Infinity;
+    return Math.hypot(s.x - truck.x, s.y - truck.y) + Math.hypot(target.x - s.x, target.y - s.y) + SHORTFALL_TILES * (1 - Math.min(a, want) / want);
+  };
+  const cur = score(src);
+  const srcs = sources(ctx, truck);
+  const pref = preferredSources(ctx, target, n, srcs);
+  let best: Entity | null = null, bs = Infinity;
+  for (const list of pref ? [pref, srcs] : [srcs]) {
+    for (const s of list) {
+      if (s === target || s === src) continue;
+      const v = score(s);
+      if (v < bs - EPS) { bs = v; best = s; }
+    }
+    if (best) break;
+  }
+  if (!best || bs + SOURCE_SWITCH_GAIN > cur + EPS) return false;
+  const toSrc = routeHome(ctx, truck, best);
+  if (!toSrc || unsafe(ctx, dv, truck, toSrc, 0, false)) return false;
+  truck.goalId = best.id;
+  setPath(ctx, truck, toSrc);
+  return true;
 }
 
 /** Surplus push: a nearly full home factory sends a load to an emptier depot. */

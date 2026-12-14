@@ -186,6 +186,7 @@ function holdsAny(ctx: SimContext, b: Entity, w: Wanted): boolean {
  */
 function chooseBase(ctx: SimContext, e: Entity, def: UnitDef, reason?: Reason | 'order'): Entity | null {
   const air = def.movement === 'air';
+  if (air && reason && reason !== 'hp' && airParking(ctx, def)) return airBase(ctx, e, def, reason, null); // 25h
   const w = air || !reason ? null : wanted(ctx, e, def, reason);
   for (const hq of air ? [false] : [false, true]) {
     let best: Entity | null = null, bd = Infinity;
@@ -200,6 +201,42 @@ function chooseBase(ctx: SimContext, e: Entity, def: UnitDef, reason?: Reason | 
     if (best) return best;
   }
   return null;
+}
+
+/** 25h: an airfield farther than the nearest one by more than this (tiles) is never picked for its stock. */
+export const AIR_BASE_DETOUR = 80;
+/** 25h: an aircraft goes to an airfield only if it holds this × the fuel for the flight there. */
+export const AIR_BASE_FUEL_MARGIN = 1.1;
+
+/**
+ * 25h (pt3 Q#2 / N#6: aircraft sat at a dry airfield next to a stocked one — the base was the nearest airfield, stock unchecked):
+ * the airfield for aircraft e (airParking) going home for `reason` — among own airfields it reaches on its fuel
+ * (AIR_BASE_FUEL_MARGIN) and at most AIR_BASE_DETOUR tiles farther than the nearest one: the nearest that supplies everything
+ * it lacks (fuel and ammo), else the nearest that supplies what the reason needs, else the nearest airfield (as before).
+ * `except` (a dry airfield it leaves) is skipped for the stocked picks. Null = no airfield.
+ */
+function airBase(ctx: SimContext, e: Entity, def: UnitDef, reason: Reason | 'order', except: Entity | null): Entity | null {
+  const all = wanted(ctx, e, def, 'order');
+  const own = wanted(ctx, e, def, reason);
+  let near: Entity | null = null, nd = Infinity;
+  const cands: { b: Entity; d: number }[] = [];
+  for (const b of Object.values(ctx.state.entities)) {
+    if (!usableBase(e, b) || !baseKindOk(ctx, b, true, false)) continue;
+    const d = Math.hypot(b.x - e.x, b.y - e.y);
+    if (d < nd - EPS) { near = b; nd = d; }
+    cands.push({ b, d });
+  }
+  if (!near) return null;
+  const fuel = e.fuel ?? Infinity;
+  const ok = cands.filter(({ b, d }) => b !== except && d <= nd + AIR_BASE_DETOUR + EPS &&
+    (def.fuelUse <= 0 || d * def.fuelUse * AIR_BASE_FUEL_MARGIN <= fuel + EPS || b === near));
+  ok.sort((p, q) => p.d - q.d || p.b.id - q.b.id);
+  for (const w of [all, own]) {
+    if (!w) continue;
+    const hit = ok.find(({ b }) => supplies(ctx, b, w));
+    if (hit) return hit.b;
+  }
+  return near;
 }
 
 /** Nearest own spawn point (straight line, first on ties), or null. */
@@ -787,6 +824,26 @@ function updateRearming(ctx: SimContext, e: Entity, def: UnitDef): void {
   if (resumeReady(ctx, e, def)) { finishRearm(ctx, e); parkIfOutOfReach(ctx, e, def, b); return; }
   e.rearmIdle = got || truckComing(ctx, e) ? 0 : (e.rearmIdle ?? 0) + ctx.dt;
   if (e.rearmIdle + EPS < ctx.world.rules.retreat.maxWait) return;
+  // 25h (pt3 Q#2 / N#6: planes waited for good at a dry airfield): an aircraft that got nothing for maxWait at an airfield that
+  // can't supply what it lacks flies to one that can (airBase: reachable on its fuel, within AIR_BASE_DETOUR).
+  if (airParking(ctx, def) && e.retreatReason !== 'hp') {
+    const r = reasonOf(e) ?? 'order';
+    const all = wanted(ctx, e, def, 'order');
+    const own = wanted(ctx, e, def, r);
+    // better = supplies everything where b doesn't, or what the reason needs where b doesn't (no ping-pong between half-stocked)
+    const better = (x: Entity): boolean => (!!all && supplies(ctx, x, all) && !supplies(ctx, b, all)) ||
+      (!!own && supplies(ctx, x, own) && !supplies(ctx, b, own));
+    if (all && !supplies(ctx, b, all)) {
+      const nb = airBase(ctx, e, def, r, b);
+      if (nb && nb.id !== b.id && better(nb)) {
+        e.state = 'retreating';
+        e.rearmAtId = nb.id;
+        delete e.rearmIdle;
+        clearNav(e);
+        return;
+      }
+    }
+  }
   // Aircraft short of fuel never give up: taking off would only end in a crash. They stay grounded
   // (out of battle) until fuel arrives.
   if (e.layer === 'air' && e.fuel !== undefined && def.fuel > 0 && e.fuel <= def.retreatFuel * def.fuel + EPS) return;

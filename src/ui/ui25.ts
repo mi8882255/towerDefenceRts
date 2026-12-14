@@ -3,6 +3,7 @@ import type { RulesDef as Rules, Side } from '../core/schema';
 import type { Command, Formation, FormationTask, GameEvent, GameState, Trigger, TriggerCondition } from '../core/types';
 import { getLang, t } from '../i18n';
 import { centroid } from './ui17';
+import { formationCentre } from '../core/formations';
 
 export const NAME_MAX = 24;
 export const TASK_TYPES = ['none', 'move', 'escort', 'supply', 'support', 'bombard', 'hold'] as const;
@@ -338,7 +339,7 @@ export function formationOverlay(state: GameState, side: Side | null, selected: 
   const marks: FormationMark[] = [];
   for (const f of list) {
     const pts = aliveMembers(state, f).map((id) => state.entities[id]);
-    const c = centroid(pts);
+    const c = formationCentre(state, f) ?? centroid(pts); // 25h: centre of the core, stragglers ignored
     if (!c) continue;
     pos.set(f.id, c);
     const tk = f.task;
