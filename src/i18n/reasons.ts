@@ -34,6 +34,8 @@ const STATIC: Record<string, Tr> = {
   // 25e: Formation.note (why a task can't be carried out now; formations.ts NOTE_*)
   'support point beyond aircraft range': { en: 'aircraft cannot reach the support point and return', ru: 'авиация не долетит до точки поддержки и обратно', uk: 'авіація не долетить до точки підтримки й назад' },
   'airfield has no fuel': { en: 'the airfield has no fuel for the aircraft', ru: 'на аэродроме нет топлива для авиации', uk: 'на аеродромі немає пального для авіації' },
+  // 25f
+  'bombard target out of reach without cover': { en: 'the target is out of range without going ahead of the covering troops', ru: 'цель вне досягаемости без выхода вперёд прикрытия', uk: 'ціль поза досяжністю без виходу попереду прикриття' },
   // phase 24: planning pauses / "Enough" (planning.ts)
   'planning pauses disabled': { en: 'planning pauses are turned off in this game', ru: 'паузы планирования в этой игре отключены', uk: 'паузи планування в цій грі вимкнено' },
   'pause already running': { en: 'a pause is already running', ru: 'пауза уже идёт', uk: 'пауза вже триває' },

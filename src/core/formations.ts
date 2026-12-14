@@ -14,14 +14,18 @@
  * triggers tied to their goal (x / y), conditions ready / supplyLow, task bombard, support follows its target / checks aircraft
  * fuel reach, a contact counts only near the formation's centre and starts episodes (contact triggers wait for a new one),
  * setJoinFormation, editFormation addIds / removeIds, fired triggers are outside maxTriggers, disband removes its triggers.
+ *
+ * 25f (playtest pt-M, "Фаза 25f"): centre = the members' core (centreOf), support point behind = away from the move goal / contact,
+ * bombard guns stay behind their cover (NOTE_BOMBARD_RANGE), parked aircraft rebase to a nearer airfield (rebaseAir), members taken
+ * out by editFormation drop its orders (release). Dug-in members are topped up as reserve (logistics.topsUp).
  */
 import type { Side } from './schema';
 import type { Command, Entity, EntityId, Formation, FormationTask, SimContext, Trigger, TriggerCondition, Vec2 } from './types';
-import { applyOrderCommand, attackVisible, holdHere } from './orders';
+import { PARK_RADIUS, applyOrderCommand, attackVisible, holdHere } from './orders';
 import { attachTrucksCommand, dropFarTrip } from './logistics';
-import { canShoot, hasIndirect } from './combat';
-import { entityAbilities, entityStat, fuelRuleOn, hasInfiniteAmmo } from './stats';
-import { AIR_HOME_FUEL_MARGIN } from './sustain';
+import { bombardReach, canShoot, hasIndirect } from './combat';
+import { entityAbilities, entityStat, fuelRuleOn, hasInfiniteAmmo, weaponStat } from './stats';
+import { AIR_HOME_FUEL_MARGIN, airParking } from './sustain';
 
 const EPS = 1e-9;
 /** A formation counts as engaged this long (s) after a member fired or was hit by an enemy. */
@@ -55,6 +59,15 @@ export const SUPPORT_LOITER = 10;
 /** 25e: Formation.note reasons (i18n/reasons.ts). */
 export const NOTE_AIR_RANGE = 'support point beyond aircraft range';
 export const NOTE_AIRFIELD_DRY = 'airfield has no fuel';
+/** 25f: the formation centre — the core within this many tiles (at least) of the members' median (centreOf). */
+export const CORE_RADIUS_MIN = 12;
+/** 25f: bombard — artillery advances no more than this many tiles ahead of its covering ground units (towards the point). */
+export const BOMBARD_COVER = 3;
+/** 25f: bombard with no covering units in the formation — own ground combat units within this many tiles of the gun cover it. */
+export const BOMBARD_COVER_RADIUS = 20;
+export const NOTE_BOMBARD_RANGE = 'bombard target out of reach without cover';
+/** 25f: a parked formation aircraft rebases to an airfield at least this many tiles nearer to its formation's point. */
+export const REBASE_GAIN = 5;
 
 type FCmd = Extract<Command, { type: 'createFormation' | 'editFormation' | 'disbandFormation' | 'setFormationTask' | 'addTrigger' | 'removeTrigger' | 'setJoinFormation' }>;
 
@@ -185,6 +198,33 @@ function assignMembers(ctx: SimContext, side: Side, f: Formation, ids: EntityId[
   restart(f); // new members: orders are issued afresh (only to those whose order doesn't match)
 }
 
+/**
+ * 25f (playtest pt-M: a unit taken out with removeIds kept driving the formation's move): members taken out of a formation with a
+ * task by editFormation drop the orders it gave them (move / bombard / entrench not dug in yet) — free pace, a hold where they
+ * stand (aircraft: a system hold — home to an airfield; retreating / rearming ones get the hold as the order they come back to);
+ * its trucks are detached. Holds and dug-in units stay as they are.
+ */
+function release(ctx: SimContext, side: Side, ids: EntityId[]): void {
+  for (const id of ids) {
+    const e = ctx.state.entities[id];
+    if (!e || e.side !== side || e.hp <= 0 || e.formation !== undefined) continue;
+    if (behaviorOf(ctx, e) === 'supply') {
+      if (e.attachedTo && ctx.world.rules.logistics.attachments === true) {
+        attachTrucksCommand(ctx, { type: 'attachTrucks', side, truckIds: [id], unitIds: null });
+      }
+      continue;
+    }
+    if (!orderableUnit(ctx, e)) continue;
+    if (e.speedLimit !== undefined) issue(ctx, side, [id], { type: 'speed', limit: null });
+    const o = e.order;
+    // a hold already stands (an aircraft's system hold goes home); a unit dug in at its spot already stands there too
+    const dugIn = (o?.type === 'entrench' || o?.type === 'ambush') && (o.dug || near(e, o, 1.5));
+    if (!o || dugIn || !(o.type === 'move' || o.type === 'entrench' || o.type === 'ambush' || o.type === 'bombard')) continue;
+    if (busy(e)) e.order = e.layer === 'air' ? { type: 'hold', x: e.x, y: e.y, system: true } : { type: 'hold', x: e.x, y: e.y };
+    else holdHere(e, e.layer === 'air');
+  }
+}
+
 /** Forget task progress bookkeeping that depends on the members / the task. */
 function restart(f: Formation): void {
   delete f.goal;
@@ -233,7 +273,12 @@ export function formationCommand(ctx: SimContext, cmd: FCmd): string | null {
         ids = [...next].filter((id) => !drop.has(id)).sort((x, y) => x - y);
       }
       if (name) f.name = name;
-      if (ids && ids.join(',') !== f.unitIds.join(',')) assignMembers(ctx, side, f, ids);
+      if (ids && ids.join(',') !== f.unitIds.join(',')) {
+        const keep = new Set(ids);
+        const gone = f.unitIds.filter((id) => !keep.has(id));
+        assignMembers(ctx, side, f, ids);
+        if (f.task) release(ctx, side, gone);
+      }
       return null;
     }
     case 'disbandFormation': {
@@ -539,10 +584,25 @@ function centroid(es: Entity[]): Vec2 | null {
   return { x: x / es.length, y: y / es.length };
 }
 
-/** Centre of the ground units (all if none are on the ground). */
+function median(vs: number[]): number {
+  const a = vs.slice().sort((x, y) => x - y);
+  const m = a.length >> 1;
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+/**
+ * Centre of the ground units (all if none are on the ground). 25f (playtest pt-M: reinforcements still on the way dragged the
+ * centre back, support artillery drove ~50 tiles back): the "core" — the per-axis median of those units, then the centroid of
+ * the ones within max(2·arriveRadius(n), CORE_RADIUS_MIN) of it (none → the median). Stragglers and members away refuelling
+ * don't move it.
+ */
 function centreOf(es: Entity[]): Vec2 | null {
   const ground = es.filter((e) => e.layer !== 'air');
-  return centroid(ground.length ? ground : es);
+  const set = ground.length ? ground : es;
+  if (set.length <= 2) return centroid(set);
+  const m = { x: median(set.map((e) => e.x)), y: median(set.map((e) => e.y)) };
+  const r = Math.max(2 * arriveRadius(set.length), CORE_RADIUS_MIN);
+  return centroid(set.filter((e) => near(e, m, r))) ?? m;
 }
 
 function engaged(ctx: SimContext, f: Formation): boolean {
@@ -557,9 +617,7 @@ function aliveMembers(ctx: SimContext, f: Formation): Entity[] {
 
 function execEscort(ctx: SimContext, side: Side, f: Formation, target: Formation | undefined, movers: Entity[]): void {
   if (!target) return;
-  const tm = aliveMembers(ctx, target);
-  const ground = tm.filter((e) => e.layer !== 'air');
-  const c = centroid(ground.length ? ground : tm);
+  const c = centreOf(aliveMembers(ctx, target)); // 25f: the core, not dragged by stragglers
   if (!c) return;
   let p = c;
   if (engaged(ctx, target) && target.contact && near(target.contact, c, ESCORT_LEASH)) p = target.contact;
@@ -574,27 +632,44 @@ function execEscort(ctx: SimContext, side: Side, f: Formation, target: Formation
 }
 
 /** 25e: nearest own finished building of these kinds to p (ties: lower id). */
-function nearestOwn(ctx: SimContext, side: Side, p: Vec2, kinds: string[]): Entity | null {
+function nearestOwn(ctx: SimContext, side: Side, p: Vec2, kinds: string[], ok?: (b: Entity) => boolean): Entity | null {
   let best: Entity | null = null, bd = Infinity;
   for (const b of Object.values(ctx.state.entities)) {
     if (b.kind !== 'building' || b.side !== side || b.hp <= 0 || b.buildRemaining > 0 || b.planned) continue;
     const k = ctx.defs.buildings.get(b.defId)?.kind;
-    if (!k || !kinds.includes(k)) continue;
+    if (!k || !kinds.includes(k) || (ok && !ok(b))) continue;
     const d = Math.hypot(b.x - p.x, b.y - p.y);
     if (d < bd - EPS) { best = b; bd = d; }
   }
   return best;
 }
 
-/** 25e: where support artillery waits — `dist` tiles from the supported formation's centre c towards the own HQ / depot nearest to it. */
-function followPoint(ctx: SimContext, side: Side, c: Vec2, dist: number, from: Vec2 | null): Vec2 {
-  const home = nearestOwn(ctx, side, c, ['hq', 'depot']);
-  let dx = 0, dy = 0;
-  if (home) { dx = home.x - c.x; dy = home.y - c.y; }
-  if (Math.hypot(dx, dy) < 1 && from) { dx = from.x - c.x; dy = from.y - c.y; }
+/**
+ * 25e: where support artillery waits — `dist` tiles behind the supported formation's centre c. 25f (playtest pt-M: a forward
+ * depot ahead of the formation put the point ahead of it): "behind" is away from the enemy — from the target's move goal (while
+ * going there), else from its last contact (within 2·SUPPORT_LEASH), to c (straight on past c: never nearer to that point than c); neither (or c is on it) — towards the own
+ * HQ nearest to c (not a depot); no HQ — towards the artillery (`from`).
+ */
+function followPoint(ctx: SimContext, side: Side, target: Formation, c: Vec2, dist: number, from: Vec2 | null): Vec2 {
+  const t = target.task;
+  const ar = arriveRadius(arrivalSet(ctx, target).length);
+  // the goal only while still going there; a contact left far behind says nothing about where the enemy is now
+  const goal = t?.type === 'move' && !target.done ? { x: t.x, y: t.y } : null;
+  const hit = target.contact && near(target.contact, c, 2 * SUPPORT_LEASH) ? target.contact : null;
+  let dx = 0, dy = 0, away = false;
+  for (const p of [goal, hit]) {
+    if (!p || near(p, c, ar)) continue;
+    dx = c.x - p.x; dy = c.y - p.y; away = true;
+    break;
+  }
+  if (!away) {
+    const home = nearestOwn(ctx, side, c, ['hq']);
+    if (home) { dx = home.x - c.x; dy = home.y - c.y; }
+    if (Math.hypot(dx, dy) < 1 && from) { dx = from.x - c.x; dy = from.y - c.y; }
+  }
   const len = Math.hypot(dx, dy);
   if (len < 1) return { x: c.x, y: c.y };
-  const k = Math.min(dist, len) / len;
+  const k = (away ? dist : Math.min(dist, len)) / len;
   return {
     x: Math.min(ctx.grid.width - 0.5, Math.max(0.5, c.x + dx * k)),
     y: Math.min(ctx.grid.height - 0.5, Math.max(0.5, c.y + dy * k)),
@@ -620,6 +695,34 @@ function sortie(ctx: SimContext, side: Side, e: Entity, g: Vec2): 'ok' | 'wait' 
   return 'wait';
 }
 
+/**
+ * 25f (playtest pt-M: formation aircraft never moved to a newly built airfield nearer the front): a formation aircraft parked on
+ * a system hold (orders.updateHold parks it on the airfield at its hold spot) moves its hold to the own finished airfield with fuel
+ * nearest to `ref` (the formation's point) when that one is at least REBASE_GAIN tiles nearer to ref than its airfield, or its
+ * airfield is dry — if it can fly there keeping its retreat fuel. Rearming ones wait until they're done.
+ */
+function rebaseAir(ctx: SimContext, side: Side, air: Entity[], ref: Vec2 | null): void {
+  if (!ref) return;
+  const ft = ctx.world.rules.fuel.ammoType;
+  const fuelled = (b: Entity): boolean => !ft || (b.ammo[ft] ?? 0) > EPS;
+  let best: Entity | null | undefined;
+  for (const e of air) {
+    const o = e.order;
+    if (o?.type !== 'hold' || !o.system || busy(e) || e.layer !== 'air' || e.fuel === undefined) continue;
+    const def = ctx.defs.units.get(e.defId);
+    if (!def || !airParking(ctx, def)) continue;
+    const cur = nearestOwn(ctx, side, o, ['airfield']);
+    if (!cur || !near(cur, o, PARK_RADIUS)) continue; // not parking: updateHold sends it home first
+    if (best === undefined) best = nearestOwn(ctx, side, ref, ['airfield'], fuelled);
+    if (!best || best === cur) continue;
+    const gain = Math.hypot(cur.x - ref.x, cur.y - ref.y) - Math.hypot(best.x - ref.x, best.y - ref.y);
+    if (gain < REBASE_GAIN - EPS && fuelled(cur)) continue;
+    if (e.fuel - Math.hypot(best.x - e.x, best.y - e.y) * def.fuelUse < def.retreatFuel * def.fuel - EPS) continue;
+    o.x = best.x;
+    o.y = best.y;
+  }
+}
+
 function execSupport(ctx: SimContext, side: Side, f: Formation, t: Extract<FormationTask, { type: 'support' }>, target: Formation | undefined, movers: Entity[]): void {
   delete f.note;
   const art = movers.filter((e) => e.layer !== 'air' && canShoot(ctx, e) && hasIndirect(ctx, e));
@@ -627,6 +730,7 @@ function execSupport(ctx: SimContext, side: Side, f: Formation, t: Extract<Forma
   const tc = target ? centreOf(aliveMembers(ctx, target)) : null;
   // 25e: a contact older than CONTACT_MEMORY or left behind (the target moved > SUPPORT_LEASH away from it) is not supported
   const c = target && tc && engaged(ctx, target) && target.contact && near(target.contact, tc, SUPPORT_LEASH) ? target.contact : null;
+  rebaseAir(ctx, side, air, c ?? tc); // 25f
   if (!c) {
     // no contact: sortie aircraft fly home (a system hold parks them on an airfield); artillery follows behind the target
     for (const e of air) if (e.order?.type === 'move') holdHere(e, true);
@@ -635,7 +739,7 @@ function execSupport(ctx: SimContext, side: Side, f: Formation, t: Extract<Forma
       delete f.goal;
       return;
     }
-    const fp = followPoint(ctx, side, tc, t.followDist ?? SUPPORT_FOLLOW, centroid(art));
+    const fp = followPoint(ctx, side, target!, tc, t.followDist ?? SUPPORT_FOLLOW, centroid(art));
     if (!f.goal || !near(f.goal, fp, ESCORT_SLACK)) { f.goal = fp; delete f.issuedAt; }
     const g = f.goal;
     const r = spread(art.length);
@@ -663,16 +767,70 @@ function execSupport(ctx: SimContext, side: Side, f: Formation, t: Extract<Forma
   f.issuedAt = ctx.state.time;
 }
 
-/** 25e: indirect-fire members bombard (x, y), the others hold where they are. */
-function execBombard(ctx: SimContext, side: Side, f: Formation, t: Extract<FormationTask, { type: 'bombard' }>, movers: Entity[]): void {
-  const need: EntityId[] = [];
-  for (const e of movers) {
-    if (e.layer !== 'air' && canShoot(ctx, e) && hasIndirect(ctx, e)) {
-      if (!(e.order?.type === 'bombard' && near(e.order, t, EPS))) need.push(e.id);
-    } else if (e.order?.type !== 'hold') holdHere(e, true);
+/** 25f: own ground combat units that are not artillery (not trucks / engineers) — what covers a gun. */
+function coverUnit(ctx: SimContext, e: Entity): boolean {
+  return e.kind === 'unit' && e.hp > 0 && e.layer !== 'air' && orderableUnit(ctx, e) && canShoot(ctx, e) && !hasIndirect(ctx, e);
+}
+
+/** 25f: longest indirect reach of e (and that weapon's minRange), or null. */
+function indirectReach(ctx: SimContext, e: Entity): { range: number; min: number } | null {
+  let best: { range: number; min: number } | null = null;
+  for (const ws of e.weapons) {
+    const w = ctx.defs.weapons.get(ws.weaponId);
+    if (w?.indirect !== true) continue;
+    const range = weaponStat(ctx, e, ws.weaponId, 'range');
+    if (!best || range > best.range) best = { range, min: w.minRange };
   }
-  if (!need.length || !canIssue(ctx, f)) return;
-  issue(ctx, side, need, { type: 'bombard', x: t.x, y: t.y });
+  return best;
+}
+
+/**
+ * 25e: indirect-fire members bombard (x, y), the others hold where they are. 25f (playtest pt-M: all three howitzers drove past
+ * the tank line to get in range and were lost): a gun advances only as far as its range needs and no nearer to the point than
+ * BOMBARD_COVER tiles ahead of the front of its cover — the formation's ground combat non-artillery members (none: any own such
+ * units within BOMBARD_COVER_RADIUS of the gun; none at all: it doesn't advance). The front = the cover unit nearest the point.
+ * A gun that can't reach the point so waits at the furthest allowed spot (on the line to the point); note NOTE_BOMBARD_RANGE.
+ */
+function execBombard(ctx: SimContext, side: Side, f: Formation, t: Extract<FormationTask, { type: 'bombard' }>, movers: Entity[]): void {
+  delete f.note;
+  const T = { x: t.x, y: t.y };
+  const own = aliveMembers(ctx, f).filter((e) => coverUnit(ctx, e) && !busy(e));
+  const front = (es: Entity[]): number => es.reduce((m, e) => Math.min(m, Math.hypot(e.x - T.x, e.y - T.y)), Infinity);
+  const ownFront = front(own);
+  let all: Entity[] | null = null;
+  const fire: EntityId[] = [];
+  const moves: { e: Entity; p: Vec2 }[] = [];
+  const holds: Entity[] = [];
+  for (const e of movers) {
+    if (!(e.layer !== 'air' && canShoot(ctx, e) && hasIndirect(ctx, e))) {
+      if (e.order?.type !== 'hold') holds.push(e);
+      continue;
+    }
+    const firing = e.order?.type === 'bombard' && near(e.order, t, EPS);
+    if (bombardReach(ctx, e, t.x, t.y)) { if (!firing) fire.push(e.id); continue; }
+    const reach = indirectReach(ctx, e);
+    const d = Math.hypot(e.x - T.x, e.y - T.y);
+    let fr = ownFront;
+    if (!own.length) {
+      all ??= Object.values(ctx.state.entities).filter((u) => u.side === side && coverUnit(ctx, u));
+      fr = front(all.filter((u) => near(u, e, BOMBARD_COVER_RADIUS)));
+    }
+    const limit = Number.isFinite(fr) ? Math.max(0, fr - BOMBARD_COVER) : d; // the nearest it may stand to the point
+    const stand = reach ? Math.max(reach.min + 0.5, reach.range - 1) : 0; // where the bombard order would drive it to
+    if (reach && stand >= limit - EPS) { if (!firing) fire.push(e.id); continue; }
+    f.note = NOTE_BOMBARD_RANGE;
+    if (d <= EPS || Math.abs(d - limit) <= 1.5) { if (e.order?.type !== 'hold') holds.push(e); continue; }
+    const p = {
+      x: Math.min(ctx.grid.width - 0.5, Math.max(0.5, T.x + ((e.x - T.x) / d) * limit)),
+      y: Math.min(ctx.grid.height - 0.5, Math.max(0.5, T.y + ((e.y - T.y) / d) * limit)),
+    };
+    if (!(e.order?.type === 'move' && near(e.order, p, 1.5))) moves.push({ e, p });
+  }
+  for (const e of holds) holdHere(e, true);
+  rebaseAir(ctx, side, movers, T); // 25f
+  if ((!fire.length && !moves.length) || !canIssue(ctx, f)) return;
+  issue(ctx, side, fire, { type: 'bombard', x: t.x, y: t.y });
+  for (const m of moves) issue(ctx, side, [m.e.id], { type: 'move', x: m.p.x, y: m.p.y, attack: false });
   f.issuedAt = ctx.state.time;
 }
 
@@ -686,7 +844,7 @@ function syncTrucks(ctx: SimContext, side: Side, trucks: Entity[], to: Formation
   if (!want.length && stale.every((t) => !t.attachedTo)) return;
   attachTrucksCommand(ctx, { type: 'attachTrucks', side, truckIds: stale.map((t) => t.id), unitIds: want.length ? want : null });
   // 25e: joined / task changed — a far trip for someone else is dropped (the truck rejoins its group now)
-  const c = want.length ? centroid(want.map((id) => ctx.state.entities[id])) : null;
+  const c = want.length ? centreOf(want.map((id) => ctx.state.entities[id])) : null; // 25f: the group's core
   if (c) for (const t of stale) dropFarTrip(ctx, t, c);
 }
 
@@ -704,9 +862,12 @@ function execute(ctx: SimContext, side: Side, f: Formation): void {
     case 'support': execSupport(ctx, side, f, t, target, movers); return;
     case 'bombard': execBombard(ctx, side, f, t, movers); return;
     case 'supply': return; // only the trucks (above); other members keep their orders
-    case 'hold':
+    case 'hold': {
       for (const e of movers) if (e.order?.type !== 'hold') holdHere(e, true);
+      const ground = members.filter((e) => e.layer !== 'air');
+      if (ground.length) rebaseAir(ctx, side, movers, centreOf(ground)); // 25f
       return;
+    }
   }
 }
 

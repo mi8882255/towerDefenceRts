@@ -449,7 +449,10 @@ function topsUp(e: Entity): boolean {
   const o = e.order;
   // 18a: a stranded retreat (sustain: waits for a truck where it is) too — it resumes only at the resume levels.
   return o?.type === 'hold' || (o?.type === 'move' && o.arrived) || e.guardOf !== undefined || e.retreatReason === 'order' ||
-    e.strandedFuel !== undefined;
+    e.strandedFuel !== undefined ||
+    // 25f (playtest pt-M: a ready 0.6 trigger never fired — dug-in tanks at 55 % fuel, idle trucks nearby): a formation member
+    // dug in (entrench / ambush order, at its spot) is in reserve too
+    (e.formation !== undefined && (o?.type === 'entrench' || o?.type === 'ambush') && (o.dug || Math.hypot(o.x - e.x, o.y - e.y) <= 1.5));
 }
 
 /** 18a: dispatch tier of urgent unit needs — above construction materials (2). */
