@@ -886,6 +886,14 @@ function statusOf(ctx: SimContext, f: Formation): Formation['status'] {
 
 // ---------------------------------------------------------------- triggers
 
+/** 25g: a `losses` trigger counts everyone who was in the formation since it was added — members that joined later too. */
+function growBase(ctx: SimContext, side: Side, t: Trigger, formationId: number): void {
+  const f = findFormation(ctx, side, formationId);
+  if (!f) return;
+  const base = t.base ?? (t.base = []);
+  for (const id of f.unitIds) if (!base.includes(id)) base.push(id);
+}
+
 function lost(ctx: SimContext, id: EntityId): boolean {
   const e = ctx.state.entities[id];
   if (e) return e.hp <= 0;
@@ -991,10 +999,21 @@ export function updateFormations(ctx: SimContext): void {
       }
       if (keep.length !== f.unitIds.length) f.unitIds = keep;
     }
+    // 25g: who set each formation's task this tick — a later trigger giving it another task is reported (overrides)
+    const setBy = new Map<number, { trigger: number; task: string }>();
     for (const t of st.triggers?.[side] ?? []) {
-      if (t.firedAt !== undefined || !holds(ctx, side, t)) continue;
+      if (t.firedAt !== undefined) continue;
+      if (t.when.type === 'losses') growBase(ctx, side, t, t.when.formationId);
+      if (!holds(ctx, side, t)) continue;
       t.firedAt = st.time;
-      ctx.events.push({ type: 'triggerFired', side, triggerId: t.id });
+      const overrides: number[] = [];
+      for (const step of t.then) {
+        const key = JSON.stringify(step.task ?? null);
+        const prev = setBy.get(step.formationId);
+        if (prev && prev.trigger !== t.id && prev.task !== key && !overrides.includes(prev.trigger)) overrides.push(prev.trigger);
+        setBy.set(step.formationId, { trigger: t.id, task: key });
+      }
+      ctx.events.push(overrides.length ? { type: 'triggerFired', side, triggerId: t.id, overrides } : { type: 'triggerFired', side, triggerId: t.id });
       for (const step of t.then) {
         const f = findFormation(ctx, side, step.formationId);
         if (f) setTask(ctx, f, step.task);

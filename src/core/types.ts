@@ -343,7 +343,7 @@ export interface Trigger {
   firedAt?: number;
   /** 25a (core bookkeeping): state.time when added (a contact before that doesn't fire it) */
   addedAt?: number;
-  /** 25a: `losses` — the formation's members when the trigger was added (losses = how many of them died) */
+  /** 25a: `losses` — the formation's members when the trigger was added (losses = how many of them died); 25g: members that join later are added */
   base?: EntityId[];
 }
 
@@ -547,7 +547,8 @@ export type GameEvent =
   | { type: 'paused'; kind: PauseState['kind']; by?: Side }
   | { type: 'resumed' }
   /** phase 25: a trigger fired / a formation arrived or made contact (UI log) */
-  | { type: 'triggerFired'; side: Side; triggerId: number }
+  /** 25g: `overrides` — triggers that fired earlier in the same tick whose task for a formation this one replaced */
+  | { type: 'triggerFired'; side: Side; triggerId: number; overrides?: number[] }
   | { type: 'formationStatus'; side: Side; formationId: number; status: Formation['status'] }
   | { type: 'pauseAsked'; side: Side; what: 'pause' | 'extend' | 'end' }
   /** 20a: a unit boarded a transport (it left `entities` for `state.embarked`) */

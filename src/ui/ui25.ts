@@ -393,6 +393,10 @@ export function eventToast(ev: GameEvent, side: Side | null, state: GameState, l
     if (ev.side !== side) return null;
     const tr = triggersOf(state, side).find((x) => x.id === ev.triggerId);
     const label = tr ? (tr.name || conditionText(tr.when, nm)) : `#${ev.triggerId}`;
+    if (ev.overrides?.length) {
+      const others = ev.overrides.map((id) => { const o = triggersOf(state, side).find((x) => x.id === id); return o ? (o.name || conditionText(o.when, nm)) : `#${id}`; }).join(', ');
+      return { key: 'fm25.toast.override', params: { name: label, others }, kind: 'warn' };
+    }
     return { key: 'fm25.toast.trigger', params: { name: label }, kind: 'info' };
   }
   if (ev.type === 'formationStatus') {
